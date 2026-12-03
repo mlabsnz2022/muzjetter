@@ -1,0 +1,35 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod theme;
+mod views;
+
+use muz_core::{AppConfig, CatalogDb};
+use tracing_subscriber::EnvFilter;
+
+use crate::app::MuzJetterApp;
+
+fn main() -> eframe::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let config = AppConfig::load().unwrap_or_default();
+    let db = CatalogDb::open(&AppConfig::db_path()).expect("Failed to open SQLite catalog");
+
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("MuzJetter2 — Music Download Organizer")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([920.0, 600.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "MuzJetter2",
+        native_options,
+        Box::new(move |cc| Ok(Box::new(MuzJetterApp::new(cc, config, db)))),
+    )
+}

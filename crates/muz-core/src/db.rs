@@ -1,0 +1,747 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackStatus {
+    Sorted,
+    Unknown,
+    Dupe,
+}
+
+impl TrackStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sorted => "Sorted",
+            Self::Unknown => "Unknown",
+            Self::Dupe => "Dupe",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "Sorted" => Self::Sorted,
+            "Dupe" => Self::Dupe,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZipCleanupStatus {
+    PendingConfirmation,
+    DeletedRecycleBin,
+    DeletedPermanent,
+    Kept,
+}
+
+impl ZipCleanupStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingConfirmation => "PendingConfirmation",
+            Self::DeletedRecycleBin => "DeletedRecycleBin",
+            Self::DeletedPermanent => "DeletedPermanent",
+            Self::Kept => "Kept",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "PendingConfirmation" => Self::PendingConfirmation,
+            "DeletedRecycleBin" => Self::DeletedRecycleBin,
+            "DeletedPermanent" => Self::DeletedPermanent,
+            "Kept" => Self::Kept,
+            _ => Self::PendingConfirmation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackRecord {
+    pub id: i64,
+    pub file_path: String,
+    pub original_path: String,
+    pub source_zip: Option<String>,
+    pub file_name: String,
+    pub extension: String,
+    pub file_size: u64,
+    pub blake3_hash: Option<String>,
+    pub genre: String,
+    pub genre_source: String,
+    pub raw_tag_genre: Option<String>,
+    pub artist: Option<String>,
+    pub title: Option<String>,
+    pub album: Option<String>,
+    pub bpm: Option<f64>,
+    pub duration_secs: Option<f64>,
+    pub status: TrackStatus,
+    pub duplicate_of_path: Option<String>,
+    pub processed_at: String,
+    pub batch_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewTrack {
+    pub file_path: String,
+    pub original_path: String,
+    pub source_zip: Option<String>,
+    pub file_name: String,
+    pub extension: String,
+    pub file_size: u64,
+    pub blake3_hash: Option<String>,
+    pub genre: String,
+    pub genre_source: String,
+    pub raw_tag_genre: Option<String>,
+    pub artist: Option<String>,
+    pub title: Option<String>,
+    pub album: Option<String>,
+    pub bpm: Option<f64>,
+    pub duration_secs: Option<f64>,
+    pub status: TrackStatus,
+    pub duplicate_of_path: Option<String>,
+    pub batch_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingZipRecord {
+    pub id: i64,
+    pub zip_path: String,
+    pub zip_size: u64,
+    pub zip_mtime: i64,
+    pub extracted_count: usize,
+    pub verified_count: usize,
+    pub non_audio_files: Vec<String>,
+    pub extracted_destinations: Vec<String>,
+    pub status: ZipCleanupStatus,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityRecord {
+    pub id: i64,
+    pub timestamp: String,
+    pub level: String,
+    pub action: String,
+    pub message: String,
+    pub source_path: Option<String>,
+    pub dest_path: Option<String>,
+    pub batch_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DashboardStats {
+    pub total_tracks: usize,
+    pub sorted_tracks: usize,
+    pub unknown_tracks: usize,
+    pub dupe_tracks: usize,
+    pub distinct_genres: usize,
+    pub pending_zips_count: usize,
+    pub pending_zips_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenreCount {
+    pub genre: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackFilter {
+    All,
+    Sorted,
+    Unknown,
+    Dupe,
+}
+
+/// Thread-safe SQLite catalog wrapper.
+#[derive(Clone)]
+pub struct CatalogDb {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl CatalogDb {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create DB dir {}", parent.display()))?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("Failed to open SQLite catalog at {}", path.display()))?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_path TEXT NOT NULL UNIQUE,
+                original_path TEXT NOT NULL,
+                source_zip TEXT,
+                file_name TEXT NOT NULL,
+                extension TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                blake3_hash TEXT,
+                genre TEXT NOT NULL,
+                genre_source TEXT NOT NULL,
+                raw_tag_genre TEXT,
+                artist TEXT,
+                title TEXT,
+                album TEXT,
+                bpm REAL,
+                duration_secs REAL,
+                status TEXT NOT NULL,
+                duplicate_of_path TEXT,
+                processed_at TEXT NOT NULL,
+                batch_id TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tracks_size ON tracks(file_size);
+            CREATE INDEX IF NOT EXISTS idx_tracks_hash ON tracks(blake3_hash);
+            CREATE INDEX IF NOT EXISTS idx_tracks_status ON tracks(status);
+            CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre);
+            CREATE INDEX IF NOT EXISTS idx_tracks_batch ON tracks(batch_id);
+
+            CREATE TABLE IF NOT EXISTS pending_zips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                zip_path TEXT NOT NULL UNIQUE,
+                zip_size INTEGER NOT NULL,
+                zip_mtime INTEGER NOT NULL,
+                extracted_count INTEGER NOT NULL,
+                verified_count INTEGER NOT NULL,
+                non_audio_files_json TEXT NOT NULL,
+                extracted_destinations_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS activity_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                level TEXT NOT NULL,
+                action TEXT NOT NULL,
+                message TEXT NOT NULL,
+                source_path TEXT,
+                dest_path TEXT,
+                batch_id TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS regene_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                current_genre TEXT NOT NULL,
+                proposed_genre TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                runner_ups_json TEXT NOT NULL,
+                analyzer_model TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            "#,
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_track(&self, track: &NewTrack) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO tracks (
+                file_path, original_path, source_zip, file_name, extension,
+                file_size, blake3_hash, genre, genre_source, raw_tag_genre,
+                artist, title, album, bpm, duration_secs,
+                status, duplicate_of_path, processed_at, batch_id
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19
+            )
+            ON CONFLICT(file_path) DO UPDATE SET
+                file_size = excluded.file_size,
+                blake3_hash = COALESCE(excluded.blake3_hash, tracks.blake3_hash),
+                genre = excluded.genre,
+                genre_source = excluded.genre_source,
+                raw_tag_genre = excluded.raw_tag_genre,
+                artist = excluded.artist,
+                title = excluded.title,
+                album = excluded.album,
+                bpm = excluded.bpm,
+                duration_secs = excluded.duration_secs,
+                status = excluded.status,
+                duplicate_of_path = excluded.duplicate_of_path,
+                processed_at = excluded.processed_at,
+                batch_id = excluded.batch_id
+            "#,
+            params![
+                track.file_path,
+                track.original_path,
+                track.source_zip,
+                track.file_name,
+                track.extension,
+                track.file_size as i64,
+                track.blake3_hash,
+                track.genre,
+                track.genre_source,
+                track.raw_tag_genre,
+                track.artist,
+                track.title,
+                track.album,
+                track.bpm,
+                track.duration_secs,
+                track.status.as_str(),
+                track.duplicate_of_path,
+                now,
+                track.batch_id,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn track_exists_by_path(&self, file_path: &Path) -> Result<bool> {
+        let key = file_path.to_string_lossy().to_string();
+        let conn = self.conn.lock().unwrap();
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM tracks WHERE file_path = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    /// Returns candidate non-dupe tracks matching `file_size` for deduplication.
+    pub fn find_tracks_by_size(&self, file_size: u64) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM tracks WHERE file_size = ?1 AND status != 'Dupe' ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![file_size as i64], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_track_hash(&self, id: i64, blake3_hash: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tracks SET blake3_hash = ?1 WHERE id = ?2",
+            params![blake3_hash, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_track_genre_and_path(
+        &self,
+        id: i64,
+        new_path: &Path,
+        new_genre: &str,
+        new_status: TrackStatus,
+        genre_source: &str,
+    ) -> Result<()> {
+        let path_str = new_path.to_string_lossy().to_string();
+        let file_name = new_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tracks SET file_path = ?1, file_name = ?2, genre = ?3, status = ?4, genre_source = ?5 WHERE id = ?6",
+            params![path_str, file_name, new_genre, new_status.as_str(), genre_source, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_track_by_id(&self, id: i64) -> Result<Option<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT * FROM tracks WHERE id = ?1", params![id], row_to_track)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn delete_track_by_id(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_tracks(
+        &self,
+        filter: TrackFilter,
+        search: &str,
+        genre_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from("SELECT * FROM tracks WHERE 1=1");
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        match filter {
+            TrackFilter::All => {}
+            TrackFilter::Sorted => sql.push_str(" AND status = 'Sorted'"),
+            TrackFilter::Unknown => sql.push_str(" AND status = 'Unknown'"),
+            TrackFilter::Dupe => sql.push_str(" AND status = 'Dupe'"),
+        }
+
+        if let Some(g) = genre_filter.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND genre = ?");
+            bind_vals.push(rusqlite::types::Value::Text(g.to_string()));
+        }
+
+        let trimmed_search = search.trim();
+        if !trimmed_search.is_empty() {
+            let pattern = format!("%{}%", trimmed_search.to_lowercase());
+            sql.push_str(
+                " AND (LOWER(file_name) LIKE ? OR LOWER(genre) LIKE ? OR LOWER(COALESCE(artist,'')) LIKE ? OR LOWER(COALESCE(title,'')) LIKE ?)",
+            );
+            for _ in 0..4 {
+                bind_vals.push(rusqlite::types::Value::Text(pattern.clone()));
+            }
+        }
+
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+        bind_vals.push(rusqlite::types::Value::Integer(limit as i64));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn genre_counts(&self) -> Result<Vec<GenreCount>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT genre, COUNT(*) as cnt FROM tracks WHERE status = 'Sorted' GROUP BY genre ORDER BY cnt DESC, genre ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(GenreCount {
+                genre: r.get(0)?,
+                count: r.get::<_, i64>(1)? as usize,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn dashboard_stats(&self) -> Result<DashboardStats> {
+        let conn = self.conn.lock().unwrap();
+        let total_tracks: i64 =
+            conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?;
+        let sorted_tracks: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tracks WHERE status = 'Sorted'",
+            [],
+            |r| r.get(0),
+        )?;
+        let unknown_tracks: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tracks WHERE status = 'Unknown'",
+            [],
+            |r| r.get(0),
+        )?;
+        let dupe_tracks: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM tracks WHERE status = 'Dupe'",
+            [],
+            |r| r.get(0),
+        )?;
+        let distinct_genres: i64 = conn.query_row(
+            "SELECT COUNT(DISTINCT genre) FROM tracks WHERE status = 'Sorted'",
+            [],
+            |r| r.get(0),
+        )?;
+        let (pending_zips_count, pending_zips_bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(zip_size), 0) FROM pending_zips WHERE status = 'PendingConfirmation'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+
+        Ok(DashboardStats {
+            total_tracks: total_tracks as usize,
+            sorted_tracks: sorted_tracks as usize,
+            unknown_tracks: unknown_tracks as usize,
+            dupe_tracks: dupe_tracks as usize,
+            distinct_genres: distinct_genres as usize,
+            pending_zips_count: pending_zips_count as usize,
+            pending_zips_bytes: pending_zips_bytes as u64,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_pending_zip(
+        &self,
+        zip_path: &Path,
+        zip_size: u64,
+        zip_mtime: i64,
+        extracted_count: usize,
+        verified_count: usize,
+        non_audio_files: &[String],
+        extracted_destinations: &[String],
+    ) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let path_str = zip_path.to_string_lossy().to_string();
+        let non_audio_json = serde_json::to_string(non_audio_files)?;
+        let dests_json = serde_json::to_string(extracted_destinations)?;
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO pending_zips (
+                zip_path, zip_size, zip_mtime, extracted_count, verified_count,
+                non_audio_files_json, extracted_destinations_json, status, created_at, resolved_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'PendingConfirmation', ?8, NULL)
+            ON CONFLICT(zip_path) DO UPDATE SET
+                zip_size = excluded.zip_size,
+                zip_mtime = excluded.zip_mtime,
+                extracted_count = excluded.extracted_count,
+                verified_count = excluded.verified_count,
+                non_audio_files_json = excluded.non_audio_files_json,
+                extracted_destinations_json = excluded.extracted_destinations_json,
+                status = 'PendingConfirmation',
+                created_at = excluded.created_at,
+                resolved_at = NULL
+            "#,
+            params![
+                path_str,
+                zip_size as i64,
+                zip_mtime,
+                extracted_count as i64,
+                verified_count as i64,
+                non_audio_json,
+                dests_json,
+                now
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Returns true if this exact ZIP (same path, size, and mtime) has already been verified and handled or queued.
+    pub fn is_zip_already_processed(
+        &self,
+        zip_path: &Path,
+        zip_size: u64,
+        zip_mtime: i64,
+    ) -> Result<bool> {
+        let path_str = zip_path.to_string_lossy().to_string();
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT zip_size, zip_mtime FROM pending_zips WHERE zip_path = ?1",
+                params![path_str],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row == Some((zip_size as i64, zip_mtime)))
+    }
+
+    pub fn list_pending_zips(&self) -> Result<Vec<PendingZipRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM pending_zips WHERE status = 'PendingConfirmation' ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_pending_zip)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_pending_zip_by_id(&self, id: i64) -> Result<Option<PendingZipRecord>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT * FROM pending_zips WHERE id = ?1",
+            params![id],
+            row_to_pending_zip,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn mark_zip_status(&self, id: i64, status: ZipCleanupStatus) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE pending_zips SET status = ?1, resolved_at = ?2 WHERE id = ?3",
+            params![status.as_str(), now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn log_activity(
+        &self,
+        level: &str,
+        action: &str,
+        message: &str,
+        source_path: Option<&Path>,
+        dest_path: Option<&Path>,
+        batch_id: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO activity_log (timestamp, level, action, message, source_path, dest_path, batch_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "#,
+            params![
+                now,
+                level,
+                action,
+                message,
+                source_path.map(|p| p.to_string_lossy().to_string()),
+                dest_path.map(|p| p.to_string_lossy().to_string()),
+                batch_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_activity(&self, limit: usize) -> Result<Vec<ActivityRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT * FROM activity_log ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(ActivityRecord {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                level: r.get(2)?,
+                action: r.get(3)?,
+                message: r.get(4)?,
+                source_path: r.get(5)?,
+                dest_path: r.get(6)?,
+                batch_id: r.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Returns tracks from the most recent loose-file processing batch eligible for undo.
+    pub fn last_undoable_batch_tracks(&self) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let latest_batch: Option<String> = conn
+            .query_row(
+                "SELECT batch_id FROM tracks WHERE source_zip IS NULL AND batch_id != 'existing_sync' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(batch_id) = latest_batch else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = conn.prepare(
+            "SELECT * FROM tracks WHERE batch_id = ?1 AND source_zip IS NULL ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![batch_id], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn remove_missing_tracks_under(&self, output_dir: &Path) -> Result<usize> {
+        let prefix = output_dir.to_string_lossy().to_string();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT id, file_path FROM tracks WHERE file_path LIKE ?1")?;
+        let like_pat = format!("{prefix}%");
+        let rows = stmt.query_map(params![like_pat], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut missing_ids = Vec::new();
+        for row in rows {
+            let (id, path_str) = row?;
+            if !PathBuf::from(&path_str).exists() {
+                missing_ids.push(id);
+            }
+        }
+        drop(stmt);
+
+        let count = missing_ids.len();
+        for id in missing_ids {
+            conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
+        }
+        Ok(count)
+    }
+}
+
+fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
+    let status_str: String = r.get(16)?;
+    Ok(TrackRecord {
+        id: r.get(0)?,
+        file_path: r.get(1)?,
+        original_path: r.get(2)?,
+        source_zip: r.get(3)?,
+        file_name: r.get(4)?,
+        extension: r.get(5)?,
+        file_size: r.get::<_, i64>(6)? as u64,
+        blake3_hash: r.get(7)?,
+        genre: r.get(8)?,
+        genre_source: r.get(9)?,
+        raw_tag_genre: r.get(10)?,
+        artist: r.get(11)?,
+        title: r.get(12)?,
+        album: r.get(13)?,
+        bpm: r.get(14)?,
+        duration_secs: r.get(15)?,
+        status: TrackStatus::from_db_str(&status_str),
+        duplicate_of_path: r.get(17)?,
+        processed_at: r.get(18)?,
+        batch_id: r.get(19)?,
+    })
+}
+
+fn row_to_pending_zip(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingZipRecord> {
+    let non_audio_json: String = r.get(6)?;
+    let dests_json: String = r.get(7)?;
+    let status_str: String = r.get(8)?;
+    Ok(PendingZipRecord {
+        id: r.get(0)?,
+        zip_path: r.get(1)?,
+        zip_size: r.get::<_, i64>(2)? as u64,
+        zip_mtime: r.get(3)?,
+        extracted_count: r.get::<_, i64>(4)? as usize,
+        verified_count: r.get::<_, i64>(5)? as usize,
+        non_audio_files: serde_json::from_str(&non_audio_json).unwrap_or_default(),
+        extracted_destinations: serde_json::from_str(&dests_json).unwrap_or_default(),
+        status: ZipCleanupStatus::from_db_str(&status_str),
+        created_at: r.get(9)?,
+        resolved_at: r.get(10)?,
+    })
+}

@@ -1,0 +1,281 @@
+use std::path::Path;
+use std::process::Command;
+
+use egui::{Color32, RichText, ScrollArea, Ui};
+use muz_core::{
+    ActivityRecord, AppConfig, DashboardStats, EngineCommand, EngineHandle, GenreCount, TrackFilter,
+};
+
+use crate::theme::{
+    card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
+    ACCENT_PURPLE, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY,
+};
+
+pub enum DashboardAction {
+    None,
+    OpenGenreInLibrary(String),
+    OpenLibraryFilter(TrackFilter),
+    OpenZipCleanup,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_dashboard(
+    ui: &mut Ui,
+    config: &AppConfig,
+    stats: &DashboardStats,
+    genres: &[GenreCount],
+    activity: &[ActivityRecord],
+    activity_filter: &mut String,
+    engine: &EngineHandle,
+) -> DashboardAction {
+    let mut action = DashboardAction::None;
+
+    // Setup callout if folders aren't picked yet
+    if config.watch_dir.is_none() || config.output_dir.is_none() {
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Welcome to MuzJetter2")
+                    .size(16.0)
+                    .strong()
+                    .color(ACCENT_CYAN),
+            );
+            ui.label(
+                RichText::new(
+                    "Select a Watch Folder (your music downloads) and an Output Folder in the top bar, then click Scan Now or enable Auto-Scan.",
+                )
+                .color(TEXT_MUTED),
+            );
+        });
+        ui.add_space(8.0);
+    }
+
+    // KPI Summary Cards
+    ui.columns(5, |cols| {
+        kpi_card(
+            &mut cols[0],
+            "Sorted Tracks",
+            &stats.sorted_tracks.to_string(),
+            ACCENT_EMERALD,
+            || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
+        );
+        kpi_card(
+            &mut cols[1],
+            "Genres Found",
+            &stats.distinct_genres.to_string(),
+            ACCENT_CYAN,
+            || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
+        );
+        kpi_card(
+            &mut cols[2],
+            "UNKNOWN",
+            &stats.unknown_tracks.to_string(),
+            ACCENT_AMBER,
+            || action = DashboardAction::OpenLibraryFilter(TrackFilter::Unknown),
+        );
+        kpi_card(
+            &mut cols[3],
+            "DUPES",
+            &stats.dupe_tracks.to_string(),
+            ACCENT_PURPLE,
+            || action = DashboardAction::OpenLibraryFilter(TrackFilter::Dupe),
+        );
+        kpi_card(
+            &mut cols[4],
+            "Pending ZIPs",
+            &format!(
+                "{} ({})",
+                stats.pending_zips_count,
+                format_bytes(stats.pending_zips_bytes)
+            ),
+            if stats.pending_zips_count > 0 {
+                ACCENT_AMBER
+            } else {
+                TEXT_MUTED
+            },
+            || action = DashboardAction::OpenZipCleanup,
+        );
+    });
+
+    ui.add_space(10.0);
+
+    // Split main dashboard into Genre Folders (left) & Activity Feed (right)
+    ui.columns(2, |cols| {
+        // Left: Genre Folders Breakdown
+        card_frame().show(&mut cols[0], |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Genre Folders")
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(ref out) = config.output_dir {
+                        if ui.small_button("Open Output Folder").clicked() {
+                            open_in_explorer(out);
+                        }
+                    }
+                });
+            });
+            ui.separator();
+
+            if genres.is_empty() {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("No sorted genre folders yet. Run a scan to organize your tracks.")
+                        .color(TEXT_MUTED),
+                );
+            } else {
+                ScrollArea::vertical()
+                    .id_salt("dashboard_genres_scroll")
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        for g in genres {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_label(false, RichText::new(&g.genre).strong())
+                                    .on_hover_text("Click to filter Library by this genre")
+                                    .clicked()
+                                {
+                                    action = DashboardAction::OpenGenreInLibrary(g.genre.clone());
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if let Some(ref out) = config.output_dir {
+                                            let folder = out.join(&g.genre);
+                                            if ui
+                                                .small_button("📁")
+                                                .on_hover_text(format!("Open {}", folder.display()))
+                                                .clicked()
+                                            {
+                                                open_in_explorer(&folder);
+                                            }
+                                        }
+                                        status_pill(
+                                            ui,
+                                            &format!("{} track{}", g.count, if g.count == 1 { "" } else { "s" }),
+                                            ACCENT_CYAN,
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    });
+            }
+        });
+
+        // Right: Live Activity Feed + Undo
+        card_frame().show(&mut cols[1], |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Activity Log")
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button("Undo Last Batch")
+                        .on_hover_text("Restore loose audio files moved in the most recent batch")
+                        .clicked()
+                    {
+                        engine.send(EngineCommand::UndoLastBatch);
+                    }
+                });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Filter:").size(12.0).color(TEXT_MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(activity_filter)
+                        .hint_text("Search activity…")
+                        .desired_width(220.0),
+                );
+                if !activity_filter.is_empty() && ui.small_button("✕").clicked() {
+                    activity_filter.clear();
+                }
+            });
+            ui.separator();
+
+            let needle = activity_filter.trim().to_lowercase();
+            ScrollArea::vertical()
+                .id_salt("dashboard_activity_scroll")
+                .max_height(350.0)
+                .show(ui, |ui| {
+                    let mut shown = 0usize;
+                    for item in activity {
+                        if !needle.is_empty()
+                            && !item.message.to_lowercase().contains(&needle)
+                            && !item.action.to_lowercase().contains(&needle)
+                        {
+                            continue;
+                        }
+                        shown += 1;
+                        let color = match item.level.as_str() {
+                            "error" => ACCENT_RED,
+                            "warn" => ACCENT_AMBER,
+                            _ => ACCENT_EMERALD,
+                        };
+                        let short_ts = item
+                            .timestamp
+                            .get(11..19)
+                            .unwrap_or(&item.timestamp);
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(short_ts)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.label(
+                                RichText::new(format!("[{}]", item.action))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(color),
+                            );
+                            ui.label(RichText::new(&item.message).size(12.0));
+                        });
+                    }
+                    if shown == 0 {
+                        ui.label(RichText::new("No matching activity entries.").color(TEXT_MUTED));
+                    }
+                });
+        });
+    });
+
+    action
+}
+
+fn kpi_card(
+    ui: &mut Ui,
+    title: &str,
+    value: &str,
+    accent: Color32,
+    mut on_click: impl FnMut(),
+) {
+    let resp = card_frame()
+        .show(ui, |ui| {
+            ui.set_min_height(64.0);
+            ui.label(RichText::new(title).size(11.5).color(TEXT_MUTED));
+            ui.add_space(4.0);
+            ui.label(RichText::new(value).size(20.0).strong().color(accent));
+        })
+        .response
+        .interact(egui::Sense::click());
+    if resp.clicked() {
+        on_click();
+    }
+}
+
+pub fn open_in_explorer(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}

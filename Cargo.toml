@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/muz-core",
+    "crates/muz-gui",
+]

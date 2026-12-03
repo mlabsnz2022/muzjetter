@@ -1,0 +1,105 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::AppConfig;
+use crate::disk::DiskStatus;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskKind {
+    Scanning,
+    WaitingForDownloads,
+    ExtractingZip,
+    VerifyingZip,
+    Organizing,
+}
+
+impl TaskKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Scanning => "Scanning Watch Folder",
+            Self::WaitingForDownloads => "Waiting on Active Downloads",
+            Self::ExtractingZip => "Extracting ZIP Archive",
+            Self::VerifyingZip => "Verifying Checksums",
+            Self::Organizing => "Sorting Audio Files",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskProgress {
+    pub kind: TaskKind,
+    pub completed: u64,
+    pub total: u64,
+    pub current_item: String,
+    pub detail: String,
+}
+
+impl TaskProgress {
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.completed as f32 / self.total as f32).clamp(0.0, 1.0)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PassSummary {
+    pub batch_id: String,
+    pub dry_run: bool,
+    pub sorted_count: usize,
+    pub unknown_count: usize,
+    pub dupe_count: usize,
+    pub zips_extracted: usize,
+    pub waiting_on_downloads: usize,
+    pub errors: Vec<String>,
+}
+
+/// Real-time events emitted by the background engine to the GUI.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    EngineStarted,
+    ScanStarted { dry_run: bool },
+    TaskUpdated(TaskProgress),
+    TaskCleared(TaskKind),
+    NewFilesDetected {
+        count: usize,
+        waiting_names: Vec<String>,
+    },
+    CountdownTick {
+        seconds_remaining: u64,
+        auto_scan_enabled: bool,
+    },
+    DiskStatusUpdated {
+        watch_disk: Option<DiskStatus>,
+        output_disk: Option<DiskStatus>,
+    },
+    LowDiskPause {
+        drive: String,
+        available_gb: f64,
+        critical_gb: f64,
+    },
+    ZipReadyForCleanup {
+        zip_path: PathBuf,
+        verified_count: usize,
+    },
+    ScanFinished(PassSummary),
+    CatalogChanged,
+    Error(String),
+}
+
+/// Commands sent from the GUI to the background engine actor.
+#[derive(Debug, Clone)]
+pub enum EngineCommand {
+    ScanNow { dry_run_override: Option<bool> },
+    CancelCurrentPass,
+    UpdateConfig(AppConfig),
+    RefreshDiskStatus,
+    DeletePendingZips { ids: Vec<i64>, permanent: bool },
+    KeepPendingZips { ids: Vec<i64> },
+    ReassignTrackGenre { track_id: i64, new_genre: String },
+    UndoLastBatch,
+    Shutdown,
+}
