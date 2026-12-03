@@ -256,6 +256,10 @@ impl AudioPlayer {
         self.current_track_id
     }
 
+    pub fn current_path(&self) -> Option<&PathBuf> {
+        self.current_path.as_ref()
+    }
+
     pub fn is_paused(&self) -> bool {
         self.is_paused
     }

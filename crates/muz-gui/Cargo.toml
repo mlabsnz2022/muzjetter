@@ -1,6 +1,6 @@
 [package]
 name = "muz-gui"
-version = "0.1.0"
+version = "1.0.1"
 edition = "2021"
 description = "Native Windows GUI for MuzJetter2 music download manager"
 

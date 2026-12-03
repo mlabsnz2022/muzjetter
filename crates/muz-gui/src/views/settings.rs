@@ -17,9 +17,10 @@ pub fn render_settings(
     config: &mut AppConfig,
     state: &mut SettingsViewState,
     scanned_history_count: usize,
+    is_rescanning_db: bool,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
-) {
+) -> bool {
     let mut changed = false;
 
     if !state.audio_devices_loaded {
@@ -217,6 +218,80 @@ pub fn render_settings(
 
         card_frame().show(ui, |ui| {
             ui.label(
+                RichText::new("Library Display")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+
+            changed |= ui
+                .checkbox(
+                    &mut config.hide_loops_in_library,
+                    "Hide files in LOOPS folder from Library",
+                )
+                .on_hover_text(
+                    "Excludes audio files stored in any LOOPS folder (or tagged LOOPS) from the Library list and Dashboard genre breakdown without deleting them from disk or the database.",
+                )
+                .changed();
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Library Database Maintenance")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+            ui.label(
+                RichText::new(
+                    "MuzJetter2 automatically verifies all track references in the database at startup, removes entries for files deleted outside the app, and indexes any audio files added directly to the output folder.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(ref out_dir) = config.output_dir {
+                    ui.label(
+                        RichText::new(format!("Output library: {}", out_dir.display()))
+                            .color(ACCENT_CYAN),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("Output folder not selected — rescan will still prune missing files from the database.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(!is_rescanning_db, |ui| {
+                        let label = if is_rescanning_db {
+                            "Rescanning Library Database…"
+                        } else {
+                            "↻ Rescan Library Database Now"
+                        };
+                        if ui
+                            .button(RichText::new(label).color(ACCENT_EMERALD))
+                            .on_hover_text(
+                                "Check all track paths on disk, remove stale database entries for deleted files, and sync new files in the output folder",
+                            )
+                            .clicked()
+                        {
+                            engine.send(EngineCommand::RescanDatabase);
+                        }
+                    });
+                });
+            });
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
                 RichText::new("Source Folder Scan History")
                     .size(15.0)
                     .strong()
@@ -345,4 +420,5 @@ pub fn render_settings(
     if changed {
         engine.send(EngineCommand::UpdateConfig(config.clone()));
     }
+    changed
 }

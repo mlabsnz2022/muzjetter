@@ -22,7 +22,10 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("MuzJetter2 — Music Download Organizer")
+            .with_title(format!(
+                "MuzJetter2 v{} — Music Download Organizer",
+                env!("CARGO_PKG_VERSION")
+            ))
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([920.0, 600.0]),
         ..Default::default()

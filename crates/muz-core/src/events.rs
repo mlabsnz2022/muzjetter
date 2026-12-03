@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
+use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope};
 
@@ -15,6 +16,7 @@ pub enum TaskKind {
     Organizing,
     DownloadingModel,
     AnalyzingAudio,
+    RescanningDb,
 }
 
 impl TaskKind {
@@ -27,6 +29,7 @@ impl TaskKind {
             Self::Organizing => "Sorting Audio Files",
             Self::DownloadingModel => "Downloading AI Genre Model",
             Self::AnalyzingAudio => "Analyzing Audio Genres",
+            Self::RescanningDb => "Rescanning Library Database",
         }
     }
 }
@@ -94,6 +97,7 @@ pub enum EngineEvent {
         verified_count: usize,
     },
     ScanFinished(PassSummary),
+    DatabaseRescanFinished(DbRescanSummary),
     ReGenreModelStatusChanged { installed: bool },
     ReGenreAnalysisFinished(ReGenreAnalysisSummary),
     ReGenreApplyFinished { applied: usize, failed: usize },
@@ -105,6 +109,7 @@ pub enum EngineEvent {
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
     ScanNow { dry_run_override: Option<bool> },
+    RescanDatabase,
     CancelCurrentPass,
     UpdateConfig(AppConfig),
     RefreshDiskStatus,

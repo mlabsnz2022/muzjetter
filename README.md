@@ -2,7 +2,20 @@
 
 Native pure-Rust Windows desktop app for automatically watching, extracting, deduplicating, and genre-sorting MP3 and WAV music downloads.
 
-![MuzJetter2 Screenshot](docs/screenshot.jpg)
+## Download
+
+Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package from the [Releases page](https://github.com/mlabsnz2022/muzjetter/releases/latest) — single binary, zero Python or external runtime dependencies required.
+
+## Screenshots
+
+### ZIP Cleanup & Overview
+![MuzJetter2 ZIP Cleanup](docs/screenshot.jpg)
+
+### Library View (`LIBRARY`, Inline Player, Bulk Genre & DB Rescan)
+![MuzJetter2 Library](docs/screenshot-library.jpg)
+
+### Phase 2: Re-genre Lab (Local ONNX AI Genre Analysis)
+![MuzJetter2 Re-genre Lab](docs/screenshot-regene.jpg)
 
 ## Features
 
@@ -19,7 +32,8 @@ Native pure-Rust Windows desktop app for automatically watching, extracting, ded
 - **Persistent Per-Source-Folder Scan History:** Remembers previously scanned files and ZIPs per watch folder in SQLite so repeat scans and auto-scans ignore already-processed items and only handle newly added or modified files (with a reset option in Settings).
 - **Active Download Safety Gate:** Skips partial download extensions (`.crdownload`, `.part`, `.tmp`, `.!ut`, `.!qB`, etc.), checks Windows file locks (`share_mode(0)`), and waits for a configurable settle delay before processing.
 - **Hybrid Auto-Watch & Periodic Rescan:** Combines instant filesystem watching with a configurable rescan timer (default 5 minutes).
-- **Interactive `LIBRARY` & Built-In Audio Preview:** Sortable columns (`Name`, `Genre`, `Source`, `Size`, `Status`), multi-select Recycle Bin / permanent deletion across all subtabs (`All`, `Sorted`, `UNKNOWN`, `DUPES`), single- or multi-track **Bulk Genre Assignment** with live type-to-autocomplete, and click-to-play MP3/WAV preview with an inline play/pause + scrub transport bar and selectable Windows audio output device in Settings.
+- **Interactive `LIBRARY` & Built-In Audio Preview:** Sortable columns (`Name`, `Genre`, `Source`, `Size`, `Status`), multi-select Recycle Bin / permanent deletion across all subtabs (`All`, `Sorted`, `UNKNOWN`, `DUPES`), single- or multi-track **Bulk Genre Assignment** with live type-to-autocomplete, optional **Hide `LOOPS` folder** display toggle in Settings, and click-to-play MP3/WAV preview with an inline play/pause + scrub transport bar and selectable Windows audio output device in Settings.
+- **Startup & On-Demand Database Rescan:** Automatically verifies track and pending ZIP references on disk at startup (and via the `↻ Rescan DB` button in `LIBRARY` & Settings) to prune externally deleted files and index tracks added directly to the output folder.
 - **Native Studio GUI (`eframe` / `egui`):** Live multi-stage progress meters, pulsing new-file detection indicator, drive free-space health gauges with critical auto-pause, Dry Run preview mode, Activity Log, and Undo Last Batch.
 - **Phase 2: Re-genre Lab (Local AI Audio Genre Analysis):**
   - 100% pure-Rust local ONNX audio genre inference (`symphonia` + `rustfft` + `tract-onnx`) using `discogs-effnet-bsdynamic-1.onnx` (400 Discogs music styles mapped cleanly to genre folders).

@@ -46,6 +46,7 @@ pub fn render_library(
     config: &AppConfig,
     tracks: &[TrackRecord],
     library_genres: &[GenreCount],
+    is_rescanning_db: bool,
     state: &mut LibraryViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
@@ -91,11 +92,30 @@ pub fn render_library(
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!is_rescanning_db, |ui| {
+                    let btn_label = if is_rescanning_db {
+                        "↻ Rescanning…"
+                    } else {
+                        "↻ Rescan DB"
+                    };
+                    if ui
+                        .button(RichText::new(btn_label).color(ACCENT_CYAN))
+                        .on_hover_text(
+                            "Verify all database track references on disk, remove missing files, and index any new files in the output folder",
+                        )
+                        .clicked()
+                    {
+                        engine.send(EngineCommand::RescanDatabase);
+                    }
+                });
                 ui.label(
                     RichText::new(format!("Showing {} track(s)", tracks.len()))
                         .size(12.0)
                         .color(TEXT_MUTED),
                 );
+                if config.hide_loops_in_library {
+                    status_pill(ui, "LOOPS hidden (Settings)", ACCENT_AMBER);
+                }
             });
         });
     });

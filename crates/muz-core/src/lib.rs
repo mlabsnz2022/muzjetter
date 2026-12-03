@@ -14,8 +14,9 @@ pub mod watcher;
 
 pub use config::{AppConfig, DedupeMode};
 pub use db::{
-    normalize_db_path, ActivityRecord, CatalogDb, DashboardStats, GenreCount, PendingZipRecord,
-    ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus, ZipCleanupStatus,
+    normalize_db_path, ActivityRecord, CatalogDb, DashboardStats, DbRescanSummary, GenreCount,
+    PendingZipRecord, ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus,
+    ZipCleanupStatus,
 };
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
@@ -23,8 +24,8 @@ pub use genre::{sanitize_windows_folder_name, GenreEngine};
 pub use metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
 pub use organizer::{
     delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    reassign_tracks_genre, run_processing_pass, undo_last_batch, TrackDeleteResult,
-    TrackReassignResult, ZipDeleteResult,
+    reassign_tracks_genre, rescan_library_database, run_processing_pass, undo_last_batch,
+    TrackDeleteResult, TrackReassignResult, ZipDeleteResult,
 };
 pub use regene::{
     apply_approved_regene_proposals, download_effnet_model, is_model_installed, map_discogs_label,

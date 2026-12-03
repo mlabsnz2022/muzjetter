@@ -16,9 +16,10 @@ use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
     apply_approved_regene_proposals, delete_pending_zips, delete_tracks, download_effnet_model,
     is_model_installed, keep_pending_zips, map_discogs_label, reassign_track_genre,
-    reassign_tracks_genre, run_processing_pass, run_regene_analysis, sanitize_windows_folder_name,
-    undo_last_batch, AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer, GenreAnalyzer,
-    GenreEngine, GenrePrediction, ReGenreDecision, ReGenreScope, TrackFilter,
+    reassign_tracks_genre, rescan_library_database, run_processing_pass, run_regene_analysis,
+    sanitize_windows_folder_name, undo_last_batch, AppConfig, CatalogDb, DedupeMode,
+    DiscogsEffNetAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction, ReGenreDecision,
+    ReGenreProposal, ReGenreScope, TrackFilter,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -1038,4 +1039,167 @@ fn reassign_tracks_genre_moves_multiple_selected_tracks_and_keeps_already_placed
     let sorted = db.list_tracks(TrackFilter::Sorted, "", None, 50).unwrap();
     assert_eq!(sorted.len(), 3);
     assert!(sorted.iter().all(|t| t.genre == "Techno"));
+}
+
+#[test]
+fn rescan_library_database_prunes_externally_deleted_files_and_syncs_new_ones() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    let stage = tmp.path().join("Stage");
+    fs::create_dir_all(&watch_dir).unwrap();
+    fs::create_dir_all(&stage).unwrap();
+
+    // 2 loose tracks + 1 music ZIP so we get 3 sorted tracks and 1 pending ZIP
+    let t1 = watch_dir.join("house_one.mp3");
+    write_synthetic_mp3(&t1, Some("House"), Some("Art1"), Some("One"), 0x11);
+    let t2 = watch_dir.join("techno_two.mp3");
+    write_synthetic_mp3(&t2, Some("Techno"), Some("Art2"), Some("Two"), 0x22);
+
+    let zip_track = stage.join("trance_zipped.mp3");
+    write_synthetic_mp3(&zip_track, Some("Trance"), Some("Art3"), Some("Three"), 0x33);
+    let zip_path = watch_dir.join("TrancePack.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("trance_zipped.mp3", opts).unwrap();
+        zw.write_all(&fs::read(&zip_track).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let pass = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(pass.sorted_count, 3);
+    assert_eq!(pass.zips_extracted, 1);
+
+    let all_before = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(all_before.len(), 3);
+    assert_eq!(db.list_pending_zips().unwrap().len(), 1);
+
+    // Attach a Re-genre proposal to house_one.mp3 to confirm foreign-key cascade cleanup
+    let house_row = all_before
+        .iter()
+        .find(|t| t.file_name == "house_one.mp3")
+        .unwrap();
+    db.upsert_regene_proposal(&ReGenreProposal {
+        track_id: house_row.id,
+        current_genre: "House".to_string(),
+        proposed_genre: "Tech House".to_string(),
+        confidence: 0.92,
+        runner_ups: vec![GenrePrediction {
+            genre: "Tech House".to_string(),
+            confidence: 0.92,
+        }],
+        analyzer_model: "test-model".to_string(),
+        decision: ReGenreDecision::Pending,
+    })
+    .unwrap();
+    assert_eq!(db.list_regene_proposals(None).unwrap().len(), 1);
+
+    // Simulate user deleting house_one.mp3 and TrancePack.zip outside the app,
+    // and manually placing a new MP3 directly into <output_dir>/Techno/
+    fs::remove_file(&house_row.file_path).unwrap();
+    fs::remove_file(&zip_path).unwrap();
+    let external_track = output_dir.join("Techno").join("external_added.mp3");
+    write_synthetic_mp3(&external_track, Some("Techno"), Some("Ext"), Some("Added"), 0x44);
+
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    let summary = rescan_library_database(&db, Some(&output_dir), &genre_engine, true).unwrap();
+    assert_eq!(summary.checked_tracks, 3);
+    assert_eq!(summary.removed_tracks, 1);
+    assert_eq!(summary.removed_pending_zips, 1);
+    assert_eq!(summary.added_tracks, 1);
+
+    let all_after = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(all_after.len(), 3);
+    assert!(!all_after.iter().any(|t| t.file_name == "house_one.mp3"));
+    assert!(all_after.iter().any(|t| t.file_name == "external_added.mp3"));
+    assert!(db.list_regene_proposals(None).unwrap().is_empty());
+    assert!(db.list_pending_zips().unwrap().is_empty());
+
+    // Unmounted / non-existent output folder safety guard must fail cleanly without pruning tracks
+    let missing_out = tmp.path().join("UnmountedDrive");
+    assert!(rescan_library_database(&db, Some(&missing_out), &genre_engine, true).is_err());
+    assert_eq!(db.list_tracks(TrackFilter::All, "", None, 50).unwrap().len(), 3);
+}
+
+#[test]
+fn hide_loops_setting_filters_loops_folder_tracks_without_deleting_them() {
+    assert!(!AppConfig::default().hide_loops_in_library);
+
+    let tmp = TempDir::new().unwrap();
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(output_dir.join("LOOPS").join("Drums")).unwrap();
+    fs::create_dir_all(output_dir.join("House")).unwrap();
+    fs::create_dir_all(output_dir.join("Techno")).unwrap();
+
+    write_synthetic_wav(&output_dir.join("LOOPS").join("beat_01.wav"), Some("LOOPS"), 0x11);
+    write_synthetic_wav(
+        &output_dir.join("LOOPS").join("Drums").join("kick_01.wav"),
+        None,
+        0x22,
+    );
+    // File with "loops" in filename inside House folder must remain visible
+    write_synthetic_mp3(
+        &output_dir.join("House").join("my_loops_track.mp3"),
+        Some("House"),
+        Some("Art"),
+        Some("My Loops Track"),
+        0x33,
+    );
+    write_synthetic_mp3(
+        &output_dir.join("Techno").join("club.mp3"),
+        Some("Techno"),
+        Some("Art"),
+        Some("Club"),
+        0x44,
+    );
+
+    let db = CatalogDb::open_in_memory().unwrap();
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    let summary = rescan_library_database(&db, Some(&output_dir), &genre_engine, true).unwrap();
+    assert_eq!(summary.added_tracks, 4);
+
+    // When hide_loops = false, all 4 tracks and LOOPS genre are visible
+    let all_visible = db
+        .list_tracks_filtered(TrackFilter::All, "", None, false, 50)
+        .unwrap();
+    assert_eq!(all_visible.len(), 4);
+    let genres_visible = db.genre_counts_filtered(false).unwrap();
+    assert!(genres_visible.iter().any(|g| g.genre == "LOOPS"));
+    assert_eq!(db.dashboard_stats_filtered(false).unwrap().sorted_tracks, 4);
+
+    // When hide_loops = true, LOOPS folder files (including nested subfolders) are hidden
+    let filtered = db
+        .list_tracks_filtered(TrackFilter::All, "", None, true, 50)
+        .unwrap();
+    assert_eq!(filtered.len(), 2);
+    assert!(filtered.iter().any(|t| t.file_name == "my_loops_track.mp3"));
+    assert!(filtered.iter().any(|t| t.file_name == "club.mp3"));
+    assert!(!filtered.iter().any(|t| t.file_name == "beat_01.wav"));
+    assert!(!filtered.iter().any(|t| t.file_name == "kick_01.wav"));
+
+    let genres_filtered = db.genre_counts_filtered(true).unwrap();
+    assert!(!genres_filtered.iter().any(|g| g.genre == "LOOPS"));
+    let stats_filtered = db.dashboard_stats_filtered(true).unwrap();
+    assert_eq!(stats_filtered.sorted_tracks, 2);
+    assert_eq!(stats_filtered.distinct_genres, 2);
+
+    // Nothing was removed from the database when toggling back
+    assert_eq!(
+        db.list_tracks_filtered(TrackFilter::All, "", None, false, 50)
+            .unwrap()
+            .len(),
+        4
+    );
 }

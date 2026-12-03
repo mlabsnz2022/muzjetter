@@ -16,7 +16,7 @@ use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
 use crate::genre::GenreEngine;
 use crate::organizer::{
     delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    reassign_tracks_genre, run_processing_pass, undo_last_batch,
+    reassign_tracks_genre, rescan_library_database, run_processing_pass, undo_last_batch,
 };
 use crate::regene::{
     apply_approved_regene_proposals, download_effnet_model, is_model_installed,
@@ -95,7 +95,18 @@ async fn run_engine_loop(
     let mut stability = StabilityTracker::new();
     let mut pending_watch_files: Vec<PathBuf> = Vec::new();
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let rescan_in_progress = Arc::new(AtomicBool::new(false));
     let mut seconds_until_scan = config.scan_interval_secs.max(10);
+
+    // Automatically verify database references against disk on app startup
+    spawn_db_rescan(
+        &config,
+        &db,
+        &event_tx,
+        &repaint,
+        &rescan_in_progress,
+        false,
+    );
 
     let mut tick_1s = tokio::time::interval(Duration::from_secs(1));
     tick_1s.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -119,6 +130,7 @@ async fn run_engine_loop(
                     EngineCommand::UpdateConfig(new_cfg) => {
                         let watch_changed = new_cfg.watch_dir != config.watch_dir
                             || new_cfg.instant_watch_enabled != config.instant_watch_enabled;
+                        let output_changed = new_cfg.output_dir != config.output_dir;
                         let interval_changed = new_cfg.scan_interval_secs != config.scan_interval_secs;
                         config = new_cfg;
                         if let Err(err) = config.save() {
@@ -127,6 +139,16 @@ async fn run_engine_loop(
                         if watch_changed {
                             pending_watch_files.clear();
                             active_watcher = setup_watcher(&config, fs_tx.clone());
+                        }
+                        if output_changed && config.output_dir.is_some() {
+                            spawn_db_rescan(
+                                &config,
+                                &db,
+                                &event_tx,
+                                &repaint,
+                                &rescan_in_progress,
+                                false,
+                            );
                         }
                         if interval_changed {
                             seconds_until_scan = config.scan_interval_secs.max(10);
@@ -142,6 +164,16 @@ async fn run_engine_loop(
                         run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, dry_run_override, &event_tx, &repaint).await;
                         emit_disk_status(&config, &emit);
                         seconds_until_scan = config.scan_interval_secs.max(10);
+                    }
+                    EngineCommand::RescanDatabase => {
+                        spawn_db_rescan(
+                            &config,
+                            &db,
+                            &event_tx,
+                            &repaint,
+                            &rescan_in_progress,
+                            true,
+                        );
                     }
                     EngineCommand::DeletePendingZips { ids, permanent } => {
                         let results = delete_pending_zips(&db, &ids, permanent);
@@ -574,6 +606,68 @@ async fn run_pass_in_blocking(
             (repaint)();
         }
     }
+}
+
+fn spawn_db_rescan(
+    config: &AppConfig,
+    db: &CatalogDb,
+    event_tx: &UnboundedSender<EngineEvent>,
+    repaint: &Arc<dyn Fn() + Send + Sync>,
+    in_progress: &Arc<AtomicBool>,
+    manual: bool,
+) {
+    if in_progress.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    let cfg = config.clone();
+    let db_clone = db.clone();
+    let tx = event_tx.clone();
+    let rp = repaint.clone();
+    let guard = in_progress.clone();
+
+    tokio::spawn(async move {
+        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+            kind: TaskKind::RescanningDb,
+            completed: 0,
+            total: 0,
+            current_item: String::new(),
+            detail: "Verifying library files on disk…".to_string(),
+        }));
+        (rp)();
+
+        let res = tokio::task::spawn_blocking(move || {
+            let genre_engine = GenreEngine::new(&cfg.genre_aliases);
+            rescan_library_database(&db_clone, cfg.output_dir.as_deref(), &genre_engine, manual)
+        })
+        .await;
+
+        guard.store(false, Ordering::SeqCst);
+        let _ = tx.send(EngineEvent::TaskCleared(TaskKind::RescanningDb));
+
+        match res {
+            Ok(Ok(summary)) => {
+                let _ = tx.send(EngineEvent::CatalogChanged);
+                let _ = tx.send(EngineEvent::DatabaseRescanFinished(summary));
+            }
+            Ok(Err(err)) => {
+                if manual {
+                    let _ = tx.send(EngineEvent::Error(format!("Database rescan failed: {err}")));
+                } else {
+                    warn!("Startup database rescan skipped: {err}");
+                }
+            }
+            Err(join_err) => {
+                error!("Database rescan task panicked: {join_err}");
+                if manual {
+                    let _ = tx.send(EngineEvent::Error(format!(
+                        "Database rescan task error: {join_err}"
+                    )));
+                }
+            }
+        }
+        (rp)();
+    });
 }
 
 fn setup_watcher(

@@ -6,7 +6,7 @@ use egui::{Color32, ProgressBar, RichText, Ui};
 use muz_core::{
     is_model_installed, ActivityRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth,
     DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, PendingZipRecord,
-    ReGenreCounts, ReGenreProposalRow, TaskProgress, TrackRecord,
+    ReGenreCounts, ReGenreProposalRow, TaskKind, TaskProgress, TrackRecord,
 };
 
 use crate::audio::AudioPlayer;
@@ -116,8 +116,9 @@ impl MuzJetterApp {
     }
 
     fn refresh_catalog_views(&mut self) {
-        self.stats = self.db.dashboard_stats().unwrap_or_default();
-        self.genres = self.db.genre_counts().unwrap_or_default();
+        let hide_loops = self.config.hide_loops_in_library;
+        self.stats = self.db.dashboard_stats_filtered(hide_loops).unwrap_or_default();
+        self.genres = self.db.genre_counts_filtered(hide_loops).unwrap_or_default();
         self.pending_zips = self.db.list_pending_zips().unwrap_or_default();
         self.activity = self.db.list_activity(150).unwrap_or_default();
         self.refresh_scanned_history_count();
@@ -143,12 +144,23 @@ impl MuzJetterApp {
     }
 
     fn refresh_tracks_only(&mut self) {
+        let hide_loops = self.config.hide_loops_in_library;
+        if hide_loops
+            && self
+                .library_state
+                .genre_filter
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case("loops"))
+        {
+            self.library_state.genre_filter = None;
+        }
         self.tracks = self
             .db
-            .list_tracks(
+            .list_tracks_filtered(
                 self.library_state.filter,
                 &self.library_state.search,
                 self.library_state.genre_filter.as_deref(),
+                hide_loops,
                 10_000,
             )
             .unwrap_or_default();
@@ -248,6 +260,35 @@ impl MuzJetterApp {
                     need_refresh = true;
                 }
                 EngineEvent::CatalogChanged => {
+                    need_refresh = true;
+                }
+                EngineEvent::DatabaseRescanFinished(summary) => {
+                    let mut parts = Vec::new();
+                    if summary.removed_tracks > 0 {
+                        parts.push(format!("removed {} missing track(s)", summary.removed_tracks));
+                    }
+                    if summary.removed_pending_zips > 0 {
+                        parts.push(format!(
+                            "removed {} missing ZIP(s)",
+                            summary.removed_pending_zips
+                        ));
+                    }
+                    if summary.added_tracks > 0 {
+                        parts.push(format!("added {} track(s)", summary.added_tracks));
+                    }
+                    self.last_summary_text = Some(if parts.is_empty() {
+                        format!(
+                            "DB Rescan: verified {} track(s) on disk",
+                            summary.checked_tracks
+                        )
+                    } else {
+                        format!("DB Rescan: {}", parts.join(" • "))
+                    });
+                    if let Some(playing_path) = self.audio.current_path() {
+                        if !playing_path.is_file() {
+                            self.audio.stop();
+                        }
+                    }
                     need_refresh = true;
                 }
                 EngineEvent::ReGenreModelStatusChanged { installed } => {
@@ -611,11 +652,15 @@ impl eframe::App for MuzJetterApp {
                     );
                 }
                 ActiveTab::Library => {
+                    let is_rescanning_db = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::RescanningDb));
                     if render_library(
                         ui,
                         &self.config,
                         &self.tracks,
                         &self.genres,
+                        is_rescanning_db,
                         &mut self.library_state,
                         &mut self.audio,
                         &self.engine,
@@ -624,14 +669,20 @@ impl eframe::App for MuzJetterApp {
                     }
                 }
                 ActiveTab::Settings => {
-                    render_settings(
+                    let is_rescanning_db = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::RescanningDb));
+                    if render_settings(
                         ui,
                         &mut self.config,
                         &mut self.settings_state,
                         self.scanned_history_count,
+                        is_rescanning_db,
                         &mut self.audio,
                         &self.engine,
-                    );
+                    ) {
+                        self.refresh_catalog_views();
+                    }
                 }
                 ActiveTab::ReGenre => {
                     if render_regene_tab(

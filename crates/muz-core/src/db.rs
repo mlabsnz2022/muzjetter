@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -8,6 +8,9 @@ use chrono::Utc;
 use crate::regene::{GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+const EXCLUDE_LOOPS_SQL: &str =
+    " AND LOWER(genre) != 'loops' AND LOWER(REPLACE(file_path, '/', '\\')) NOT LIKE '%\\loops\\%'";
 
 /// Normalizes a filesystem path into a canonical lookup key for SQLite comparisons.
 /// Strips Windows `\\?\` verbatim prefixes, normalizes separators, trims trailing
@@ -201,6 +204,14 @@ pub struct DashboardStats {
     pub distinct_genres: usize,
     pub pending_zips_count: usize,
     pub pending_zips_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DbRescanSummary {
+    pub checked_tracks: usize,
+    pub removed_tracks: usize,
+    pub removed_pending_zips: usize,
+    pub added_tracks: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -457,7 +468,23 @@ impl CatalogDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(exists.is_some())
+        if exists.is_some() {
+            return Ok(true);
+        }
+        #[cfg(windows)]
+        {
+            let ci_exists: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM tracks WHERE file_path = ?1 COLLATE NOCASE",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if ci_exists.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns candidate non-dupe tracks matching `file_size` for deduplication.
@@ -525,6 +552,17 @@ impl CatalogDb {
         genre_filter: Option<&str>,
         limit: usize,
     ) -> Result<Vec<TrackRecord>> {
+        self.list_tracks_filtered(filter, search, genre_filter, false, limit)
+    }
+
+    pub fn list_tracks_filtered(
+        &self,
+        filter: TrackFilter,
+        search: &str,
+        genre_filter: Option<&str>,
+        hide_loops: bool,
+        limit: usize,
+    ) -> Result<Vec<TrackRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut sql = String::from("SELECT * FROM tracks WHERE 1=1");
         let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -534,6 +572,10 @@ impl CatalogDb {
             TrackFilter::Sorted => sql.push_str(" AND status = 'Sorted'"),
             TrackFilter::Unknown => sql.push_str(" AND status = 'Unknown'"),
             TrackFilter::Dupe => sql.push_str(" AND status = 'Dupe'"),
+        }
+
+        if hide_loops {
+            sql.push_str(EXCLUDE_LOOPS_SQL);
         }
 
         if let Some(g) = genre_filter.filter(|s| !s.is_empty()) {
@@ -565,10 +607,19 @@ impl CatalogDb {
     }
 
     pub fn genre_counts(&self) -> Result<Vec<GenreCount>> {
+        self.genre_counts_filtered(false)
+    }
+
+    pub fn genre_counts_filtered(&self, hide_loops: bool) -> Result<Vec<GenreCount>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT genre, COUNT(*) as cnt FROM tracks WHERE status = 'Sorted' GROUP BY genre ORDER BY cnt DESC, genre ASC",
-        )?;
+        let sql = if hide_loops {
+            format!(
+                "SELECT genre, COUNT(*) as cnt FROM tracks WHERE status = 'Sorted'{EXCLUDE_LOOPS_SQL} GROUP BY genre ORDER BY cnt DESC, genre ASC"
+            )
+        } else {
+            "SELECT genre, COUNT(*) as cnt FROM tracks WHERE status = 'Sorted' GROUP BY genre ORDER BY cnt DESC, genre ASC".to_string()
+        };
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |r| {
             Ok(GenreCount {
                 genre: r.get(0)?,
@@ -583,26 +634,34 @@ impl CatalogDb {
     }
 
     pub fn dashboard_stats(&self) -> Result<DashboardStats> {
+        self.dashboard_stats_filtered(false)
+    }
+
+    pub fn dashboard_stats_filtered(&self, hide_loops: bool) -> Result<DashboardStats> {
         let conn = self.conn.lock().unwrap();
-        let total_tracks: i64 =
-            conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?;
+        let loops_clause = if hide_loops { EXCLUDE_LOOPS_SQL } else { "" };
+        let total_tracks: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM tracks WHERE 1=1{loops_clause}"),
+            [],
+            |r| r.get(0),
+        )?;
         let sorted_tracks: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM tracks WHERE status = 'Sorted'",
+            &format!("SELECT COUNT(*) FROM tracks WHERE status = 'Sorted'{loops_clause}"),
             [],
             |r| r.get(0),
         )?;
         let unknown_tracks: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM tracks WHERE status = 'Unknown'",
+            &format!("SELECT COUNT(*) FROM tracks WHERE status = 'Unknown'{loops_clause}"),
             [],
             |r| r.get(0),
         )?;
         let dupe_tracks: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM tracks WHERE status = 'Dupe'",
+            &format!("SELECT COUNT(*) FROM tracks WHERE status = 'Dupe'{loops_clause}"),
             [],
             |r| r.get(0),
         )?;
         let distinct_genres: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT genre) FROM tracks WHERE status = 'Sorted'",
+            &format!("SELECT COUNT(DISTINCT genre) FROM tracks WHERE status = 'Sorted'{loops_clause}"),
             [],
             |r| r.get(0),
         )?;
@@ -1083,6 +1142,63 @@ impl CatalogDb {
         Ok(count)
     }
 
+    /// Verifies all track rows and pending ZIP rows against disk, removing any track rows
+    /// (and cascading `regene_proposals`) and resolving any pending ZIP rows whose files no
+    /// longer exist on an accessible drive/volume.
+    pub fn prune_missing_references(&self) -> Result<(usize, usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+
+        let track_rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, file_path FROM tracks")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            out
+        };
+        let checked_tracks = track_rows.len();
+        let mut missing_track_ids = Vec::new();
+        for (id, file_path) in track_rows {
+            let p = Path::new(&file_path);
+            if parent_root_accessible(p) && !p.is_file() {
+                missing_track_ids.push(id);
+            }
+        }
+        let removed_tracks = missing_track_ids.len();
+        for id in missing_track_ids {
+            tx.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
+        }
+
+        let zip_rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, zip_path FROM pending_zips WHERE status = 'PendingConfirmation'",
+            )?;
+            let mapped = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            out
+        };
+        let now = Utc::now().to_rfc3339();
+        let mut removed_pending_zips = 0usize;
+        for (id, zip_path) in zip_rows {
+            let p = Path::new(&zip_path);
+            if parent_root_accessible(p) && !p.is_file() {
+                tx.execute(
+                    "UPDATE pending_zips SET status = 'DeletedPermanent', resolved_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )?;
+                removed_pending_zips += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok((checked_tracks, removed_tracks, removed_pending_zips))
+    }
+
     pub fn list_tracks_for_regene(
         &self,
         scope: &ReGenreScope,
@@ -1362,4 +1478,29 @@ fn path_is_under(norm_child: &str, norm_root: &str) -> bool {
         norm_child.as_bytes().get(norm_root.len()),
         Some(b'\\') | Some(b'/')
     )
+}
+
+/// Guards against wiping database entries when an external drive or network share
+/// is temporarily unplugged by confirming the volume/root exists before pruning.
+fn parent_root_accessible(path: &Path) -> bool {
+    let mut root = PathBuf::new();
+    let mut has_prefix = false;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                has_prefix = true;
+                root.push(p.as_os_str());
+            }
+            Component::RootDir => {
+                root.push(comp.as_os_str());
+                break;
+            }
+            _ => break,
+        }
+    }
+    if has_prefix {
+        root.exists()
+    } else {
+        true
+    }
 }

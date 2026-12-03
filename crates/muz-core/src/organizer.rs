@@ -10,7 +10,7 @@ use zip::ZipArchive;
 
 use crate::config::AppConfig;
 use crate::db::{
-    normalize_zip_entry_key, CatalogDb, NewTrack, TrackStatus, ZipCleanupStatus,
+    normalize_zip_entry_key, CatalogDb, DbRescanSummary, NewTrack, TrackStatus, ZipCleanupStatus,
 };
 use crate::dedupe::{
     check_duplicate, compute_blake3, sync_existing_output_library, unique_destination_path,
@@ -1585,6 +1585,52 @@ pub fn undo_last_batch(db: &CatalogDb) -> Result<usize> {
     }
 
     Ok(restored)
+}
+
+/// Verifies every track and pending ZIP in SQLite against disk, removes references whose files
+/// were deleted outside the app, and indexes any audio files added directly to `output_dir`.
+pub fn rescan_library_database(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    genre_engine: &GenreEngine,
+    log_even_if_unchanged: bool,
+) -> Result<DbRescanSummary> {
+    if let Some(dir) = output_dir {
+        if !dir.exists() {
+            return Err(anyhow!(
+                "Output folder is not accessible: {}",
+                dir.display()
+            ));
+        }
+    }
+
+    let (checked_tracks, removed_tracks, removed_pending_zips) = db.prune_missing_references()?;
+    let added_tracks = if let Some(dir) = output_dir {
+        sync_existing_output_library(dir, genre_engine, db)?
+    } else {
+        0
+    };
+
+    let summary = DbRescanSummary {
+        checked_tracks,
+        removed_tracks,
+        removed_pending_zips,
+        added_tracks,
+    };
+
+    if log_even_if_unchanged
+        || removed_tracks > 0
+        || removed_pending_zips > 0
+        || added_tracks > 0
+    {
+        let msg = format!(
+            "Database rescan checked {} track(s): removed {} missing track(s), {} missing pending ZIP(s), added {} track(s)",
+            checked_tracks, removed_tracks, removed_pending_zips, added_tracks
+        );
+        let _ = db.log_activity("info", "db_rescan", &msg, output_dir, None, None);
+    }
+
+    Ok(summary)
 }
 
 fn sanitize_temp_filename(name: &str) -> String {
