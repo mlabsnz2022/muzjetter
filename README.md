@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="MuzJetter Logo" width="480" />
+</p>
+
 # MuzJetter2
 
 Native pure-Rust Windows desktop app for automatically watching, extracting, deduplicating, and genre-sorting MP3 and WAV music downloads.
