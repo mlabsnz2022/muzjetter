@@ -1,7 +1,8 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use notify_debouncer_mini::notify::RecursiveMode;
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
@@ -13,8 +14,8 @@ use crate::db::CatalogDb;
 use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent};
 use crate::organizer::{
-    delete_pending_zips, keep_pending_zips, reassign_track_genre, run_processing_pass,
-    undo_last_batch,
+    delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
+    run_processing_pass, undo_last_batch,
 };
 use crate::scanner::AudioFormat;
 use crate::stability::{FileStability, StabilityTracker};
@@ -155,6 +156,21 @@ async fn run_engine_loop(
                         }
                         emit(EngineEvent::CatalogChanged);
                     }
+                    EngineCommand::DeleteTracks { ids, permanent } => {
+                        let results = delete_tracks(&db, &ids, permanent);
+                        for r in results {
+                            if !r.success {
+                                if let Some(err) = r.error {
+                                    emit(EngineEvent::Error(format!(
+                                        "Delete track failed ({}): {err}",
+                                        r.file_path
+                                    )));
+                                }
+                            }
+                        }
+                        emit(EngineEvent::CatalogChanged);
+                        emit_disk_status(&config, &emit);
+                    }
                     EngineCommand::ReassignTrackGenre { track_id, new_genre } => {
                         if let Some(ref out_dir) = config.output_dir {
                             match reassign_track_genre(&db, out_dir, track_id, &new_genre) {
@@ -174,6 +190,27 @@ async fn run_engine_loop(
                             Err(err) => emit(EngineEvent::Error(format!("Undo failed: {err}"))),
                         }
                     }
+                    EngineCommand::ClearScanHistory { watch_dir } => {
+                        match db.clear_scanned_history_for_root(&watch_dir) {
+                            Ok(cleared) => {
+                                let _ = db.log_activity(
+                                    "info",
+                                    "scan_history_cleared",
+                                    &format!(
+                                        "Cleared scan history ({cleared} entry/entries) for {}",
+                                        watch_dir.display()
+                                    ),
+                                    Some(&watch_dir),
+                                    None,
+                                    None,
+                                );
+                                emit(EngineEvent::CatalogChanged);
+                            }
+                            Err(err) => emit(EngineEvent::Error(format!(
+                                "Failed to clear scan history: {err}"
+                            ))),
+                        }
+                    }
                 }
             }
 
@@ -187,6 +224,23 @@ async fn run_engine_loop(
                         continue;
                     }
                     if is_relevant_or_partial(&p) && !pending_watch_files.contains(&p) {
+                        if let Some(ref watch_dir) = config.watch_dir {
+                            if let Ok(meta) = fs::metadata(&p) {
+                                let size = meta.len();
+                                let mtime_epoch = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0);
+                                if db
+                                    .is_source_file_already_scanned(watch_dir, &p, size, mtime_epoch)
+                                    .unwrap_or(false)
+                                {
+                                    continue;
+                                }
+                            }
+                        }
                         pending_watch_files.push(p);
                         added_any = true;
                     }

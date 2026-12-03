@@ -5,8 +5,8 @@ use egui::{RichText, ScrollArea, Ui};
 use muz_core::{AppConfig, EngineCommand, EngineHandle, PendingZipRecord};
 
 use crate::theme::{
-    card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED,
-    TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
+    ACCENT_PURPLE, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::dashboard::open_in_explorer;
 
@@ -187,9 +187,23 @@ pub fn render_zip_cleanup(
                             }
                         }
 
+                        let is_sample_pack = zip
+                            .extracted_destinations
+                            .iter()
+                            .any(|d| d.starts_with("SAMPLEPACKS\\"));
+                        let is_app_pkg = zip
+                            .extracted_destinations
+                            .iter()
+                            .any(|d| d.starts_with("APPS\\"));
+
                         ui.vertical(|ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(zip_name).strong().size(14.0));
+                                if is_sample_pack {
+                                    status_pill(ui, "Sample Pack", ACCENT_PURPLE);
+                                } else if is_app_pkg {
+                                    status_pill(ui, "App Package", ACCENT_CYAN);
+                                }
                                 status_pill(
                                     ui,
                                     &format!(
@@ -218,9 +232,14 @@ pub fn render_zip_cleanup(
                             );
 
                             if !zip.extracted_destinations.is_empty() {
+                                let prefix_label = if is_sample_pack || is_app_pkg {
+                                    "Extracted to:"
+                                } else {
+                                    "Extracted to genres:"
+                                };
                                 ui.label(
                                     RichText::new(format!(
-                                        "Extracted to genres: {}",
+                                        "{prefix_label} {}",
                                         zip.extracted_destinations.join(", ")
                                     ))
                                     .size(11.5)

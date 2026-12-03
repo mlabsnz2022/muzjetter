@@ -8,9 +8,10 @@ use muz_core::{
     EngineEvent, EngineHandle, GenreCount, PendingZipRecord, TaskProgress, TrackRecord,
 };
 
+use crate::audio::AudioPlayer;
 use crate::theme::{
-    apply_studio_theme, card_frame, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
-    ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
+    apply_studio_theme, card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
+    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
 use crate::views::library::{render_library, LibraryViewState};
@@ -53,12 +54,14 @@ pub struct MuzJetterApp {
     pending_zips: Vec<PendingZipRecord>,
     activity: Vec<ActivityRecord>,
     tracks: Vec<TrackRecord>,
+    scanned_history_count: usize,
 
     // View states
     activity_filter: String,
     zip_state: ZipCleanupState,
     library_state: LibraryViewState,
     settings_state: SettingsViewState,
+    audio: AudioPlayer,
     theme_applied: bool,
 }
 
@@ -68,6 +71,7 @@ impl MuzJetterApp {
         let engine = EngineHandle::spawn(config.clone(), db.clone(), move || {
             ctx.request_repaint();
         });
+        let audio = AudioPlayer::new(config.audio_output_device.clone(), config.audio_volume);
 
         let mut app = Self {
             seconds_until_scan: config.scan_interval_secs,
@@ -90,10 +94,12 @@ impl MuzJetterApp {
             pending_zips: Vec::new(),
             activity: Vec::new(),
             tracks: Vec::new(),
+            scanned_history_count: 0,
             activity_filter: String::new(),
             zip_state: ZipCleanupState::default(),
             library_state: LibraryViewState::default(),
             settings_state: SettingsViewState::default(),
+            audio,
             theme_applied: false,
         };
         app.refresh_catalog_views();
@@ -105,7 +111,17 @@ impl MuzJetterApp {
         self.genres = self.db.genre_counts().unwrap_or_default();
         self.pending_zips = self.db.list_pending_zips().unwrap_or_default();
         self.activity = self.db.list_activity(150).unwrap_or_default();
+        self.refresh_scanned_history_count();
         self.refresh_tracks_only();
+    }
+
+    fn refresh_scanned_history_count(&mut self) {
+        self.scanned_history_count = self
+            .config
+            .watch_dir
+            .as_deref()
+            .and_then(|w| self.db.count_scanned_for_root(w).ok())
+            .unwrap_or(0);
     }
 
     fn refresh_tracks_only(&mut self) {
@@ -115,7 +131,7 @@ impl MuzJetterApp {
                 self.library_state.filter,
                 &self.library_state.search,
                 self.library_state.genre_filter.as_deref(),
-                500,
+                10_000,
             )
             .unwrap_or_default();
     }
@@ -180,13 +196,34 @@ impl MuzJetterApp {
                     self.is_scanning = false;
                     self.tasks.clear();
                     let prefix = if summary.dry_run { "[Dry Run] " } else { "" };
-                    self.last_summary_text = Some(format!(
-                        "{prefix}Sorted: {} • Unknown: {} • Dupes: {} • ZIPs: {}",
-                        summary.sorted_count,
-                        summary.unknown_count,
-                        summary.dupe_count,
-                        summary.zips_extracted
-                    ));
+                    let any_new = summary.sorted_count
+                        + summary.unknown_count
+                        + summary.dupe_count
+                        + summary.zips_extracted;
+                    let text = if any_new == 0 && summary.skipped_already_scanned > 0 {
+                        format!(
+                            "{prefix}Up to date • {} already-scanned file(s) skipped",
+                            summary.skipped_already_scanned
+                        )
+                    } else {
+                        let mut parts = vec![
+                            format!("Sorted: {}", summary.sorted_count),
+                            format!("Unknown: {}", summary.unknown_count),
+                            format!("Dupes: {}", summary.dupe_count),
+                            format!("ZIPs: {}", summary.zips_extracted),
+                        ];
+                        if summary.sample_packs_extracted > 0 {
+                            parts.push(format!("Sample Packs: {}", summary.sample_packs_extracted));
+                        }
+                        if summary.apps_extracted > 0 {
+                            parts.push(format!("Apps: {}", summary.apps_extracted));
+                        }
+                        if summary.skipped_already_scanned > 0 {
+                            parts.push(format!("Skipped: {}", summary.skipped_already_scanned));
+                        }
+                        format!("{prefix}{}", parts.join(" • "))
+                    };
+                    self.last_summary_text = Some(text);
                     if let Some(first_err) = summary.errors.first() {
                         self.last_error = Some(first_err.clone());
                     }
@@ -287,11 +324,18 @@ impl MuzJetterApp {
                     );
                 }
 
-                if let Some(ref txt) = self.last_summary_text {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let is_settings = self.active_tab == ActiveTab::Settings;
+                    if styled_tab_button(ui, is_settings, "⚙ Settings", TEXT_PRIMARY)
+                        .on_hover_text("Open Settings (Audio output device, scan timer, duplicate rules)")
+                        .clicked()
+                    {
+                        self.active_tab = ActiveTab::Settings;
+                    }
+                    if let Some(ref txt) = self.last_summary_text {
                         ui.label(RichText::new(txt).size(12.0).color(TEXT_MUTED));
-                    });
-                }
+                    }
+                });
             });
 
             ui.add_space(6.0);
@@ -312,6 +356,7 @@ impl MuzJetterApp {
         });
 
         if config_changed {
+            self.refresh_scanned_history_count();
             self.engine
                 .send(EngineCommand::UpdateConfig(self.config.clone()));
         }
@@ -451,12 +496,7 @@ impl MuzJetterApp {
                     };
                     tab_btn(ui, &mut self.active_tab, ActiveTab::ZipCleanup, &zip_label);
 
-                    let lib_label = if self.stats.unknown_tracks > 0 {
-                        format!("Library & Unknowns ({})", self.stats.unknown_tracks)
-                    } else {
-                        "Library & Unknowns".to_string()
-                    };
-                    tab_btn(ui, &mut self.active_tab, ActiveTab::Library, &lib_label);
+                    tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
 
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Settings, "Settings & Genres");
                     tab_btn(
@@ -478,6 +518,10 @@ impl eframe::App for MuzJetterApp {
             self.theme_applied = true;
         }
 
+        self.audio.poll();
+        if let Some(err) = self.audio.take_error() {
+            self.last_error = Some(err);
+        }
         self.pump_engine_events();
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -531,14 +575,23 @@ impl eframe::App for MuzJetterApp {
                         ui,
                         &self.config,
                         &self.tracks,
+                        &self.genres,
                         &mut self.library_state,
+                        &mut self.audio,
                         &self.engine,
                     ) {
                         self.refresh_tracks_only();
                     }
                 }
                 ActiveTab::Settings => {
-                    render_settings(ui, &mut self.config, &mut self.settings_state, &self.engine);
+                    render_settings(
+                        ui,
+                        &mut self.config,
+                        &mut self.settings_state,
+                        self.scanned_history_count,
+                        &mut self.audio,
+                        &self.engine,
+                    );
                 }
                 ActiveTab::ReGenre => {
                     render_regene_tab(ui, &self.stats);
@@ -548,6 +601,7 @@ impl eframe::App for MuzJetterApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.audio.stop();
         self.engine.send(EngineCommand::Shutdown);
     }
 }
@@ -630,14 +684,12 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
 
 fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str) {
     let selected = *current == target;
-    let text = if selected {
-        RichText::new(label).strong().color(ACCENT_CYAN)
-    } else if target == ActiveTab::ReGenre {
-        RichText::new(label).color(ACCENT_PURPLE)
+    let inactive_color = if target == ActiveTab::ReGenre {
+        ACCENT_PURPLE
     } else {
-        RichText::new(label).color(TEXT_PRIMARY)
+        TEXT_PRIMARY
     };
-    if ui.selectable_label(selected, text).clicked() {
+    if styled_tab_button(ui, selected, label, inactive_color).clicked() {
         *current = target;
     }
 }

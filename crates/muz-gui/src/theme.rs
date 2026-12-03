@@ -7,6 +7,7 @@ pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(48, 57, 77);
 
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 241, 249);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(12, 16, 23);
 
 pub const ACCENT_CYAN: Color32 = Color32::from_rgb(34, 211, 238);
 pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
@@ -36,7 +37,7 @@ pub fn apply_studio_theme(ctx: &egui::Context) {
     style.visuals.widgets.active.bg_fill = Color32::from_rgb(25, 78, 96);
     style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_CYAN);
 
-    style.visuals.selection.bg_fill = Color32::from_rgba_premultiplied(34, 211, 238, 55);
+    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(34, 211, 238, 60);
     style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_CYAN);
 
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
@@ -67,6 +68,31 @@ pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.5).strong().color(color));
         });
+}
+
+pub fn styled_tab_button(
+    ui: &mut Ui,
+    selected: bool,
+    label: &str,
+    inactive_color: Color32,
+) -> egui::Response {
+    let text = if selected {
+        RichText::new(label).strong().color(TEXT_ON_ACCENT)
+    } else {
+        RichText::new(label).color(inactive_color)
+    };
+    let btn = if selected {
+        egui::Button::new(text)
+            .fill(ACCENT_CYAN)
+            .stroke(Stroke::new(1.0_f32, ACCENT_CYAN))
+            .rounding(Rounding::same(6.0))
+    } else {
+        egui::Button::new(text)
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(6.0))
+    };
+    ui.add(btn)
 }
 
 pub fn format_bytes(bytes: u64) -> String {

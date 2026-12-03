@@ -1,23 +1,97 @@
 use egui::{RichText, ScrollArea, Ui};
 use muz_core::{config::default_genre_aliases, AppConfig, DedupeMode, EngineCommand, EngineHandle};
 
+use crate::audio::AudioPlayer;
 use crate::theme::{card_frame, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY};
 
 #[derive(Default)]
 pub struct SettingsViewState {
     pub new_alias_key: String,
     pub new_alias_target: String,
+    pub available_audio_devices: Vec<String>,
+    pub audio_devices_loaded: bool,
 }
 
 pub fn render_settings(
     ui: &mut Ui,
     config: &mut AppConfig,
     state: &mut SettingsViewState,
+    scanned_history_count: usize,
+    audio: &mut AudioPlayer,
     engine: &EngineHandle,
 ) {
     let mut changed = false;
 
+    if !state.audio_devices_loaded {
+        state.available_audio_devices = AudioPlayer::list_output_devices();
+        state.audio_devices_loaded = true;
+    }
+
     ScrollArea::vertical().id_salt("settings_scroll").show(ui, |ui| {
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Audio Playback")
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Refresh Devices").clicked() {
+                        state.available_audio_devices = AudioPlayer::list_output_devices();
+                    }
+                });
+            });
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                ui.label("Audio output device:");
+                let current_label = config
+                    .audio_output_device
+                    .as_deref()
+                    .unwrap_or("System Default");
+
+                egui::ComboBox::from_id_salt("audio_output_device_combo")
+                    .selected_text(current_label)
+                    .width(340.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(config.audio_output_device.is_none(), "System Default")
+                            .clicked()
+                        {
+                            config.audio_output_device = None;
+                            audio.set_output_device(None);
+                            changed = true;
+                        }
+                        for dev in &state.available_audio_devices {
+                            let selected =
+                                config.audio_output_device.as_deref() == Some(dev.as_str());
+                            if ui.selectable_label(selected, dev).clicked() {
+                                config.audio_output_device = Some(dev.clone());
+                                audio.set_output_device(Some(dev.clone()));
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Playback volume:");
+                let mut pct = (config.audio_volume * 100.0).round();
+                if ui
+                    .add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"))
+                    .changed()
+                {
+                    let vol = (pct / 100.0).clamp(0.0, 1.0);
+                    config.audio_volume = vol;
+                    audio.set_volume(vol);
+                    changed = true;
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
         card_frame().show(ui, |ui| {
             ui.label(
                 RichText::new("Scanning & Download Safety")
@@ -137,6 +211,62 @@ pub fn render_settings(
                     )
                     .changed();
             });
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Source Folder Scan History")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+            ui.label(
+                RichText::new(
+                    "Previously scanned audio files and ZIP archives are remembered per watch folder so subsequent scans and auto-scans ignore them and only process newly added or modified files.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            if let Some(ref watch_dir) = config.watch_dir {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Tracked items for {}: {scanned_history_count}",
+                            watch_dir.display()
+                        ))
+                        .color(ACCENT_CYAN),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_reset = scanned_history_count > 0;
+                        ui.add_enabled_ui(can_reset, |ui| {
+                            if ui
+                                .button(
+                                    RichText::new("Reset Scan History for Current Folder")
+                                        .color(ACCENT_RED),
+                                )
+                                .on_hover_text(
+                                    "Forget previously scanned source files/ZIPs in this watch folder so the next scan treats them as new",
+                                )
+                                .clicked()
+                            {
+                                engine.send(EngineCommand::ClearScanHistory {
+                                    watch_dir: watch_dir.clone(),
+                                });
+                            }
+                        });
+                    });
+                });
+            } else {
+                ui.label(
+                    RichText::new("Select a Watch Folder in the top bar to view or reset its scan history.")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
+            }
         });
 
         ui.add_space(8.0);

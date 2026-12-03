@@ -9,9 +9,9 @@ use muz_core::config::default_genre_aliases;
 use muz_core::db::ZipCleanupStatus;
 use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
-    delete_pending_zips, keep_pending_zips, reassign_track_genre, run_processing_pass,
-    sanitize_windows_folder_name, undo_last_batch, AppConfig, CatalogDb, DedupeMode, GenreEngine,
-    TrackFilter,
+    delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
+    run_processing_pass, sanitize_windows_folder_name, undo_last_batch, AppConfig, CatalogDb,
+    DedupeMode, GenreEngine, TrackFilter,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -322,5 +322,374 @@ fn end_to_end_sorting_zips_dupes_unknowns_reassign_and_undo() {
     assert_eq!(
         db.get_pending_zip_by_id(fake_id).unwrap().unwrap().status,
         ZipCleanupStatus::Kept
+    );
+}
+
+#[test]
+fn subsequent_scans_skip_already_scanned_files_and_only_process_new_additions() {
+    let tmp = TempDir::new().unwrap();
+    let watch_a = tmp.path().join("WatchA");
+    let watch_b = tmp.path().join("WatchB");
+    let output_dir = tmp.path().join("Sorted");
+    fs::create_dir_all(watch_a.join("Sub")).unwrap();
+    fs::create_dir_all(&watch_b).unwrap();
+
+    // Initial ZIP + loose file in WatchA
+    let stage = tmp.path().join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    let zip_track = stage.join("initial_zip_track.mp3");
+    write_synthetic_mp3(&zip_track, Some("Techno"), Some("A"), Some("One"), 0x10);
+
+    let zip_a = watch_a.join("InitialPack.zip");
+    {
+        let f = File::create(&zip_a).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("initial_zip_track.mp3", opts).unwrap();
+        zw.write_all(&fs::read(&zip_track).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let loose_a = watch_a.join("Sub").join("initial_loose.mp3");
+    write_synthetic_mp3(&loose_a, Some("House"), Some("B"), Some("Two"), 0x20);
+
+    let mut config = AppConfig {
+        watch_dir: Some(watch_a.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        dedupe_mode: DedupeMode::SizeAndBlake3,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    // First scan processes both
+    let s1 = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(s1.sorted_count, 2);
+    assert_eq!(s1.dupe_count, 0);
+    assert_eq!(s1.zips_extracted, 1);
+
+    // Simulate a loose file still existing in WatchA (e.g. restored or read-only copy at original path)
+    // alongside the un-deleted ZIP InitialPack.zip
+    fs::copy(output_dir.join("House").join("initial_loose.mp3"), &loose_a).unwrap();
+    // Preserve exact mtime by updating scanned ledger only if mtime changed? Wait:
+    // If copied back with current mtime, let's check what happens when mtime is recorded vs unchanged:
+    // Actually, for a file whose mtime didn't change (like the un-deleted ZIP or an untouched file),
+    // record_scanned_source_file already stored its exact size+mtime. Let's also record loose_a's
+    // current mtime or test the un-deleted ZIP + an untouched file recorded in scanned_source_files:
+    let loose_meta = fs::metadata(&loose_a).unwrap();
+    let loose_mtime = loose_meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    db.record_scanned_source_file(
+        &watch_a,
+        &loose_a,
+        "loose_audio",
+        loose_meta.len(),
+        loose_mtime,
+        "processed",
+        None,
+    )
+    .unwrap();
+
+    // Second scan on WatchA must skip BOTH InitialPack.zip and initial_loose.mp3, creating 0 dupes!
+    let s2 = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(s2.sorted_count, 0);
+    assert_eq!(s2.dupe_count, 0);
+    assert_eq!(s2.zips_extracted, 0);
+    assert_eq!(s2.skipped_already_scanned, 2);
+    assert!(!output_dir.join("DUPES").exists());
+
+    // Now add ONE new loose file in a subfolder and ONE new ZIP in WatchA
+    let new_loose = watch_a.join("Sub").join("brand_new.wav");
+    write_synthetic_wav(&new_loose, Some("Trance"), 0x30);
+    let new_zip_track = stage.join("brand_new_from_zip.mp3");
+    write_synthetic_mp3(&new_zip_track, Some("Dubstep"), Some("C"), Some("Three"), 0x40);
+    let new_zip = watch_a.join("NewPack.zip");
+    {
+        let f = File::create(&new_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("brand_new_from_zip.mp3", opts).unwrap();
+        zw.write_all(&fs::read(&new_zip_track).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let s3 = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(s3.sorted_count, 2);
+    assert_eq!(s3.dupe_count, 0);
+    assert_eq!(s3.zips_extracted, 1);
+    assert_eq!(s3.skipped_already_scanned, 2);
+    assert!(output_dir.join("Trance").join("brand_new.wav").exists());
+    assert!(output_dir
+        .join("Dubstep")
+        .join("brand_new_from_zip.mp3")
+        .exists());
+
+    // Independent per-source-folder tracking: switch to WatchB, scan, then switch back to WatchA
+    let b_track = watch_b.join("folder_b_track.mp3");
+    write_synthetic_mp3(&b_track, Some("Drum & Bass"), Some("D"), Some("Four"), 0x50);
+    config.watch_dir = Some(watch_b.clone());
+    let sb = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(sb.sorted_count, 1);
+    assert_eq!(sb.dupe_count, 0);
+    assert_eq!(db.count_scanned_for_root(&watch_b).unwrap(), 1);
+    assert_eq!(db.count_scanned_for_root(&watch_a).unwrap(), 4);
+
+    // Switch back to WatchA: still skips all 4 previously scanned items
+    config.watch_dir = Some(watch_a.clone());
+    let sa_again =
+        run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(sa_again.sorted_count, 0);
+    assert_eq!(sa_again.dupe_count, 0);
+    assert_eq!(sa_again.skipped_already_scanned, 3); // loose_a + zip_a + new_zip remain in watch_a
+
+    // Clearing scan history for WatchA resets only WatchA
+    let cleared = db.clear_scanned_history_for_root(&watch_a).unwrap();
+    assert!(cleared >= 3);
+    assert_eq!(db.count_scanned_for_root(&watch_b).unwrap(), 1);
+}
+
+#[test]
+fn pending_zips_backfill_skips_legacy_zip_case_insensitively() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("LegacyWatch");
+    let output_dir = tmp.path().join("LegacyOut");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    let stage = tmp.path().join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    let z_track = stage.join("legacy.mp3");
+    write_synthetic_mp3(&z_track, Some("House"), Some("L"), Some("Legacy"), 0x61);
+
+    let zip_path = watch_dir.join("LegacyPack.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("legacy.mp3", opts).unwrap();
+        zw.write_all(&fs::read(&z_track).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let meta = fs::metadata(&zip_path).unwrap();
+    let mtime = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    let db = CatalogDb::open_in_memory().unwrap();
+    // Simulate a legacy pending_zips row recorded with different casing on Windows
+    let upper_zip_str = zip_path.to_string_lossy().to_uppercase();
+    db.upsert_pending_zip(
+        Path::new(&upper_zip_str),
+        meta.len(),
+        mtime,
+        1,
+        1,
+        &[],
+        &["House".to_string()],
+    )
+    .unwrap();
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let summary =
+        run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(summary.zips_extracted, 0);
+    assert_eq!(summary.dupe_count, 0);
+    assert_eq!(summary.skipped_already_scanned, 1);
+}
+
+#[test]
+fn delete_tracks_removes_multiple_selected_tracks_across_filters_and_audio_config_defaults() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    let t1 = watch_dir.join("sorted_track.mp3");
+    write_synthetic_mp3(&t1, Some("Techno"), Some("A"), Some("Sorted"), 0x11);
+    let t2 = watch_dir.join("sorted_track_dupe.mp3");
+    fs::copy(&t1, &t2).unwrap();
+    let t3 = watch_dir.join("untagged_mystery.mp3");
+    write_synthetic_mp3(&t3, None, None, None, 0x22);
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    assert_eq!(config.audio_output_device, None);
+    assert!((config.audio_volume - 0.85).abs() < f32::EPSILON);
+
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let s = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(s.sorted_count, 1);
+    assert_eq!(s.dupe_count, 1);
+    assert_eq!(s.unknown_count, 1);
+
+    let dupes = db.list_tracks(TrackFilter::Dupe, "", None, 50).unwrap();
+    let unknowns = db.list_tracks(TrackFilter::Unknown, "", None, 50).unwrap();
+    assert_eq!(dupes.len(), 1);
+    assert_eq!(unknowns.len(), 1);
+
+    let ids_to_delete = vec![dupes[0].id, unknowns[0].id];
+    let results = delete_tracks(&db, &ids_to_delete, true);
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r.success));
+
+    assert!(!Path::new(&dupes[0].file_path).exists());
+    assert!(!Path::new(&unknowns[0].file_path).exists());
+    assert!(db.list_tracks(TrackFilter::Dupe, "", None, 50).unwrap().is_empty());
+    assert!(db.list_tracks(TrackFilter::Unknown, "", None, 50).unwrap().is_empty());
+    assert_eq!(
+        db.list_tracks(TrackFilter::Sorted, "", None, 50).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn sample_pack_and_app_zips_extract_to_dedicated_folders_without_polluting_music_library() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    let stage = tmp.path().join("Stage");
+    fs::create_dir_all(&watch_dir).unwrap();
+    fs::create_dir_all(&stage).unwrap();
+
+    // 1. Sample pack ZIP with 8 short sequential WAVs + artwork + MIDI wrapped in a single folder
+    let sample_wav_path = stage.join("sample.wav");
+    write_synthetic_wav(&sample_wav_path, Some("House"), 0x12);
+    let sample_wav_bytes = fs::read(&sample_wav_path).unwrap();
+
+    let sp_zip = watch_dir.join("Hyper Micro House Grooves.zip");
+    {
+        let f = File::create(&sp_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        for i in 1..=4 {
+            zw.start_file(format!("HyperPack/Percs/perc_0{i}.wav"), opts)
+                .unwrap();
+            zw.write_all(&sample_wav_bytes).unwrap();
+            zw.start_file(format!("HyperPack/Kicks/kick_0{i}.wav"), opts)
+                .unwrap();
+            zw.write_all(&sample_wav_bytes).unwrap();
+        }
+        zw.start_file("HyperPack/Info/artwork.jpg", opts).unwrap();
+        zw.write_all(b"jpegbytes").unwrap();
+        zw.start_file("HyperPack/Midi/groove.mid", opts).unwrap();
+        zw.write_all(b"midibytes").unwrap();
+        zw.finish().unwrap();
+    }
+
+    // 2. App ZIP containing an installer .exe, a .vst3 plugin, and a demo.wav
+    let app_zip = watch_dir.join("MySynth_v2_Installer.zip");
+    {
+        let f = File::create(&app_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("MySynth_Setup.exe", opts).unwrap();
+        zw.write_all(b"MZ_FAKE_EXE_DATA").unwrap();
+        zw.start_file("plugins/MySynth.vst3", opts).unwrap();
+        zw.write_all(b"FAKE_VST3").unwrap();
+        zw.start_file("demo.wav", opts).unwrap();
+        zw.write_all(&sample_wav_bytes).unwrap();
+        zw.finish().unwrap();
+    }
+
+    // 3. Regular music album ZIP with 4 non-sequential tracks -> must sort by genre normally
+    let track_mp3 = stage.join("track.mp3");
+    write_synthetic_mp3(&track_mp3, Some("Techno"), Some("DJ"), Some("Track"), 0x45);
+    let track_bytes = fs::read(&track_mp3).unwrap();
+    let album_zip = watch_dir.join("Techno_EP.zip");
+    {
+        let f = File::create(&album_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        for name in [
+            "01 - Dawn Arrival.mp3",
+            "02 - Neon Tunnel.mp3",
+            "03 - Warehouse Pulse.mp3",
+            "04 - Sunrise Dub.mp3",
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&track_bytes).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let s1 = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(s1.sample_packs_extracted, 1);
+    assert_eq!(s1.apps_extracted, 1);
+    assert_eq!(s1.zips_extracted, 3);
+    // Only the 4 tracks from Techno_EP.zip (1 unique + 3 identical-byte dupes) enter music library;
+    // sample pack WAVs and app demo.wav must NOT be sorted into House or tracked in `tracks`.
+    assert_eq!(s1.sorted_count, 1);
+    assert_eq!(s1.dupe_count, 3);
+    assert!(!output_dir.join("House").exists());
+
+    // Sample pack extracted cleanly (single wrapper folder unwrapped) into SAMPLEPACKS\<ZipStem>
+    let sp_dest = output_dir
+        .join("SAMPLEPACKS")
+        .join("Hyper Micro House Grooves");
+    assert!(sp_dest.join("Percs").join("perc_01.wav").exists());
+    assert!(sp_dest.join("Kicks").join("kick_04.wav").exists());
+    assert!(sp_dest.join("Info").join("artwork.jpg").exists());
+    assert!(sp_dest.join("Midi").join("groove.mid").exists());
+
+    // App package extracted cleanly into APPS\<ZipStem>
+    let app_dest = output_dir.join("APPS").join("MySynth_v2_Installer");
+    assert!(app_dest.join("MySynth_Setup.exe").exists());
+    assert!(app_dest.join("plugins").join("MySynth.vst3").exists());
+    assert!(app_dest.join("demo.wav").exists());
+
+    // All 3 ZIPs queued in pending_zips for user confirmation
+    let pending = db.list_pending_zips().unwrap();
+    assert_eq!(pending.len(), 3);
+    assert!(pending
+        .iter()
+        .any(|z| z.extracted_destinations == vec!["SAMPLEPACKS\\Hyper Micro House Grooves"]));
+    assert!(pending
+        .iter()
+        .any(|z| z.extracted_destinations == vec!["APPS\\MySynth_v2_Installer"]));
+
+    // Subsequent scan must skip all 3 ZIPs and sync_existing_output_library must NOT index SAMPLEPACKS or APPS
+    let s2 = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(s2.zips_extracted, 0);
+    assert_eq!(s2.sample_packs_extracted, 0);
+    assert_eq!(s2.apps_extracted, 0);
+    assert_eq!(s2.skipped_already_scanned, 3);
+    assert_eq!(
+        db.list_tracks(TrackFilter::All, "", None, 100).unwrap().len(),
+        4
     );
 }

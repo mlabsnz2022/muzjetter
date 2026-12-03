@@ -40,6 +40,8 @@ pub struct AppConfig {
     pub delete_to_recycle_bin: bool,
     pub low_disk_warn_gb: f64,
     pub low_disk_critical_gb: f64,
+    pub audio_output_device: Option<String>,
+    pub audio_volume: f32,
     pub genre_aliases: BTreeMap<String, String>,
 }
 
@@ -57,6 +59,8 @@ impl Default for AppConfig {
             delete_to_recycle_bin: true,
             low_disk_warn_gb: 10.0,
             low_disk_critical_gb: 2.0,
+            audio_output_device: None,
+            audio_volume: 0.85,
             genre_aliases: default_genre_aliases(),
         }
     }

@@ -169,7 +169,16 @@ pub fn sync_existing_output_library(
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            name != ".muzjetter_tmp"
+            if name == ".muzjetter_tmp" {
+                return false;
+            }
+            // Skip top-level SAMPLEPACKS and APPS buckets so sample loops / app demos aren't indexed as music tracks
+            if e.depth() == 1
+                && (name.eq_ignore_ascii_case("SAMPLEPACKS") || name.eq_ignore_ascii_case("APPS"))
+            {
+                return false;
+            }
+            true
         });
 
     for entry_res in walker {

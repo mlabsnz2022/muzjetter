@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -5,6 +7,62 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+/// Normalizes a filesystem path into a canonical lookup key for SQLite comparisons.
+/// Strips Windows `\\?\` verbatim prefixes, normalizes separators, trims trailing
+/// slashes (except drive roots like `d:\`), and lowercases on Windows.
+pub fn normalize_db_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.join(name);
+            }
+        }
+        path.to_path_buf()
+    });
+    normalize_path_str(&resolved.to_string_lossy())
+}
+
+/// Normalizes a stored path string, canonicalizing it if the path currently exists on disk
+/// so Windows 8.3 short paths (`MLABS-~1`) match canonical paths (`MLABS-AMD`).
+fn normalize_stored_path(raw: &str) -> String {
+    let p = Path::new(raw);
+    if p.exists() {
+        normalize_db_path(p)
+    } else {
+        normalize_path_str(raw)
+    }
+}
+
+fn normalize_path_str(raw: &str) -> String {
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    #[cfg(windows)]
+    let mut s = stripped.replace('/', "\\");
+    #[cfg(not(windows))]
+    let mut s = stripped.to_string();
+
+    while s.len() > 1 && (s.ends_with('\\') || s.ends_with('/')) {
+        // Preserve Windows drive root such as "C:\"
+        #[cfg(windows)]
+        if s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+
+    #[cfg(windows)]
+    {
+        s.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s
+    }
+}
+
+fn mtimes_match(stored: i64, current: i64) -> bool {
+    (stored - current).abs() <= 2
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackStatus {
@@ -150,8 +208,9 @@ pub struct GenreCount {
     pub count: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrackFilter {
+    #[default]
     All,
     Sorted,
     Unknown,
@@ -260,6 +319,39 @@ impl CatalogDb {
                 decision TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS scanned_source_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_root TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_kind TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                file_mtime INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                note TEXT,
+                scanned_at TEXT NOT NULL,
+                UNIQUE(source_root, file_path)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_scanned_source_root_path
+                ON scanned_source_files(source_root, file_path);
+            CREATE INDEX IF NOT EXISTS idx_scanned_source_file_path
+                ON scanned_source_files(file_path);
+
+            CREATE TABLE IF NOT EXISTS scanned_zip_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_root TEXT NOT NULL,
+                zip_path TEXT NOT NULL,
+                entry_path TEXT NOT NULL,
+                entry_size INTEGER NOT NULL,
+                entry_crc32 INTEGER NOT NULL,
+                dest_path TEXT,
+                scanned_at TEXT NOT NULL,
+                UNIQUE(source_root, zip_path, entry_path, entry_crc32)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_scanned_zip_entries_lookup
+                ON scanned_zip_entries(source_root, zip_path);
             "#,
         )?;
         Ok(())
@@ -546,23 +638,281 @@ impl CatalogDb {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Returns true if this exact ZIP (same path, size, and mtime) has already been verified and handled or queued.
+    /// Returns true if this exact ZIP (same normalized path, size, and mtime within 2s)
+    /// has already been verified, queued, or recorded in the source scan ledger.
     pub fn is_zip_already_processed(
         &self,
         zip_path: &Path,
         zip_size: u64,
         zip_mtime: i64,
     ) -> Result<bool> {
-        let path_str = zip_path.to_string_lossy().to_string();
+        let norm_target = normalize_db_path(zip_path);
         let conn = self.conn.lock().unwrap();
-        let row: Option<(i64, i64)> = conn
+
+        // Check exact path first, then normalized scan across pending_zips for case-insensitivity
+        let raw_str = zip_path.to_string_lossy().to_string();
+        if let Some((sz, mt)) = conn
             .query_row(
                 "SELECT zip_size, zip_mtime FROM pending_zips WHERE zip_path = ?1",
-                params![path_str],
+                params![raw_str],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?
+        {
+            if sz == zip_size as i64 && mtimes_match(mt, zip_mtime) {
+                return Ok(true);
+            }
+        }
+
+        let mut stmt = conn.prepare("SELECT zip_path, zip_size, zip_mtime FROM pending_zips")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (p_str, sz, mt) = row?;
+            if normalize_stored_path(&p_str) == norm_target
+                && sz == zip_size as i64
+                && mtimes_match(mt, zip_mtime)
+            {
+                return Ok(true);
+            }
+        }
+        drop(stmt);
+
+        let mut scan_stmt = conn.prepare(
+            "SELECT file_size, file_mtime FROM scanned_source_files WHERE file_path = ?1",
+        )?;
+        let scan_rows = scan_stmt.query_map(params![norm_target], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in scan_rows {
+            let (sz, mt) = row?;
+            if sz == zip_size as i64 && mtimes_match(mt, zip_mtime) {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_scanned_source_file(
+        &self,
+        source_root: &Path,
+        file_path: &Path,
+        file_kind: &str,
+        file_size: u64,
+        file_mtime: i64,
+        status: &str,
+        note: Option<&str>,
+    ) -> Result<()> {
+        let norm_root = normalize_db_path(source_root);
+        let norm_file = normalize_db_path(file_path);
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO scanned_source_files (
+                source_root, file_path, file_kind, file_size, file_mtime, status, note, scanned_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(source_root, file_path) DO UPDATE SET
+                file_kind = excluded.file_kind,
+                file_size = excluded.file_size,
+                file_mtime = excluded.file_mtime,
+                status = excluded.status,
+                note = excluded.note,
+                scanned_at = excluded.scanned_at
+            "#,
+            params![
+                norm_root,
+                norm_file,
+                file_kind,
+                file_size as i64,
+                file_mtime,
+                status,
+                note,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Preloads all previously scanned `(normalized_file_path -> (file_size, file_mtime))`
+    /// entries for `source_root`, including backwards-compatible backfill from `pending_zips`.
+    pub fn load_scanned_map_for_root(
+        &self,
+        source_root: &Path,
+    ) -> Result<HashMap<String, (u64, i64)>> {
+        let norm_root = normalize_db_path(source_root);
+        let conn = self.conn.lock().unwrap();
+        let mut map = HashMap::new();
+
+        // Backfill from pending_zips first so previously extracted ZIPs are skipped immediately
+        {
+            let mut pz_stmt =
+                conn.prepare("SELECT zip_path, zip_size, zip_mtime FROM pending_zips")?;
+            let rows = pz_stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (zip_path, sz, mt) = row?;
+                let norm_zip = normalize_stored_path(&zip_path);
+                if path_is_under(&norm_zip, &norm_root) {
+                    map.insert(norm_zip, (sz, mt));
+                }
+            }
+        }
+
+        // Authoritative scanned_source_files overrides backfill if newer
+        {
+            let mut stmt = conn.prepare(
+                "SELECT file_path, file_size, file_mtime FROM scanned_source_files WHERE source_root = ?1",
+            )?;
+            let rows = stmt.query_map(params![norm_root], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (fp, sz, mt) = row?;
+                map.insert(fp, (sz, mt));
+            }
+        }
+
+        Ok(map)
+    }
+
+    pub fn is_source_file_already_scanned(
+        &self,
+        source_root: &Path,
+        file_path: &Path,
+        file_size: u64,
+        file_mtime: i64,
+    ) -> Result<bool> {
+        let norm_root = normalize_db_path(source_root);
+        let norm_file = normalize_db_path(file_path);
+        let conn = self.conn.lock().unwrap();
+
+        let row: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT file_size, file_mtime FROM scanned_source_files WHERE source_root = ?1 AND file_path = ?2",
+                params![norm_root, norm_file],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(row == Some((zip_size as i64, zip_mtime)))
+        if let Some((sz, mt)) = row {
+            if sz == file_size as i64 && mtimes_match(mt, file_mtime) {
+                return Ok(true);
+            }
+        }
+
+        let mut pz_stmt =
+            conn.prepare("SELECT zip_path, zip_size, zip_mtime FROM pending_zips")?;
+        let rows = pz_stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (p_str, sz, mt) = row?;
+            if normalize_stored_path(&p_str) == norm_file
+                && sz == file_size as i64
+                && mtimes_match(mt, file_mtime)
+            {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    pub fn record_scanned_zip_entry(
+        &self,
+        source_root: &Path,
+        zip_path: &Path,
+        entry_path: &str,
+        entry_size: u64,
+        entry_crc32: u32,
+        dest_path: &Path,
+    ) -> Result<()> {
+        let norm_root = normalize_db_path(source_root);
+        let norm_zip = normalize_db_path(zip_path);
+        let norm_entry = normalize_zip_entry_key(entry_path);
+        let dest_str = dest_path.to_string_lossy().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO scanned_zip_entries (
+                source_root, zip_path, entry_path, entry_size, entry_crc32, dest_path, scanned_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(source_root, zip_path, entry_path, entry_crc32) DO UPDATE SET
+                dest_path = excluded.dest_path,
+                scanned_at = excluded.scanned_at
+            "#,
+            params![
+                norm_root,
+                norm_zip,
+                norm_entry,
+                entry_size as i64,
+                entry_crc32 as i64,
+                dest_str,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_scanned_zip_entries(
+        &self,
+        source_root: &Path,
+        zip_path: &Path,
+    ) -> Result<HashSet<(String, u32)>> {
+        let norm_root = normalize_db_path(source_root);
+        let norm_zip = normalize_db_path(zip_path);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT entry_path, entry_crc32 FROM scanned_zip_entries WHERE source_root = ?1 AND zip_path = ?2",
+        )?;
+        let rows = stmt.query_map(params![norm_root, norm_zip], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32))
+        })?;
+        let mut out = HashSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn count_scanned_for_root(&self, source_root: &Path) -> Result<usize> {
+        let map = self.load_scanned_map_for_root(source_root)?;
+        Ok(map.len())
+    }
+
+    pub fn clear_scanned_history_for_root(&self, source_root: &Path) -> Result<usize> {
+        let norm_root = normalize_db_path(source_root);
+        let conn = self.conn.lock().unwrap();
+        let deleted_files = conn.execute(
+            "DELETE FROM scanned_source_files WHERE source_root = ?1",
+            params![norm_root],
+        )?;
+        let _ = conn.execute(
+            "DELETE FROM scanned_zip_entries WHERE source_root = ?1",
+            params![norm_root],
+        )?;
+        Ok(deleted_files)
     }
 
     pub fn list_pending_zips(&self) -> Result<Vec<PendingZipRecord>> {
@@ -744,4 +1094,24 @@ fn row_to_pending_zip(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingZipRecor
         created_at: r.get(9)?,
         resolved_at: r.get(10)?,
     })
+}
+
+pub fn normalize_zip_entry_key(entry_path: &str) -> String {
+    entry_path.replace('\\', "/").to_ascii_lowercase()
+}
+
+fn path_is_under(norm_child: &str, norm_root: &str) -> bool {
+    if norm_child == norm_root {
+        return true;
+    }
+    if !norm_child.starts_with(norm_root) {
+        return false;
+    }
+    if norm_root.ends_with('\\') || norm_root.ends_with('/') {
+        return true;
+    }
+    matches!(
+        norm_child.as_bytes().get(norm_root.len()),
+        Some(b'\\') | Some(b'/')
+    )
 }

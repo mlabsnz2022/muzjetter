@@ -53,6 +53,9 @@ pub struct PassSummary {
     pub unknown_count: usize,
     pub dupe_count: usize,
     pub zips_extracted: usize,
+    pub sample_packs_extracted: usize,
+    pub apps_extracted: usize,
+    pub skipped_already_scanned: usize,
     pub waiting_on_downloads: usize,
     pub errors: Vec<String>,
 }
@@ -99,7 +102,9 @@ pub enum EngineCommand {
     RefreshDiskStatus,
     DeletePendingZips { ids: Vec<i64>, permanent: bool },
     KeepPendingZips { ids: Vec<i64> },
+    DeleteTracks { ids: Vec<i64>, permanent: bool },
     ReassignTrackGenre { track_id: i64, new_genre: String },
     UndoLastBatch,
+    ClearScanHistory { watch_dir: PathBuf },
     Shutdown,
 }
