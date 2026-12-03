@@ -2,6 +2,8 @@
 
 Native pure-Rust Windows desktop app for automatically watching, extracting, deduplicating, and genre-sorting MP3 and WAV music downloads.
 
+![MuzJetter2 Screenshot](docs/screenshot.jpg)
+
 ## Features
 
 - **Recursive Audio & ZIP Discovery:** Scans a user-selected watch folder, all subfolders, and `.zip` archives for `.mp3` and `.wav` files (with Zip-Slip protection and automatic recursion exclusion).
