@@ -19,9 +19,12 @@ Native pure-Rust Windows desktop app for automatically watching, extracting, ded
 - **Persistent Per-Source-Folder Scan History:** Remembers previously scanned files and ZIPs per watch folder in SQLite so repeat scans and auto-scans ignore already-processed items and only handle newly added or modified files (with a reset option in Settings).
 - **Active Download Safety Gate:** Skips partial download extensions (`.crdownload`, `.part`, `.tmp`, `.!ut`, `.!qB`, etc.), checks Windows file locks (`share_mode(0)`), and waits for a configurable settle delay before processing.
 - **Hybrid Auto-Watch & Periodic Rescan:** Combines instant filesystem watching with a configurable rescan timer (default 5 minutes).
-- **Interactive `LIBRARY` & Built-In Audio Preview:** Sortable columns (`Name`, `Genre`, `Source`, `Size`, `Status`), multi-select Recycle Bin / permanent deletion across all subtabs (`All`, `Sorted`, `UNKNOWN`, `DUPES`), and click-to-play MP3/WAV preview with an inline play/pause + scrub transport bar and selectable Windows audio output device in Settings.
+- **Interactive `LIBRARY` & Built-In Audio Preview:** Sortable columns (`Name`, `Genre`, `Source`, `Size`, `Status`), multi-select Recycle Bin / permanent deletion across all subtabs (`All`, `Sorted`, `UNKNOWN`, `DUPES`), single- or multi-track **Bulk Genre Assignment** with live type-to-autocomplete, and click-to-play MP3/WAV preview with an inline play/pause + scrub transport bar and selectable Windows audio output device in Settings.
 - **Native Studio GUI (`eframe` / `egui`):** Live multi-stage progress meters, pulsing new-file detection indicator, drive free-space health gauges with critical auto-pause, Dry Run preview mode, Activity Log, and Undo Last Batch.
-- **Phase 2 Ready ("Re-genre Lab"):** Includes `muz_core::GenreAnalyzer` and SQLite `regene_proposals` scaffolding for future local audio-content genre analysis and human-reviewed re-tagging.
+- **Phase 2: Re-genre Lab (Local AI Audio Genre Analysis):**
+  - 100% pure-Rust local ONNX audio genre inference (`symphonia` + `rustfft` + `tract-onnx`) using `discogs-effnet-bsdynamic-1.onnx` (400 Discogs music styles mapped cleanly to genre folders).
+  - 1-click ~18 MB model download directly into `%APPDATA%\MuzJetter2\models\`.
+  - Human-in-the-loop review tab with scope filtering (`UNKNOWN` / `Sorted` / `All`), confidence threshold control, inline audio preview + scrub bar, `Approve` / `Override` / `Keep` decisions, and safe ID3v2 / RIFF INFO tag rewriting + folder relocation.
 
 ## Workspace Layout
 
@@ -29,7 +32,7 @@ Native pure-Rust Windows desktop app for automatically watching, extracting, ded
 MuzJetter2/
 ├── Cargo.toml
 ├── crates/
-│   ├── muz-core/   # Headless engine: scanning, metadata, genre rules, dedupe, ZIP verification, SQLite catalog, watcher
+│   ├── muz-core/   # Headless engine: scanning, metadata, genre rules, dedupe, ZIP verification, ONNX audio DSP & Re-genre Lab, SQLite catalog, watcher
 │   └── muz-gui/    # Pure-Rust native Windows GUI (eframe/egui)
 ```
 

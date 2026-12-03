@@ -1,3 +1,4 @@
+pub mod audio_dsp;
 pub mod config;
 pub mod db;
 pub mod dedupe;
@@ -14,7 +15,7 @@ pub mod watcher;
 pub use config::{AppConfig, DedupeMode};
 pub use db::{
     normalize_db_path, ActivityRecord, CatalogDb, DashboardStats, GenreCount, PendingZipRecord,
-    TrackFilter, TrackRecord, TrackStatus, ZipCleanupStatus,
+    ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus, ZipCleanupStatus,
 };
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
@@ -22,8 +23,14 @@ pub use genre::{sanitize_windows_folder_name, GenreEngine};
 pub use metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
 pub use organizer::{
     delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    run_processing_pass, undo_last_batch, TrackDeleteResult, ZipDeleteResult,
+    reassign_tracks_genre, run_processing_pass, undo_last_batch, TrackDeleteResult,
+    TrackReassignResult, ZipDeleteResult,
 };
-pub use regene::{GenreAnalyzer, GenrePrediction, ReGenreDecision, ReGenreProposal};
+pub use regene::{
+    apply_approved_regene_proposals, download_effnet_model, is_model_installed, map_discogs_label,
+    model_paths, rewrite_audio_genre_tag, run_regene_analysis, DiscogsEffNetAnalyzer,
+    GenreAnalyzer, GenrePrediction, ReGenreAnalysisSummary, ReGenreApplyResult, ReGenreDecision,
+    ReGenreProposal, ReGenreScope,
+};
 pub use scanner::ZipKind;
 pub use watcher::EngineHandle;

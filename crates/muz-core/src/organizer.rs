@@ -41,6 +41,14 @@ pub struct TrackDeleteResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct TrackReassignResult {
+    pub id: i64,
+    pub success: bool,
+    pub new_path: Option<PathBuf>,
+    pub error: Option<String>,
+}
+
 /// Runs one full scan-and-organize pass on `config.watch_dir` -> `config.output_dir`.
 pub fn run_processing_pass<F>(
     config: &AppConfig,
@@ -1492,8 +1500,13 @@ pub fn reassign_track_genre(
 
     let target_dir = output_dir.join(&clean_genre);
     fs::create_dir_all(&target_dir)?;
-    let dest = unique_destination_path(&target_dir, &track.file_name, false);
-    safe_move_file(&src, &dest, track.file_size, track.blake3_hash.as_deref())?;
+    let dest = if src.parent() == Some(target_dir.as_path()) {
+        src.clone()
+    } else {
+        let candidate = unique_destination_path(&target_dir, &track.file_name, false);
+        safe_move_file(&src, &candidate, track.file_size, track.blake3_hash.as_deref())?;
+        candidate
+    };
 
     db.update_track_genre_and_path(
         track_id,
@@ -1512,6 +1525,33 @@ pub fn reassign_track_genre(
     );
 
     Ok(dest)
+}
+
+/// Manually reassigns multiple tracks at once into `<output_dir>/<new_genre>/`.
+pub fn reassign_tracks_genre(
+    db: &CatalogDb,
+    output_dir: &Path,
+    track_ids: &[i64],
+    new_genre: &str,
+) -> Vec<TrackReassignResult> {
+    let mut results = Vec::with_capacity(track_ids.len());
+    for &id in track_ids {
+        match reassign_track_genre(db, output_dir, id, new_genre) {
+            Ok(dest) => results.push(TrackReassignResult {
+                id,
+                success: true,
+                new_path: Some(dest),
+                error: None,
+            }),
+            Err(err) => results.push(TrackReassignResult {
+                id,
+                success: false,
+                new_path: None,
+                error: Some(err.to_string()),
+            }),
+        }
+    }
+    results
 }
 
 /// Restores loose files moved in the most recent batch back to their original paths.

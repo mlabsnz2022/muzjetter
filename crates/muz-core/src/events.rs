@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
 use crate::disk::DiskStatus;
+use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskKind {
@@ -12,6 +13,8 @@ pub enum TaskKind {
     ExtractingZip,
     VerifyingZip,
     Organizing,
+    DownloadingModel,
+    AnalyzingAudio,
 }
 
 impl TaskKind {
@@ -22,6 +25,8 @@ impl TaskKind {
             Self::ExtractingZip => "Extracting ZIP Archive",
             Self::VerifyingZip => "Verifying Checksums",
             Self::Organizing => "Sorting Audio Files",
+            Self::DownloadingModel => "Downloading AI Genre Model",
+            Self::AnalyzingAudio => "Analyzing Audio Genres",
         }
     }
 }
@@ -89,6 +94,9 @@ pub enum EngineEvent {
         verified_count: usize,
     },
     ScanFinished(PassSummary),
+    ReGenreModelStatusChanged { installed: bool },
+    ReGenreAnalysisFinished(ReGenreAnalysisSummary),
+    ReGenreApplyFinished { applied: usize, failed: usize },
     CatalogChanged,
     Error(String),
 }
@@ -104,7 +112,23 @@ pub enum EngineCommand {
     KeepPendingZips { ids: Vec<i64> },
     DeleteTracks { ids: Vec<i64>, permanent: bool },
     ReassignTrackGenre { track_id: i64, new_genre: String },
+    ReassignTracksGenre { track_ids: Vec<i64>, new_genre: String },
     UndoLastBatch,
     ClearScanHistory { watch_dir: PathBuf },
+    DownloadReGenreModel,
+    RunReGenreAnalysis {
+        scope: ReGenreScope,
+        min_confidence: f32,
+        force_reanalyze: bool,
+    },
+    SetReGenreDecision {
+        proposal_id: i64,
+        decision: ReGenreDecision,
+    },
+    BulkSetReGenreDecision {
+        min_confidence: Option<f32>,
+        decision: ReGenreDecision,
+    },
+    ApplyApprovedReGenre,
     Shutdown,
 }

@@ -35,7 +35,7 @@ pub struct LibraryViewState {
     pub sort_asc: bool,
     pub selected_ids: BTreeSet<i64>,
     pub confirm_permanent_ids: Option<Vec<i64>>,
-    pub assign_target_track_id: Option<i64>,
+    pub assign_target_track_ids: Vec<i64>,
     pub assign_genre_input: String,
     pub assign_just_opened: bool,
 }
@@ -168,6 +168,26 @@ pub fn render_library(
                             permanent: false,
                         });
                         state.selected_ids.clear();
+                    }
+
+                    if ui
+                        .button(
+                            RichText::new("Assign Genre…")
+                                .strong()
+                                .color(ACCENT_CYAN),
+                        )
+                        .on_hover_text("Move all selected tracks into a genre folder")
+                        .clicked()
+                    {
+                        state.assign_target_track_ids = selected_vec.clone();
+                        state.assign_just_opened = true;
+                        let first_genre = selected_vec
+                            .first()
+                            .and_then(|id| tracks.iter().find(|t| t.id == *id))
+                            .map(|t| t.genre.as_str())
+                            .filter(|g| *g != "UNKNOWN" && *g != "DUPES")
+                            .unwrap_or("");
+                        state.assign_genre_input = first_genre.to_string();
                     }
                 });
             });
@@ -356,7 +376,7 @@ pub fn render_library(
                         if t.status != TrackStatus::Dupe
                             && ui.small_button("Assign Genre").clicked()
                         {
-                            state.assign_target_track_id = Some(t.id);
+                            state.assign_target_track_ids = vec![t.id];
                             state.assign_just_opened = true;
                             state.assign_genre_input = if t.genre == "UNKNOWN" {
                                 String::new()
@@ -420,8 +440,16 @@ pub fn render_library(
             });
     }
 
-    // Inline modal to manually assign a genre (especially useful for UNKNOWN files)
-    if let Some(track_id) = state.assign_target_track_id {
+    // Inline modal to manually assign a genre (supports single or multiple selected tracks)
+    if !state.assign_target_track_ids.is_empty() {
+        let target_ids = state.assign_target_track_ids.clone();
+        let target_count = target_ids.len();
+        let move_btn_label = if target_count == 1 {
+            "Move Track".to_string()
+        } else {
+            format!("Move {target_count} Tracks")
+        };
+
         let genre_engine = GenreEngine::new(&config.genre_aliases);
         let mut all_genres: BTreeSet<String> = genre_engine.known_genres().into_iter().collect();
         for g in library_genres {
@@ -453,7 +481,17 @@ pub fn render_library(
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
                 ui.set_min_width(280.0);
-                ui.label("Enter or pick a destination genre folder:");
+                if target_count == 1 {
+                    ui.label("Enter or pick a destination genre folder:");
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "Enter or pick a destination genre folder for {target_count} selected tracks:"
+                        ))
+                        .strong()
+                        .color(ACCENT_CYAN),
+                    );
+                }
 
                 let input_resp = ui.add(
                     egui::TextEdit::singleline(&mut state.assign_genre_input)
@@ -508,7 +546,7 @@ pub fn render_library(
                                 ui.separator();
                                 ui.label(
                                     RichText::new(format!(
-                                        "Or press Move Track to create new folder '{}'",
+                                        "Or press {move_btn_label} to create new folder '{}'",
                                         state.assign_genre_input.trim()
                                     ))
                                     .size(11.0)
@@ -522,20 +560,25 @@ pub fn render_library(
                 ui.horizontal(|ui| {
                     let can_apply = !state.assign_genre_input.trim().is_empty();
                     let clicked_apply = ui
-                        .add_enabled(can_apply, egui::Button::new("Move Track"))
+                        .add_enabled(can_apply, egui::Button::new(&move_btn_label))
                         .clicked();
                     if can_apply && (clicked_apply || submitted_enter) {
-                        if audio.current_track_id() == Some(track_id) {
-                            audio.stop();
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if target_ids.contains(&playing_id) {
+                                audio.stop();
+                            }
                         }
-                        engine.send(EngineCommand::ReassignTrackGenre {
-                            track_id,
+                        engine.send(EngineCommand::ReassignTracksGenre {
+                            track_ids: target_ids.clone(),
                             new_genre: state.assign_genre_input.trim().to_string(),
                         });
-                        state.assign_target_track_id = None;
+                        for id in &target_ids {
+                            state.selected_ids.remove(id);
+                        }
+                        state.assign_target_track_ids.clear();
                     }
                     if ui.button("Cancel").clicked() {
-                        state.assign_target_track_id = None;
+                        state.assign_target_track_ids.clear();
                     }
                 });
             });

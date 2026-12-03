@@ -4,14 +4,21 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use lofty::config::WriteOptions;
+use lofty::file::TaggedFileExt;
+use lofty::probe::Probe;
 use lofty::tag::{Accessor, Tag, TagExt, TagType};
+use muz_core::audio_dsp::{
+    decode_audio_to_mono_16khz, extract_effnet_mel_patches, NUM_MEL_BANDS, PATCH_FRAMES,
+};
 use muz_core::config::default_genre_aliases;
 use muz_core::db::ZipCleanupStatus;
 use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
-    delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    run_processing_pass, sanitize_windows_folder_name, undo_last_batch, AppConfig, CatalogDb,
-    DedupeMode, GenreEngine, TrackFilter,
+    apply_approved_regene_proposals, delete_pending_zips, delete_tracks, download_effnet_model,
+    is_model_installed, keep_pending_zips, map_discogs_label, reassign_track_genre,
+    reassign_tracks_genre, run_processing_pass, run_regene_analysis, sanitize_windows_folder_name,
+    undo_last_batch, AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer, GenreAnalyzer,
+    GenreEngine, GenrePrediction, ReGenreDecision, ReGenreScope, TrackFilter,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -692,4 +699,343 @@ fn sample_pack_and_app_zips_extract_to_dedicated_folders_without_polluting_music
         db.list_tracks(TrackFilter::All, "", None, 100).unwrap().len(),
         4
     );
+}
+
+#[test]
+fn audio_dsp_mel_spectrogram_generates_valid_96_band_patches() {
+    let tmp = TempDir::new().unwrap();
+    let wav_path = tmp.path().join("tone_44k.wav");
+
+    // Generate 2.5 seconds of 440 Hz stereo PCM WAV at 44,100 Hz
+    let sample_rate: u32 = 44_100;
+    let channels: u16 = 2;
+    let bits_per_sample: u16 = 16;
+    let total_frames = (sample_rate as f32 * 2.5) as usize;
+    let mut pcm_bytes = Vec::with_capacity(total_frames * 4);
+    for i in 0..total_frames {
+        let t = i as f32 / sample_rate as f32;
+        let sample = ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 12000.0) as i16;
+        pcm_bytes.extend_from_slice(&sample.to_le_bytes());
+        pcm_bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+    let block_align = channels * (bits_per_sample / 8);
+
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    let riff_size = 4 + (8 + 16) + (8 + pcm_bytes.len() as u32);
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm_bytes.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&pcm_bytes);
+    fs::write(&wav_path, &wav).unwrap();
+
+    let (mono_16k, dur) = decode_audio_to_mono_16khz(&wav_path).unwrap();
+    assert!((dur - 2.5).abs() < 0.05);
+    assert!(mono_16k.len() > 38_000 && mono_16k.len() < 42_000);
+
+    let patches = extract_effnet_mel_patches(&mono_16k, 20);
+    assert!(!patches.is_empty());
+    for patch in &patches {
+        assert_eq!(patch.len(), PATCH_FRAMES * NUM_MEL_BANDS);
+        assert!(patch.iter().all(|v| v.is_finite() && *v >= 0.0));
+        assert!(patch.iter().any(|v| *v > 0.01));
+    }
+}
+
+#[test]
+fn discogs_label_mapping_normalizes_subgenres_and_aliases() {
+    let engine = GenreEngine::new(&default_genre_aliases());
+    assert_eq!(
+        map_discogs_label("Electronic---Drum n Bass", &engine).as_deref(),
+        Some("Drum & Bass")
+    );
+    assert_eq!(
+        map_discogs_label("Electronic---Tech House", &engine).as_deref(),
+        Some("Tech House")
+    );
+    assert_eq!(
+        map_discogs_label("Electronic---Psy-Trance", &engine).as_deref(),
+        Some("Psytrance")
+    );
+    assert_eq!(
+        map_discogs_label("Hip Hop---Boom Bap", &engine).as_deref(),
+        Some("Boom Bap")
+    );
+    assert_eq!(map_discogs_label("Non-Music---Spoken Word", &engine), None);
+}
+
+struct MockAnalyzer;
+
+impl GenreAnalyzer for MockAnalyzer {
+    fn model_name(&self) -> &str {
+        "MockEffNet"
+    }
+
+    fn analyze_audio(&self, audio_path: &Path) -> anyhow::Result<Vec<GenrePrediction>> {
+        let name = audio_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.contains("wrong_mp3") {
+            Ok(vec![
+                GenrePrediction {
+                    genre: "Drum & Bass".to_string(),
+                    confidence: 0.88,
+                },
+                GenrePrediction {
+                    genre: "Jungle".to_string(),
+                    confidence: 0.42,
+                },
+            ])
+        } else if name.contains("wrong_wav") {
+            Ok(vec![GenrePrediction {
+                genre: "House".to_string(),
+                confidence: 0.74,
+            }])
+        } else if name.contains("keep_me") {
+            Ok(vec![GenrePrediction {
+                genre: "Ambient".to_string(),
+                confidence: 0.65,
+            }])
+        } else {
+            Ok(vec![GenrePrediction {
+                genre: "Techno".to_string(),
+                confidence: 0.91,
+            }])
+        }
+    }
+}
+
+#[test]
+fn regene_analysis_review_retag_and_relocate_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    // 1. MP3 tagged as "Pop" (preserving Artist & Title) -> MockAnalyzer predicts "Drum & Bass"
+    let mp3_wrong = watch_dir.join("wrong_mp3.mp3");
+    write_synthetic_mp3(
+        &mp3_wrong,
+        Some("Pop"),
+        Some("Sub Focus"),
+        Some("Solar"),
+        0x11,
+    );
+
+    // 2. WAV tagged as "Jazz" -> MockAnalyzer predicts "House", user overrides to "Melodic Techno"
+    let wav_wrong = watch_dir.join("wrong_wav.wav");
+    write_synthetic_wav(&wav_wrong, Some("Jazz"), 0x22);
+
+    // 3. MP3 tagged as "Trance" -> MockAnalyzer predicts "Ambient", user keeps original
+    let mp3_keep = watch_dir.join("keep_me.mp3");
+    write_synthetic_mp3(&mp3_keep, Some("Trance"), Some("Artist K"), Some("Stay"), 0x33);
+
+    // 4. MP3 already correctly tagged as "Techno" -> Matched automatically
+    let mp3_ok = watch_dir.join("already_good.mp3");
+    write_synthetic_mp3(&mp3_ok, Some("Techno"), Some("Richie"), Some("Good"), 0x44);
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let genre_engine = GenreEngine::new(&config.genre_aliases);
+    let summary = run_regene_analysis(
+        &MockAnalyzer,
+        &db,
+        &genre_engine,
+        ReGenreScope::AllLibrary,
+        0.30,
+        false,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(summary.analyzed_count, 4);
+    assert_eq!(summary.matched_count, 1);
+    assert_eq!(summary.flagged_count, 3);
+
+    let pending = db.list_regene_proposals(Some("Pending")).unwrap();
+    assert_eq!(pending.len(), 3);
+
+    let p_mp3 = pending
+        .iter()
+        .find(|p| p.file_name == "wrong_mp3.mp3")
+        .unwrap();
+    let p_wav = pending
+        .iter()
+        .find(|p| p.file_name == "wrong_wav.wav")
+        .unwrap();
+    let p_keep = pending
+        .iter()
+        .find(|p| p.file_name == "keep_me.mp3")
+        .unwrap();
+
+    db.set_regene_decision(p_mp3.id, &ReGenreDecision::Approved)
+        .unwrap();
+    db.set_regene_decision(
+        p_wav.id,
+        &ReGenreDecision::Overridden("Melodic Techno".to_string()),
+    )
+    .unwrap();
+    db.set_regene_decision(p_keep.id, &ReGenreDecision::KeptOriginal)
+        .unwrap();
+
+    let results = apply_approved_regene_proposals(&db, &output_dir).unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r.success));
+
+    // Verify files moved to new folders and kept track stays in Trance
+    let new_mp3_path = output_dir.join("Drum & Bass").join("wrong_mp3.mp3");
+    let new_wav_path = output_dir.join("Melodic Techno").join("wrong_wav.wav");
+    let kept_mp3_path = output_dir.join("Trance").join("keep_me.mp3");
+    assert!(new_mp3_path.exists());
+    assert!(new_wav_path.exists());
+    assert!(kept_mp3_path.exists());
+    assert!(!output_dir.join("Pop").join("wrong_mp3.mp3").exists());
+    assert!(!output_dir.join("Jazz").join("wrong_wav.wav").exists());
+
+    // Verify embedded ID3v2 and RIFF INFO genre tags were actually rewritten on disk, preserving Artist & Title
+    let mp3_probe = Probe::open(&new_mp3_path).unwrap().read().unwrap();
+    let mp3_tag = mp3_probe.primary_tag().unwrap();
+    assert_eq!(mp3_tag.genre().as_deref(), Some("Drum & Bass"));
+    assert_eq!(mp3_tag.artist().as_deref(), Some("Sub Focus"));
+    assert_eq!(mp3_tag.title().as_deref(), Some("Solar"));
+
+    let wav_probe = Probe::open(&new_wav_path).unwrap().read().unwrap();
+    let wav_tag = wav_probe
+        .tag(TagType::RiffInfo)
+        .or_else(|| wav_probe.primary_tag())
+        .unwrap();
+    assert_eq!(wav_tag.genre().as_deref(), Some("Melodic Techno"));
+
+    // Verify SQLite track records & regene_counts updated
+    let updated_mp3 = db.get_track_by_id(p_mp3.track_id).unwrap().unwrap();
+    assert_eq!(updated_mp3.genre, "Drum & Bass");
+    assert_eq!(updated_mp3.genre_source, "Re-genre AI");
+
+    let counts = db.regene_counts().unwrap();
+    assert_eq!(counts.pending, 0);
+    assert_eq!(counts.approved, 0);
+    assert_eq!(counts.applied, 2);
+    assert_eq!(counts.kept, 1);
+    assert_eq!(counts.matched, 1);
+}
+
+#[test]
+#[ignore = "Requires internet on first run to download ~18 MB Discogs-EffNet ONNX model"]
+fn live_discogs_effnet_onnx_load_and_infer_smoke() {
+    let cancel = AtomicBool::new(false);
+    if !is_model_installed() {
+        download_effnet_model(&cancel, |_, _, _| {}).unwrap();
+    }
+    assert!(is_model_installed());
+
+    let engine = GenreEngine::new(&default_genre_aliases());
+    let analyzer = DiscogsEffNetAnalyzer::load_default(engine).unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let wav_path = tmp.path().join("synth_loop.wav");
+    let sample_rate: u32 = 44_100;
+    let total_frames = sample_rate as usize * 3;
+    let mut pcm_bytes = Vec::with_capacity(total_frames * 4);
+    for i in 0..total_frames {
+        let t = i as f32 / sample_rate as f32;
+        let s = ((2.0 * std::f32::consts::PI * 110.0 * t).sin() * 14000.0) as i16;
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    let riff_size = 4 + (8 + 16) + (8 + pcm_bytes.len() as u32);
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm_bytes.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&pcm_bytes);
+    fs::write(&wav_path, &wav).unwrap();
+
+    let preds = analyzer.analyze_audio(&wav_path).unwrap();
+    println!("Live Discogs-EffNet predictions: {preds:?}");
+    assert!(!preds.is_empty());
+    assert!(preds
+        .iter()
+        .all(|p| p.confidence.is_finite() && p.confidence > 0.0 && p.confidence <= 1.0));
+}
+
+#[test]
+fn reassign_tracks_genre_moves_multiple_selected_tracks_and_keeps_already_placed_file() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    let t1 = watch_dir.join("unknown_one.mp3");
+    write_synthetic_mp3(&t1, None, None, None, 0x11);
+    let t2 = watch_dir.join("wrong_pop.mp3");
+    write_synthetic_mp3(&t2, Some("Pop"), Some("Art"), Some("Two"), 0x22);
+    let t3 = watch_dir.join("already_techno.mp3");
+    write_synthetic_mp3(&t3, Some("Techno"), Some("Art"), Some("Three"), 0x33);
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let all = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(all.len(), 3);
+    let ids: Vec<i64> = all.iter().map(|t| t.id).collect();
+
+    let results = reassign_tracks_genre(&db, &output_dir, &ids, "Techno");
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|r| r.success));
+
+    // All 3 tracks live under Techno without unnecessary (2) rename for already_techno.mp3
+    assert!(output_dir.join("Techno").join("unknown_one.mp3").exists());
+    assert!(output_dir.join("Techno").join("wrong_pop.mp3").exists());
+    assert!(output_dir.join("Techno").join("already_techno.mp3").exists());
+    assert!(!output_dir
+        .join("Techno")
+        .join("already_techno (2).mp3")
+        .exists());
+    assert!(!output_dir.join("UNKNOWN").join("unknown_one.mp3").exists());
+    assert!(!output_dir.join("Pop").join("wrong_pop.mp3").exists());
+
+    let sorted = db.list_tracks(TrackFilter::Sorted, "", None, 50).unwrap();
+    assert_eq!(sorted.len(), 3);
+    assert!(sorted.iter().all(|t| t.genre == "Techno"));
 }

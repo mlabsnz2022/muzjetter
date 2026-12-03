@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, ProgressBar, RichText, Ui};
 use muz_core::{
-    ActivityRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus, EngineCommand,
-    EngineEvent, EngineHandle, GenreCount, PendingZipRecord, TaskProgress, TrackRecord,
+    is_model_installed, ActivityRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth,
+    DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, PendingZipRecord,
+    ReGenreCounts, ReGenreProposalRow, TaskProgress, TrackRecord,
 };
 
 use crate::audio::AudioPlayer;
@@ -15,7 +16,7 @@ use crate::theme::{
 };
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
 use crate::views::library::{render_library, LibraryViewState};
-use crate::views::regene_tab::render_regene_tab;
+use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
 use crate::views::tasks::{render_active_tasks_drawer, task_kind_key};
 use crate::views::zip_cleanup::{render_zip_cleanup, ZipCleanupState};
@@ -55,12 +56,16 @@ pub struct MuzJetterApp {
     activity: Vec<ActivityRecord>,
     tracks: Vec<TrackRecord>,
     scanned_history_count: usize,
+    regene_model_installed: bool,
+    regene_counts: ReGenreCounts,
+    regene_proposals: Vec<ReGenreProposalRow>,
 
     // View states
     activity_filter: String,
     zip_state: ZipCleanupState,
     library_state: LibraryViewState,
     settings_state: SettingsViewState,
+    regene_state: ReGenreViewState,
     audio: AudioPlayer,
     theme_applied: bool,
 }
@@ -95,10 +100,14 @@ impl MuzJetterApp {
             activity: Vec::new(),
             tracks: Vec::new(),
             scanned_history_count: 0,
+            regene_model_installed: is_model_installed(),
+            regene_counts: ReGenreCounts::default(),
+            regene_proposals: Vec::new(),
             activity_filter: String::new(),
             zip_state: ZipCleanupState::default(),
             library_state: LibraryViewState::default(),
             settings_state: SettingsViewState::default(),
+            regene_state: ReGenreViewState::default(),
             audio,
             theme_applied: false,
         };
@@ -113,6 +122,15 @@ impl MuzJetterApp {
         self.activity = self.db.list_activity(150).unwrap_or_default();
         self.refresh_scanned_history_count();
         self.refresh_tracks_only();
+        self.refresh_regene_only();
+    }
+
+    fn refresh_regene_only(&mut self) {
+        self.regene_counts = self.db.regene_counts().unwrap_or_default();
+        self.regene_proposals = self
+            .db
+            .list_regene_proposals(Some(self.regene_state.filter.as_db_filter()))
+            .unwrap_or_default();
     }
 
     fn refresh_scanned_history_count(&mut self) {
@@ -230,6 +248,28 @@ impl MuzJetterApp {
                     need_refresh = true;
                 }
                 EngineEvent::CatalogChanged => {
+                    need_refresh = true;
+                }
+                EngineEvent::ReGenreModelStatusChanged { installed } => {
+                    self.regene_model_installed = installed;
+                    need_refresh = true;
+                }
+                EngineEvent::ReGenreAnalysisFinished(summary) => {
+                    self.last_summary_text = Some(format!(
+                        "Re-genre: {} analyzed • {} matched • {} flagged",
+                        summary.analyzed_count, summary.matched_count, summary.flagged_count
+                    ));
+                    need_refresh = true;
+                }
+                EngineEvent::ReGenreApplyFinished { applied, failed } => {
+                    self.last_summary_text = Some(format!(
+                        "Re-genre applied: {applied} updated{}",
+                        if failed > 0 {
+                            format!(" • {failed} failed")
+                        } else {
+                            String::new()
+                        }
+                    ));
                     need_refresh = true;
                 }
                 EngineEvent::Error(err) => {
@@ -499,12 +539,12 @@ impl MuzJetterApp {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
 
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Settings, "Settings & Genres");
-                    tab_btn(
-                        ui,
-                        &mut self.active_tab,
-                        ActiveTab::ReGenre,
-                        "Re-genre Lab (Phase 2)",
-                    );
+                    let regene_label = if self.regene_counts.pending > 0 {
+                        format!("Re-genre Lab ({})", self.regene_counts.pending)
+                    } else {
+                        "Re-genre Lab".to_string()
+                    };
+                    tab_btn(ui, &mut self.active_tab, ActiveTab::ReGenre, &regene_label);
                 });
             });
         ui.add_space(8.0);
@@ -594,7 +634,20 @@ impl eframe::App for MuzJetterApp {
                     );
                 }
                 ActiveTab::ReGenre => {
-                    render_regene_tab(ui, &self.stats);
+                    if render_regene_tab(
+                        ui,
+                        &self.config,
+                        self.regene_model_installed,
+                        self.is_scanning || !self.tasks.is_empty(),
+                        &self.regene_counts,
+                        &self.regene_proposals,
+                        &self.genres,
+                        &mut self.regene_state,
+                        &mut self.audio,
+                        &self.engine,
+                    ) {
+                        self.refresh_regene_only();
+                    }
                 }
             }
         });

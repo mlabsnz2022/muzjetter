@@ -25,9 +25,9 @@ pub fn render_active_tasks_drawer(
                     .color(ACCENT_CYAN),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if is_scanning
+                if (is_scanning || !tasks.is_empty())
                     && ui
-                        .button(RichText::new("Cancel Pass").color(ACCENT_RED))
+                        .button(RichText::new("Cancel Task").color(ACCENT_RED))
                         .clicked()
                 {
                     engine.send(EngineCommand::CancelCurrentPass);
@@ -88,5 +88,7 @@ pub fn task_kind_key(kind: TaskKind) -> u8 {
         TaskKind::ExtractingZip => 2,
         TaskKind::VerifyingZip => 3,
         TaskKind::Organizing => 4,
+        TaskKind::DownloadingModel => 5,
+        TaskKind::AnalyzingAudio => 6,
     }
 }

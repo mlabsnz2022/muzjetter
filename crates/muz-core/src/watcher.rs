@@ -12,10 +12,15 @@ use tracing::{error, info, warn};
 use crate::config::AppConfig;
 use crate::db::CatalogDb;
 use crate::disk::check_disk_status;
-use crate::events::{EngineCommand, EngineEvent};
+use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
+use crate::genre::GenreEngine;
 use crate::organizer::{
     delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    run_processing_pass, undo_last_batch,
+    reassign_tracks_genre, run_processing_pass, undo_last_batch,
+};
+use crate::regene::{
+    apply_approved_regene_proposals, download_effnet_model, is_model_installed,
+    run_regene_analysis, DiscogsEffNetAnalyzer,
 };
 use crate::scanner::AudioFormat;
 use crate::stability::{FileStability, StabilityTracker};
@@ -181,6 +186,28 @@ async fn run_engine_loop(
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         }
                     }
+                    EngineCommand::ReassignTracksGenre {
+                        track_ids,
+                        new_genre,
+                    } => {
+                        if let Some(ref out_dir) = config.output_dir {
+                            let results =
+                                reassign_tracks_genre(&db, out_dir, &track_ids, &new_genre);
+                            for r in results {
+                                if !r.success {
+                                    if let Some(err) = r.error {
+                                        emit(EngineEvent::Error(format!(
+                                            "Reassign genre failed (track #{}): {err}",
+                                            r.id
+                                        )));
+                                    }
+                                }
+                            }
+                            emit(EngineEvent::CatalogChanged);
+                        } else {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        }
+                    }
                     EngineCommand::UndoLastBatch => {
                         match undo_last_batch(&db) {
                             Ok(n) => {
@@ -209,6 +236,181 @@ async fn run_engine_loop(
                             Err(err) => emit(EngineEvent::Error(format!(
                                 "Failed to clear scan history: {err}"
                             ))),
+                        }
+                    }
+                    EngineCommand::DownloadReGenreModel => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        let db_log = db.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let mut last_pct = 0u64;
+                                let out = download_effnet_model(&cancel, |done, total, label| {
+                                    let pct = (done * 100).checked_div(total).unwrap_or(0);
+                                    if pct != last_pct || done == total {
+                                        last_pct = pct;
+                                        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                            kind: TaskKind::DownloadingModel,
+                                            completed: done,
+                                            total,
+                                            current_item: label.to_string(),
+                                            detail: if total > 0 {
+                                                format!(
+                                                    "{:.1} / {:.1} MB",
+                                                    done as f64 / (1024.0 * 1024.0),
+                                                    total as f64 / (1024.0 * 1024.0)
+                                                )
+                                            } else {
+                                                format!("{:.1} MB downloaded", done as f64 / (1024.0 * 1024.0))
+                                            },
+                                        }));
+                                        (rp)();
+                                    }
+                                });
+                                let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingModel));
+                                let _ = tx.send(EngineEvent::ReGenreModelStatusChanged {
+                                    installed: is_model_installed(),
+                                });
+                                match out {
+                                    Ok(()) => {
+                                        let _ = db_log.log_activity(
+                                            "info",
+                                            "regene_model_downloaded",
+                                            "Downloaded Discogs-EffNet400 ONNX audio genre model",
+                                            None,
+                                            None,
+                                            None,
+                                        );
+                                        let _ = tx.send(EngineEvent::CatalogChanged);
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(EngineEvent::Error(format!(
+                                            "Model download failed: {err}"
+                                        )));
+                                    }
+                                }
+                                (rp)();
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("Model download task failed: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::RunReGenreAnalysis {
+                        scope,
+                        min_confidence,
+                        force_reanalyze,
+                    } => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        let db_clone = db.clone();
+                        let aliases = config.genre_aliases.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let genre_engine = GenreEngine::new(&aliases);
+                                let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                    kind: TaskKind::AnalyzingAudio,
+                                    completed: 0,
+                                    total: 0,
+                                    current_item: "Loading Discogs-EffNet400 ONNX model…".to_string(),
+                                    detail: "Initializing pure-Rust neural audio classifier".to_string(),
+                                }));
+                                (rp)();
+
+                                match DiscogsEffNetAnalyzer::load_default(genre_engine.clone()) {
+                                    Ok(analyzer) => {
+                                        if let Err(err) = run_regene_analysis(
+                                            &analyzer,
+                                            &db_clone,
+                                            &genre_engine,
+                                            scope,
+                                            min_confidence,
+                                            force_reanalyze,
+                                            &cancel,
+                                            |evt| {
+                                                let _ = tx.send(evt);
+                                                (rp)();
+                                            },
+                                        ) {
+                                            let _ = tx.send(EngineEvent::TaskCleared(
+                                                TaskKind::AnalyzingAudio,
+                                            ));
+                                            let _ = tx.send(EngineEvent::Error(format!(
+                                                "Re-genre analysis failed: {err}"
+                                            )));
+                                            (rp)();
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(EngineEvent::TaskCleared(
+                                            TaskKind::AnalyzingAudio,
+                                        ));
+                                        let _ = tx.send(EngineEvent::Error(format!(
+                                            "Could not load AI model: {err}"
+                                        )));
+                                        (rp)();
+                                    }
+                                }
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("Re-genre analysis task panicked: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::SetReGenreDecision {
+                        proposal_id,
+                        decision,
+                    } => {
+                        if let Err(err) = db.set_regene_decision(proposal_id, &decision) {
+                            emit(EngineEvent::Error(format!("Failed to update decision: {err}")));
+                        } else {
+                            emit(EngineEvent::CatalogChanged);
+                        }
+                    }
+                    EngineCommand::BulkSetReGenreDecision {
+                        min_confidence,
+                        decision,
+                    } => {
+                        if let Err(err) = db.bulk_set_regene_decision(min_confidence, &decision) {
+                            emit(EngineEvent::Error(format!(
+                                "Failed to bulk update decisions: {err}"
+                            )));
+                        } else {
+                            emit(EngineEvent::CatalogChanged);
+                        }
+                    }
+                    EngineCommand::ApplyApprovedReGenre => {
+                        if let Some(ref out_dir) = config.output_dir {
+                            match apply_approved_regene_proposals(&db, out_dir) {
+                                Ok(results) => {
+                                    let applied = results.iter().filter(|r| r.success).count();
+                                    let failed = results.len() - applied;
+                                    for r in results {
+                                        if !r.success {
+                                            if let Some(err) = r.error {
+                                                emit(EngineEvent::Error(format!(
+                                                    "Re-genre apply error: {err}"
+                                                )));
+                                            }
+                                        }
+                                    }
+                                    emit(EngineEvent::ReGenreApplyFinished { applied, failed });
+                                    emit(EngineEvent::CatalogChanged);
+                                }
+                                Err(err) => emit(EngineEvent::Error(format!(
+                                    "Failed applying Re-genre changes: {err}"
+                                ))),
+                            }
+                        } else {
+                            emit(EngineEvent::Error(
+                                "Output folder is not configured".to_string(),
+                            ));
                         }
                     }
                 }

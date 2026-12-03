@@ -1,7 +1,41 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
+use lofty::config::WriteOptions;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, Tag, TagType};
 use serde::{Deserialize, Serialize};
+use tract_onnx::prelude::*;
+use tract_onnx::tract_hir::infer::Factoid;
+
+use crate::audio_dsp::{
+    decode_audio_to_mono_16khz, extract_effnet_mel_patches, NUM_MEL_BANDS, PATCH_FRAMES,
+};
+use crate::config::AppConfig;
+use crate::db::CatalogDb;
+use crate::dedupe::{compute_blake3, unique_destination_path};
+use crate::events::{EngineEvent, TaskKind, TaskProgress};
+use crate::genre::{sanitize_windows_folder_name, GenreEngine};
+use crate::organizer::safe_move_file;
+
+const MODEL_ONNX_FILENAME: &str = "discogs-effnet-bsdynamic-1.onnx";
+const MODEL_JSON_FILENAME: &str = "discogs-effnet-bsdynamic-1.json";
+
+const ESSENTIA_ONNX_URL: &str =
+    "https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx";
+const ESSENTIA_JSON_URL: &str =
+    "https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.json";
+
+const HF_ONNX_MIRROR_URL: &str =
+    "https://huggingface.co/Heyian/discogs-effnet-onnx/resolve/main/discogs-effnet-bsdynamic-1.onnx";
+const HF_JSON_MIRROR_URL: &str =
+    "https://huggingface.co/Heyian/discogs-effnet-onnx/resolve/main/genre_discogs400-discogs-effnet-1.json";
 
 /// A ranked genre prediction produced by an audio analyzer (Phase 2: Re-genre).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,13 +44,62 @@ pub struct GenrePrediction {
     pub confidence: f32,
 }
 
-/// User decision on a Phase 2 Re-genre proposal.
+/// User or engine decision on a Phase 2 Re-genre proposal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReGenreDecision {
     Pending,
     Approved,
     Overridden(String),
     KeptOriginal,
+    Matched,
+    Applied,
+}
+
+impl ReGenreDecision {
+    pub fn as_db_str(&self) -> String {
+        match self {
+            Self::Pending => "Pending".to_string(),
+            Self::Approved => "Approved".to_string(),
+            Self::Overridden(g) => format!("Overridden:{g}"),
+            Self::KeptOriginal => "KeptOriginal".to_string(),
+            Self::Matched => "Matched".to_string(),
+            Self::Applied => "Applied".to_string(),
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        if let Some(rest) = s.strip_prefix("Overridden:") {
+            Self::Overridden(rest.to_string())
+        } else {
+            match s {
+                "Approved" => Self::Approved,
+                "KeptOriginal" => Self::KeptOriginal,
+                "Matched" => Self::Matched,
+                "Applied" => Self::Applied,
+                _ => Self::Pending,
+            }
+        }
+    }
+}
+
+/// Scope filter for running Re-genre audio analysis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReGenreScope {
+    AllLibrary,
+    SortedOnly,
+    UnknownOnly,
+    Genre(String),
+}
+
+impl ReGenreScope {
+    pub fn label(&self) -> String {
+        match self {
+            Self::AllLibrary => "All Library Tracks".to_string(),
+            Self::SortedOnly => "Sorted Tracks Only".to_string(),
+            Self::UnknownOnly => "UNKNOWN Folder Only".to_string(),
+            Self::Genre(g) => format!("Genre: {g}"),
+        }
+    }
 }
 
 /// Proposed genre correction comparing embedded ID3/RIFF genre against audio analysis.
@@ -31,8 +114,649 @@ pub struct ReGenreProposal {
     pub decision: ReGenreDecision,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReGenreAnalysisSummary {
+    pub analyzed_count: usize,
+    pub matched_count: usize,
+    pub flagged_count: usize,
+    pub low_confidence_skipped: usize,
+    pub error_count: usize,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReGenreApplyResult {
+    pub proposal_id: i64,
+    pub track_id: i64,
+    pub success: bool,
+    pub new_path: Option<PathBuf>,
+    pub new_genre: String,
+    pub error: Option<String>,
+}
+
 /// Extension trait for Phase 2 ("Re-genre") local audio analysis (e.g. ONNX Discogs-EffNet).
 pub trait GenreAnalyzer: Send + Sync {
     fn model_name(&self) -> &str;
     fn analyze_audio(&self, audio_path: &Path) -> Result<Vec<GenrePrediction>>;
+}
+
+pub fn models_dir() -> PathBuf {
+    AppConfig::data_dir().join("models")
+}
+
+pub fn model_paths() -> (PathBuf, PathBuf) {
+    let dir = models_dir();
+    (dir.join(MODEL_ONNX_FILENAME), dir.join(MODEL_JSON_FILENAME))
+}
+
+pub fn is_model_installed() -> bool {
+    let (onnx, json) = model_paths();
+    onnx.is_file()
+        && json.is_file()
+        && fs::metadata(&onnx).map(|m| m.len() > 1_000_000).unwrap_or(false)
+        && fs::metadata(&json).map(|m| m.len() > 500).unwrap_or(false)
+}
+
+/// Downloads the Essentia Discogs-EffNet ONNX model (~18 MB) and 400-class JSON schema
+/// into `%APPDATA%\MuzJetter2\models\`.
+pub fn download_effnet_model<F>(cancel: &AtomicBool, mut on_progress: F) -> Result<()>
+where
+    F: FnMut(u64, u64, &str),
+{
+    let dir = models_dir();
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create models dir {}", dir.display()))?;
+    let (onnx_dest, json_dest) = model_paths();
+
+    download_with_fallback(
+        &[ESSENTIA_JSON_URL, HF_JSON_MIRROR_URL],
+        &json_dest,
+        "Downloading genre taxonomy (JSON)…",
+        cancel,
+        &mut on_progress,
+    )?;
+
+    download_with_fallback(
+        &[ESSENTIA_ONNX_URL, HF_ONNX_MIRROR_URL],
+        &onnx_dest,
+        "Downloading Discogs-EffNet ONNX weights (~18 MB)…",
+        cancel,
+        &mut on_progress,
+    )?;
+
+    Ok(())
+}
+
+fn download_with_fallback<F>(
+    urls: &[&str],
+    dest: &Path,
+    label: &str,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(u64, u64, &str),
+{
+    let mut last_err = None;
+    for url in urls {
+        match download_single_file(url, dest, label, cancel, on_progress) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(err);
+                }
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("No download URLs configured")))
+}
+
+fn download_single_file<F>(
+    url: &str,
+    dest: &Path,
+    label: &str,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(u64, u64, &str),
+{
+    let resp = ureq::get(url)
+        .timeout(std::time::Duration::from_secs(60))
+        .call()
+        .with_context(|| format!("HTTP request failed for {url}"))?;
+
+    let total_bytes: u64 = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let tmp_path = dest.with_extension("download.part");
+    let res = (|| -> Result<()> {
+        let mut reader = resp.into_reader();
+        let mut out = File::create(&tmp_path)?;
+        let mut buf = [0u8; 32 * 1024];
+        let mut downloaded = 0u64;
+
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("Download cancelled by user"));
+            }
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            downloaded += n as u64;
+            on_progress(downloaded, total_bytes, label);
+        }
+        out.sync_all()?;
+        if downloaded == 0 {
+            return Err(anyhow!("Downloaded 0 bytes from {url}"));
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp_path, dest)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct DiscogsMetadataJson {
+    classes: Vec<String>,
+}
+
+/// Pure-Rust local ONNX genre classifier using MTG Essentia's `discogs-effnet-bsdynamic-1.onnx`.
+pub struct DiscogsEffNetAnalyzer {
+    model: Arc<TypedSimplePlan>,
+    classes: Vec<String>,
+    input_rank: usize,
+    prediction_output_idx: usize,
+    genre_engine: GenreEngine,
+}
+
+impl DiscogsEffNetAnalyzer {
+    pub fn load_default(genre_engine: GenreEngine) -> Result<Self> {
+        let (onnx_path, json_path) = model_paths();
+        Self::load_from_paths(&onnx_path, &json_path, genre_engine)
+    }
+
+    pub fn load_from_paths(
+        onnx_path: &Path,
+        json_path: &Path,
+        genre_engine: GenreEngine,
+    ) -> Result<Self> {
+        let json_raw = fs::read_to_string(json_path)
+            .with_context(|| format!("Failed to read model labels at {}", json_path.display()))?;
+        let meta: DiscogsMetadataJson = serde_json::from_str(&json_raw)
+            .with_context(|| format!("Invalid model JSON at {}", json_path.display()))?;
+        if meta.classes.is_empty() {
+            return Err(anyhow!("Model JSON contains 0 classes"));
+        }
+
+        let inf_model = tract_onnx::onnx()
+            .model_for_path(onnx_path)
+            .with_context(|| format!("Failed to load ONNX model at {}", onnx_path.display()))?;
+
+        let input_rank = inf_model
+            .input_fact(0)
+            .ok()
+            .and_then(|f| f.shape.rank().concretize())
+            .map(|r| r as usize)
+            .unwrap_or(3);
+
+        // Preserve any existing symbolic batch dimension (e.g. `Sym(batch_size)`) during type
+        // inference; only force a static input fact if the model has underspecified input dims.
+        let typed = match inf_model.clone().into_typed() {
+            Ok(t) => t,
+            Err(_) => {
+                let input_fact = if input_rank == 4 {
+                    InferenceFact::dt_shape(
+                        f32::datum_type(),
+                        tvec!(1, 1, PATCH_FRAMES, NUM_MEL_BANDS),
+                    )
+                } else {
+                    InferenceFact::dt_shape(
+                        f32::datum_type(),
+                        tvec!(1, PATCH_FRAMES, NUM_MEL_BANDS),
+                    )
+                };
+                inf_model
+                    .with_input_fact(0, input_fact)
+                    .context("Failed to bind EffNet input shape")?
+                    .into_typed()
+                    .context("Failed to infer EffNet tensor types")?
+            }
+        };
+
+        let num_classes = meta.classes.len();
+        let mut prediction_output_idx = 0usize;
+        for idx in 0..typed.outputs.len() {
+            if let Ok(fact) = typed.outlet_fact(typed.outputs[idx]) {
+                if fact.shape.iter().any(|d| d.to_i64().ok() == Some(num_classes as i64)) {
+                    prediction_output_idx = idx;
+                    break;
+                }
+            }
+        }
+
+        let runnable = typed
+            .into_optimized()
+            .context("Failed to optimize ONNX graph")?
+            .into_runnable()
+            .context("Failed to compile runnable ONNX plan")?;
+
+        Ok(Self {
+            model: runnable,
+            classes: meta.classes,
+            input_rank,
+            prediction_output_idx,
+            genre_engine,
+        })
+    }
+
+    fn infer_patch(&self, patch: Vec<f32>) -> Result<Vec<f32>> {
+        let tensor: Tensor = if self.input_rank == 4 {
+            tract_ndarray::Array4::from_shape_vec(
+                (1, 1, PATCH_FRAMES, NUM_MEL_BANDS),
+                patch,
+            )?
+            .into()
+        } else {
+            tract_ndarray::Array3::from_shape_vec(
+                (1, PATCH_FRAMES, NUM_MEL_BANDS),
+                patch,
+            )?
+            .into()
+        };
+
+        let outputs = self.model.run(tvec!(tensor.into()))?;
+        let out_tensor = outputs
+            .get(self.prediction_output_idx)
+            .ok_or_else(|| anyhow!("Missing prediction output tensor"))?;
+        let plain = out_tensor.try_as_plain_ram()?;
+        let slice = plain.as_slice::<f32>()?;
+        Ok(slice.to_vec())
+    }
+}
+
+impl GenreAnalyzer for DiscogsEffNetAnalyzer {
+    fn model_name(&self) -> &str {
+        "Discogs-EffNet400 (ONNX)"
+    }
+
+    fn analyze_audio(&self, audio_path: &Path) -> Result<Vec<GenrePrediction>> {
+        let (samples_16k, _duration) = decode_audio_to_mono_16khz(audio_path)?;
+        let patches = extract_effnet_mel_patches(&samples_16k, 20);
+        if patches.is_empty() {
+            return Err(anyhow!("Could not extract mel patches from audio"));
+        }
+
+        let num_classes = self.classes.len();
+        let mut accum = vec![0.0f64; num_classes];
+        let mut ran_patches = 0usize;
+
+        for patch in patches {
+            let scores = self.infer_patch(patch)?;
+            if scores.len() == num_classes {
+                for (i, &s) in scores.iter().enumerate() {
+                    accum[i] += s as f64;
+                }
+                ran_patches += 1;
+            }
+        }
+
+        if ran_patches == 0 {
+            return Err(anyhow!("ONNX model produced no valid class scores"));
+        }
+
+        // Map 400 Discogs labels onto canonical MuzJetter2 genres, keeping max score per canonical genre
+        let mut by_genre: HashMap<String, f32> = HashMap::new();
+        for (idx, sum) in accum.into_iter().enumerate() {
+            let avg = (sum / ran_patches as f64) as f32;
+            if let Some(mapped) = map_discogs_label(&self.classes[idx], &self.genre_engine) {
+                by_genre
+                    .entry(mapped)
+                    .and_modify(|prev| {
+                        if avg > *prev {
+                            *prev = avg;
+                        }
+                    })
+                    .or_insert(avg);
+            }
+        }
+
+        let mut ranked: Vec<GenrePrediction> = by_genre
+            .into_iter()
+            .map(|(genre, confidence)| GenrePrediction { genre, confidence })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.confidence
+                .partial_cmp(&a.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        ranked.truncate(5);
+        Ok(ranked)
+    }
+}
+
+/// Maps a Discogs taxonomy label like `"Electronic---Drum n Bass"` or `"Hip Hop---Boom Bap"`
+/// onto a clean canonical MuzJetter2 genre folder name.
+pub fn map_discogs_label(discogs_label: &str, genre_engine: &GenreEngine) -> Option<String> {
+    let trimmed = discogs_label.trim();
+    if trimmed.is_empty() || trimmed.starts_with("Non-Music---") {
+        return None;
+    }
+
+    let (broad, sub) = match trimmed.split_once("---") {
+        Some((b, s)) => (b.trim(), s.trim()),
+        None => ("", trimmed),
+    };
+
+    // Custom Discogs taxonomy refinements before generic tag resolution
+    let refined = match sub.to_ascii_lowercase().as_str() {
+        "drum n bass" => "Drum & Bass",
+        "psy-trance" => "Psytrance",
+        "synth-pop" => "Synthpop",
+        "trip hop" => "Trip-Hop",
+        "hip hop" | "pop rap" | "conscious" => "Hip-Hop",
+        "rnb/swing" | "contemporary r&b" => "R&B",
+        "tech trance" | "hard trance" | "goa trance" => "Trance",
+        "deep techno" | "dub techno" => "Techno",
+        "minimal" => "Minimal Techno",
+        "electro house" => "Electro House",
+        "garage house" => "UK Garage",
+        _ => sub,
+    };
+
+    if let Some(resolved) = genre_engine.resolve_tag_genre(refined) {
+        return Some(resolved);
+    }
+
+    if !broad.is_empty() {
+        if let Some(resolved_broad) = genre_engine.resolve_tag_genre(broad) {
+            return Some(resolved_broad);
+        }
+    }
+
+    let clean = sanitize_windows_folder_name(refined);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Runs batch Re-genre audio analysis across the selected library scope and saves
+/// mismatched proposals (`Pending`) or matching confirmations (`Matched`) to SQLite.
+#[allow(clippy::too_many_arguments)]
+pub fn run_regene_analysis<A, F>(
+    analyzer: &A,
+    db: &CatalogDb,
+    genre_engine: &GenreEngine,
+    scope: ReGenreScope,
+    min_confidence: f32,
+    force_reanalyze: bool,
+    cancel_flag: &AtomicBool,
+    mut emit: F,
+) -> Result<ReGenreAnalysisSummary>
+where
+    A: GenreAnalyzer + ?Sized,
+    F: FnMut(EngineEvent),
+{
+    let tracks = db.list_tracks_for_regene(&scope, force_reanalyze)?;
+    let total = tracks.len() as u64;
+    let mut summary = ReGenreAnalysisSummary::default();
+
+    if tracks.is_empty() {
+        emit(EngineEvent::ReGenreAnalysisFinished(summary.clone()));
+        return Ok(summary);
+    }
+
+    for (idx, track) in tracks.iter().enumerate() {
+        if cancel_flag.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            break;
+        }
+
+        emit(EngineEvent::TaskUpdated(TaskProgress {
+            kind: TaskKind::AnalyzingAudio,
+            completed: idx as u64,
+            total,
+            current_item: track.file_name.clone(),
+            detail: format!("Analyzing audio ({}/{total}) with {}", idx + 1, analyzer.model_name()),
+        }));
+
+        let path = PathBuf::from(&track.file_path);
+        if !path.exists() {
+            summary.error_count += 1;
+            continue;
+        }
+
+        let preds = match analyzer.analyze_audio(&path) {
+            Ok(p) => p,
+            Err(err) => {
+                summary.error_count += 1;
+                let _ = db.log_activity(
+                    "warn",
+                    "regene_analyze_error",
+                    &format!("Could not analyze {}: {err}", track.file_name),
+                    Some(&path),
+                    None,
+                    None,
+                );
+                continue;
+            }
+        };
+
+        summary.analyzed_count += 1;
+        let Some(top) = preds.first().cloned() else {
+            summary.low_confidence_skipped += 1;
+            continue;
+        };
+
+        let normalized_current = if track.genre == "UNKNOWN" {
+            "UNKNOWN".to_string()
+        } else {
+            genre_engine
+                .resolve_tag_genre(&track.genre)
+                .unwrap_or_else(|| track.genre.clone())
+        };
+
+        let is_match = !normalized_current.eq_ignore_ascii_case("UNKNOWN")
+            && normalized_current.eq_ignore_ascii_case(&top.genre);
+
+        if is_match {
+            summary.matched_count += 1;
+            let runner_ups = preds.into_iter().skip(1).take(3).collect();
+            db.upsert_regene_proposal(&ReGenreProposal {
+                track_id: track.id,
+                current_genre: track.genre.clone(),
+                proposed_genre: top.genre,
+                confidence: top.confidence,
+                runner_ups,
+                analyzer_model: analyzer.model_name().to_string(),
+                decision: ReGenreDecision::Matched,
+            })?;
+        } else if top.confidence >= min_confidence {
+            summary.flagged_count += 1;
+            let runner_ups = preds.into_iter().skip(1).take(3).collect();
+            db.upsert_regene_proposal(&ReGenreProposal {
+                track_id: track.id,
+                current_genre: track.genre.clone(),
+                proposed_genre: top.genre,
+                confidence: top.confidence,
+                runner_ups,
+                analyzer_model: analyzer.model_name().to_string(),
+                decision: ReGenreDecision::Pending,
+            })?;
+        } else {
+            summary.low_confidence_skipped += 1;
+        }
+    }
+
+    emit(EngineEvent::TaskCleared(TaskKind::AnalyzingAudio));
+    emit(EngineEvent::CatalogChanged);
+    emit(EngineEvent::ReGenreAnalysisFinished(summary.clone()));
+    Ok(summary)
+}
+
+/// Rewrites the embedded genre tag (ID3v2 for MP3, RIFF INFO / ID3v2 for WAV) while preserving
+/// all existing tags such as Artist, Title, Album, BPM, and cover artwork.
+pub fn rewrite_audio_genre_tag(path: &Path, new_genre: &str) -> Result<()> {
+    let mut tagged_file = Probe::open(path)
+        .with_context(|| format!("Failed to open {} for tagging", path.display()))?
+        .read()
+        .with_context(|| format!("Failed to parse tags in {}", path.display()))?;
+
+    let is_wav = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+
+    if let Some(tag) = tagged_file.primary_tag_mut() {
+        tag.set_genre(new_genre.to_string());
+    } else if let Some(first_tag) = tagged_file.first_tag_mut() {
+        first_tag.set_genre(new_genre.to_string());
+    } else {
+        let tag_type = if is_wav {
+            TagType::RiffInfo
+        } else {
+            TagType::Id3v2
+        };
+        let mut new_tag = Tag::new(tag_type);
+        new_tag.set_genre(new_genre.to_string());
+        tagged_file.insert_tag(new_tag);
+    }
+
+    // For WAV files that also carry a secondary ID3v2 or RIFF INFO tag, keep both consistent
+    if is_wav {
+        for tag_type in [TagType::RiffInfo, TagType::Id3v2] {
+            if let Some(tag) = tagged_file.tag_mut(tag_type) {
+                tag.set_genre(new_genre.to_string());
+            }
+        }
+    }
+
+    tagged_file
+        .save_to_path(path, WriteOptions::default())
+        .with_context(|| format!("Failed to save updated genre tag to {}", path.display()))?;
+    Ok(())
+}
+
+/// Applies all `Approved` and `Overridden` Re-genre proposals: rewrites the embedded genre tag,
+/// moves each track into `<output_dir>\<TargetGenre>\`, updates SQLite, and marks `Applied`.
+pub fn apply_approved_regene_proposals(
+    db: &CatalogDb,
+    output_dir: &Path,
+) -> Result<Vec<ReGenreApplyResult>> {
+    let approved_rows = db.list_regene_proposals(Some("Approved"))?;
+    let mut results = Vec::with_capacity(approved_rows.len());
+
+    for row in approved_rows {
+        let target_raw = match &row.decision {
+            ReGenreDecision::Approved => row.proposed_genre.clone(),
+            ReGenreDecision::Overridden(custom) => custom.clone(),
+            _ => continue,
+        };
+        let target_genre = sanitize_windows_folder_name(&target_raw);
+        if target_genre.is_empty() {
+            results.push(ReGenreApplyResult {
+                proposal_id: row.id,
+                track_id: row.track_id,
+                success: false,
+                new_path: None,
+                new_genre: target_raw,
+                error: Some("Target genre name cannot be empty".to_string()),
+            });
+            continue;
+        }
+
+        let src_path = PathBuf::from(&row.file_path);
+        if !src_path.exists() {
+            results.push(ReGenreApplyResult {
+                proposal_id: row.id,
+                track_id: row.track_id,
+                success: false,
+                new_path: None,
+                new_genre: target_genre,
+                error: Some(format!("File no longer exists: {}", src_path.display())),
+            });
+            continue;
+        }
+
+        let step_res = (|| -> Result<PathBuf> {
+            rewrite_audio_genre_tag(&src_path, &target_genre)?;
+            let new_size = fs::metadata(&src_path)?.len();
+            let new_hash = compute_blake3(&src_path)?;
+
+            let target_dir = output_dir.join(&target_genre);
+            fs::create_dir_all(&target_dir)?;
+
+            // If already inside target_dir, keep its path; otherwise move cleanly without collisions
+            let dest_path = if src_path.parent() == Some(target_dir.as_path()) {
+                src_path.clone()
+            } else {
+                let candidate = unique_destination_path(&target_dir, &row.file_name, false);
+                safe_move_file(&src_path, &candidate, new_size, Some(&new_hash))?;
+                candidate
+            };
+
+            db.update_track_after_retag(row.track_id, &dest_path, &target_genre, new_size, &new_hash)?;
+            db.set_regene_decision(row.id, &ReGenreDecision::Applied)?;
+            let _ = db.log_activity(
+                "info",
+                "regene_applied",
+                &format!(
+                    "Re-genred {} ({} -> {})",
+                    row.file_name, row.current_genre, target_genre
+                ),
+                Some(&src_path),
+                Some(&dest_path),
+                None,
+            );
+            Ok(dest_path)
+        })();
+
+        match step_res {
+            Ok(dest_path) => results.push(ReGenreApplyResult {
+                proposal_id: row.id,
+                track_id: row.track_id,
+                success: true,
+                new_path: Some(dest_path),
+                new_genre: target_genre,
+                error: None,
+            }),
+            Err(err) => {
+                let msg = format!("{err}");
+                let _ = db.log_activity(
+                    "error",
+                    "regene_apply_error",
+                    &format!("Failed re-genre on {}: {msg}", row.file_name),
+                    Some(&src_path),
+                    None,
+                    None,
+                );
+                results.push(ReGenreApplyResult {
+                    proposal_id: row.id,
+                    track_id: row.track_id,
+                    success: false,
+                    new_path: None,
+                    new_genre: target_genre,
+                    error: Some(msg),
+                });
+            }
+        }
+    }
+
+    Ok(results)
 }

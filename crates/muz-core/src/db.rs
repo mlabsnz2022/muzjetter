@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
+use crate::regene::{GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -208,6 +209,34 @@ pub struct GenreCount {
     pub count: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReGenreCounts {
+    pub pending: usize,
+    pub approved: usize,
+    pub kept: usize,
+    pub applied: usize,
+    pub matched: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReGenreProposalRow {
+    pub id: i64,
+    pub track_id: i64,
+    pub file_path: String,
+    pub file_name: String,
+    pub artist: Option<String>,
+    pub title: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub file_size: u64,
+    pub current_genre: String,
+    pub proposed_genre: String,
+    pub confidence: f32,
+    pub runner_ups: Vec<GenrePrediction>,
+    pub analyzer_model: String,
+    pub decision: ReGenreDecision,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrackFilter {
     #[default]
@@ -352,6 +381,10 @@ impl CatalogDb {
 
             CREATE INDEX IF NOT EXISTS idx_scanned_zip_entries_lookup
                 ON scanned_zip_entries(source_root, zip_path);
+            CREATE INDEX IF NOT EXISTS idx_regene_proposals_track
+                ON regene_proposals(track_id);
+            CREATE INDEX IF NOT EXISTS idx_regene_proposals_decision
+                ON regene_proposals(decision);
             "#,
         )?;
         Ok(())
@@ -1048,6 +1081,221 @@ impl CatalogDb {
             conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
         }
         Ok(count)
+    }
+
+    pub fn list_tracks_for_regene(
+        &self,
+        scope: &ReGenreScope,
+        force_reanalyze: bool,
+    ) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from("SELECT t.* FROM tracks t WHERE t.status != 'Dupe'");
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        match scope {
+            ReGenreScope::AllLibrary => {}
+            ReGenreScope::SortedOnly => sql.push_str(" AND t.status = 'Sorted'"),
+            ReGenreScope::UnknownOnly => sql.push_str(" AND t.status = 'Unknown'"),
+            ReGenreScope::Genre(g) => {
+                sql.push_str(" AND t.genre = ?");
+                bind_vals.push(rusqlite::types::Value::Text(g.clone()));
+            }
+        }
+
+        if !force_reanalyze {
+            sql.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM regene_proposals r WHERE r.track_id = t.id)",
+            );
+        }
+
+        sql.push_str(" ORDER BY t.id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_regene_proposal(&self, proposal: &ReGenreProposal) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let runner_ups_json = serde_json::to_string(&proposal.runner_ups)?;
+        let decision_str = proposal.decision.as_db_str();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM regene_proposals WHERE track_id = ?1",
+            params![proposal.track_id],
+        )?;
+        tx.execute(
+            r#"
+            INSERT INTO regene_proposals (
+                track_id, current_genre, proposed_genre, confidence,
+                runner_ups_json, analyzer_model, decision, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "#,
+            params![
+                proposal.track_id,
+                proposal.current_genre,
+                proposal.proposed_genre,
+                proposal.confidence,
+                runner_ups_json,
+                proposal.analyzer_model,
+                decision_str,
+                now,
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn list_regene_proposals(
+        &self,
+        filter_group: Option<&str>,
+    ) -> Result<Vec<ReGenreProposalRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from(
+            r#"
+            SELECT
+                r.id, r.track_id, t.file_path, t.file_name, t.artist, t.title,
+                t.duration_secs, t.file_size, r.current_genre, r.proposed_genre,
+                r.confidence, r.runner_ups_json, r.analyzer_model, r.decision, r.created_at
+            FROM regene_proposals r
+            INNER JOIN tracks t ON t.id = r.track_id
+            WHERE 1=1
+            "#,
+        );
+        match filter_group {
+            Some("Pending") => sql.push_str(" AND r.decision = 'Pending'"),
+            Some("Approved") => {
+                sql.push_str(" AND (r.decision = 'Approved' OR r.decision LIKE 'Overridden:%')")
+            }
+            Some("Kept") => sql.push_str(" AND r.decision = 'KeptOriginal'"),
+            Some("Applied") => sql.push_str(" AND r.decision = 'Applied'"),
+            Some("Matched") => sql.push_str(" AND r.decision = 'Matched'"),
+            _ => {}
+        }
+        sql.push_str(" ORDER BY r.confidence DESC, r.id DESC");
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let runner_json: String = r.get(11)?;
+            let decision_str: String = r.get(13)?;
+            Ok(ReGenreProposalRow {
+                id: r.get(0)?,
+                track_id: r.get(1)?,
+                file_path: r.get(2)?,
+                file_name: r.get(3)?,
+                artist: r.get(4)?,
+                title: r.get(5)?,
+                duration_secs: r.get(6)?,
+                file_size: r.get::<_, i64>(7)? as u64,
+                current_genre: r.get(8)?,
+                proposed_genre: r.get(9)?,
+                confidence: r.get(10)?,
+                runner_ups: serde_json::from_str(&runner_json).unwrap_or_default(),
+                analyzer_model: r.get(12)?,
+                decision: ReGenreDecision::from_db_str(&decision_str),
+                created_at: r.get(14)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_regene_decision(
+        &self,
+        proposal_id: i64,
+        decision: &ReGenreDecision,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE regene_proposals SET decision = ?1 WHERE id = ?2",
+            params![decision.as_db_str(), proposal_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn bulk_set_regene_decision(
+        &self,
+        min_confidence: Option<f32>,
+        decision: &ReGenreDecision,
+    ) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let changed = match min_confidence {
+            Some(min_c) => conn.execute(
+                "UPDATE regene_proposals SET decision = ?1 WHERE decision = 'Pending' AND confidence >= ?2",
+                params![decision.as_db_str(), min_c],
+            )?,
+            None => conn.execute(
+                "UPDATE regene_proposals SET decision = ?1 WHERE decision = 'Pending'",
+                params![decision.as_db_str()],
+            )?,
+        };
+        Ok(changed)
+    }
+
+    pub fn regene_counts(&self) -> Result<ReGenreCounts> {
+        let conn = self.conn.lock().unwrap();
+        let mut counts = ReGenreCounts::default();
+        let mut stmt = conn
+            .prepare("SELECT decision, COUNT(*) FROM regene_proposals GROUP BY decision")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
+        for row in rows {
+            let (dec, cnt) = row?;
+            if dec == "Pending" {
+                counts.pending += cnt;
+            } else if dec == "Approved" || dec.starts_with("Overridden:") {
+                counts.approved += cnt;
+            } else if dec == "KeptOriginal" {
+                counts.kept += cnt;
+            } else if dec == "Applied" {
+                counts.applied += cnt;
+            } else if dec == "Matched" {
+                counts.matched += cnt;
+            }
+        }
+        Ok(counts)
+    }
+
+    pub fn update_track_after_retag(
+        &self,
+        id: i64,
+        new_path: &Path,
+        new_genre: &str,
+        new_size: u64,
+        new_hash: &str,
+    ) -> Result<()> {
+        let path_str = new_path.to_string_lossy().to_string();
+        let file_name = new_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET file_path = ?1,
+                file_name = ?2,
+                genre = ?3,
+                raw_tag_genre = ?3,
+                genre_source = 'Re-genre AI',
+                status = 'Sorted',
+                file_size = ?4,
+                blake3_hash = ?5
+            WHERE id = ?6
+            "#,
+            params![path_str, file_name, new_genre, new_size as i64, new_hash, id],
+        )?;
+        Ok(())
     }
 }
 
