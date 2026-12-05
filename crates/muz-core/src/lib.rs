@@ -8,6 +8,7 @@ pub mod events;
 pub mod genre;
 pub mod metadata;
 pub mod organizer;
+pub mod playlist;
 pub mod regene;
 pub mod safety;
 pub mod scanner;
@@ -26,8 +27,8 @@ pub use config::{
 };
 pub use db::{
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AmbiguousZipRecord,
-    CatalogDb, DashboardStats, DbRescanSummary, GenreCount, PendingZipRecord, ReGenreCounts,
-    ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus, ZipCleanupStatus,
+    CatalogDb, DashboardStats, DbRescanSummary, GenreCount, PendingZipRecord, PlaylistSummary,
+    ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus, ZipCleanupStatus,
 };
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
@@ -40,6 +41,10 @@ pub use organizer::{
     delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
     reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
     run_processing_pass, undo_last_batch, TrackDeleteResult, TrackReassignResult, ZipDeleteResult,
+};
+pub use playlist::{
+    export_playlist, format_numbered_export_filename, PlaylistExportMode, PlaylistExportOptions,
+    PlaylistExportSummary,
 };
 pub use regene::{
     apply_approved_regene_proposals, download_effnet_model, is_model_installed, map_discogs_label,

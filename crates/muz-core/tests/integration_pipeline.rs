@@ -2048,3 +2048,213 @@ fn rescan_db_backfills_missing_bpm_from_filename_and_duration() {
         tracks[0].duration_secs
     );
 }
+
+#[test]
+fn playlist_crud_copy_export_numbered_m3u8_and_sets_ignored_by_rescan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("opener.mp3"),
+        Some("House"),
+        Some("DJ Alpha"),
+        Some("Warmup"),
+        0xA1,
+    );
+    write_synthetic_mp3(
+        &watch.join("peak.mp3"),
+        Some("Techno"),
+        Some("DJ Beta"),
+        Some("Peak Hour"),
+        0xA2,
+    );
+    write_synthetic_mp3(
+        &watch.join("closer.mp3"),
+        Some("Trance"),
+        Some("DJ Gamma"),
+        Some("Sunrise"),
+        0xA3,
+    );
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let all_tracks = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    assert_eq!(all_tracks.len(), 3);
+    let id_opener = all_tracks
+        .iter()
+        .find(|t| t.file_name == "opener.mp3")
+        .unwrap()
+        .id;
+    let id_peak = all_tracks
+        .iter()
+        .find(|t| t.file_name == "peak.mp3")
+        .unwrap()
+        .id;
+    let id_closer = all_tracks
+        .iter()
+        .find(|t| t.file_name == "closer.mp3")
+        .unwrap()
+        .id;
+
+    // Create playlist with deduplicated input and then reorder it (closer, peak, opener)
+    let pl_id = db
+        .create_playlist("Friday Club Set", &[id_opener, id_peak, id_opener])
+        .unwrap();
+    db.save_playlist_items(pl_id, &[id_closer, id_peak, id_opener])
+        .unwrap();
+    db.rename_playlist(pl_id, "Saturday Warehouse").unwrap();
+
+    let summaries = db.list_playlists().unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].name, "Saturday Warehouse");
+    assert_eq!(summaries[0].track_count, 3);
+
+    let loaded = db.get_playlist_tracks(pl_id).unwrap();
+    assert_eq!(
+        loaded.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![id_closer, id_peak, id_opener]
+    );
+
+    // Export in Copy mode to <out>/SETS/<Playlist Name>
+    let sets_parent = out.join("SETS");
+    let summary = muz_core::export_playlist(
+        &db,
+        &muz_core::PlaylistExportOptions {
+            playlist_name: "Saturday Warehouse".to_string(),
+            track_ids: vec![id_closer, id_peak, id_opener],
+            dest_parent_dir: sets_parent.clone(),
+            mode: muz_core::PlaylistExportMode::Copy,
+            prefix_track_numbers: true,
+            write_m3u8: true,
+            overwrite_existing: false,
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+
+    assert_eq!(summary.exported_count, 3);
+    assert_eq!(summary.failed_count, 0);
+    assert_eq!(summary.export_dir, sets_parent.join("Saturday Warehouse"));
+    assert!(summary.export_dir.join("01 - closer.mp3").is_file());
+    assert!(summary.export_dir.join("02 - peak.mp3").is_file());
+    assert!(summary.export_dir.join("03 - opener.mp3").is_file());
+
+    // Original library tracks remain intact in their genre folders
+    assert!(out.join("House").join("opener.mp3").is_file());
+    assert!(out.join("Techno").join("peak.mp3").is_file());
+    assert!(out.join("Trance").join("closer.mp3").is_file());
+
+    // Verify .m3u8 file order matches exact playlist order
+    let m3u8_path = summary.m3u8_path.unwrap();
+    let m3u8_text = fs::read_to_string(&m3u8_path).unwrap();
+    assert!(m3u8_text.starts_with("#EXTM3U\n"));
+    let lines: Vec<&str> = m3u8_text.lines().collect();
+    assert_eq!(
+        lines.iter().filter(|l| !l.starts_with('#')).copied().collect::<Vec<_>>(),
+        vec!["01 - closer.mp3", "02 - peak.mp3", "03 - opener.mp3"]
+    );
+
+    // Rescan DB must skip top-level SETS/ so exported tracks are not added as a fake "SETS" genre
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    let rescan = rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+    assert_eq!(rescan.added_tracks, 0);
+    let genres_after = db.genre_counts().unwrap();
+    assert!(!genres_after
+        .iter()
+        .any(|g| g.genre.eq_ignore_ascii_case("SETS")));
+}
+
+#[test]
+fn playlist_move_export_moves_files_and_removes_from_catalog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    let usb_dest = tmp.path().join("custom_usb");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(&usb_dest).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("alpha.mp3"),
+        Some("House"),
+        Some("Artist 1"),
+        Some("Alpha"),
+        0xB1,
+    );
+    write_synthetic_mp3(
+        &watch.join("beta.mp3"),
+        Some("Techno"),
+        Some("Artist 2"),
+        Some("Beta"),
+        0xB2,
+    );
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let all_tracks = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    let id_alpha = all_tracks
+        .iter()
+        .find(|t| t.file_name == "alpha.mp3")
+        .unwrap()
+        .id;
+    let id_beta = all_tracks
+        .iter()
+        .find(|t| t.file_name == "beta.mp3")
+        .unwrap()
+        .id;
+
+    let pl_id = db
+        .create_playlist("USB Club Bag", &[id_beta, id_alpha])
+        .unwrap();
+
+    let summary = muz_core::export_playlist(
+        &db,
+        &muz_core::PlaylistExportOptions {
+            playlist_name: "USB Club Bag".to_string(),
+            track_ids: vec![id_beta, id_alpha],
+            dest_parent_dir: usb_dest.clone(),
+            mode: muz_core::PlaylistExportMode::Move,
+            prefix_track_numbers: true,
+            write_m3u8: false,
+            overwrite_existing: false,
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+
+    assert_eq!(summary.exported_count, 2);
+    assert!(summary.export_dir.join("01 - beta.mp3").is_file());
+    assert!(summary.export_dir.join("02 - alpha.mp3").is_file());
+    assert!(!out.join("House").join("alpha.mp3").exists());
+    assert!(!out.join("Techno").join("beta.mp3").exists());
+    assert!(db
+        .list_tracks(TrackFilter::All, "", None, 100)
+        .unwrap()
+        .is_empty());
+    assert!(db.get_playlist_tracks(pl_id).unwrap().is_empty());
+}

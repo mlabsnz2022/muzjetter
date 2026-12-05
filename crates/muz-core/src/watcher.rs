@@ -23,6 +23,7 @@ use crate::organizer::{
     reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
     run_processing_pass, undo_last_batch,
 };
+use crate::playlist::export_playlist;
 use crate::regene::{
     apply_approved_regene_proposals, download_effnet_model, is_model_installed,
     run_regene_analysis, DiscogsEffNetAnalyzer,
@@ -732,6 +733,50 @@ async fn run_engine_loop(
                                 "Output folder is not configured".to_string(),
                             ));
                         }
+                    }
+                    EngineCommand::ExportPlaylist(options) => {
+                        let db_clone = db.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let tx_prog = tx.clone();
+                            let rp_prog = rp.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                export_playlist(&db_clone, &options, |completed, total, item| {
+                                    let _ = tx_prog.send(EngineEvent::TaskUpdated(TaskProgress {
+                                        kind: TaskKind::ExportingPlaylist,
+                                        completed,
+                                        total,
+                                        current_item: item.to_string(),
+                                        detail: "Exporting playlist tracks...".to_string(),
+                                    }));
+                                    (rp_prog)();
+                                })
+                            })
+                            .await;
+
+                            let _ = tx.send(EngineEvent::TaskCleared(
+                                TaskKind::ExportingPlaylist,
+                            ));
+                            match res {
+                                Ok(Ok(summary)) => {
+                                    let _ = tx.send(EngineEvent::CatalogChanged);
+                                    let _ = tx.send(EngineEvent::PlaylistExportFinished(summary));
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Playlist export failed: {err}"
+                                    )));
+                                }
+                                Err(join_err) => {
+                                    error!("Playlist export task panicked: {join_err}");
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Playlist export task error: {join_err}"
+                                    )));
+                                }
+                            }
+                            (rp)();
+                        });
                     }
                 }
             }

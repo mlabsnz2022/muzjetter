@@ -172,9 +172,11 @@ pub fn sync_existing_output_library(
             if name == ".muzjetter_tmp" {
                 return false;
             }
-            // Skip top-level SAMPLEPACKS and APPS buckets so sample loops / app demos aren't indexed as music tracks
+            // Skip top-level SAMPLEPACKS, APPS, and SETS buckets so sample loops / app demos / exported DJ sets aren't re-indexed as music tracks
             if e.depth() == 1
-                && (name.eq_ignore_ascii_case("SAMPLEPACKS") || name.eq_ignore_ascii_case("APPS"))
+                && (name.eq_ignore_ascii_case("SAMPLEPACKS")
+                    || name.eq_ignore_ascii_case("APPS")
+                    || name.eq_ignore_ascii_case("SETS"))
             {
                 return false;
             }

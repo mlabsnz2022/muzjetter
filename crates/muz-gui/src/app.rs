@@ -8,8 +8,8 @@ use muz_core::{
     is_watch_dir_acknowledged, normalize_db_path, ActivityRecord, AiDetectionCounts,
     AiDetectionRow, AiVerdict, AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats,
     DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount,
-    OutputSwitchBehavior, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, ReGenreScope,
-    RiskLevel, TaskKind, TaskProgress, TrackRecord, WatchFolderSafetyReport,
+    OutputSwitchBehavior, PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow,
+    ReGenreScope, RiskLevel, TaskKind, TaskProgress, TrackRecord, WatchFolderSafetyReport,
     CURRENT_DISCLAIMER_VERSION,
 };
 
@@ -22,6 +22,7 @@ use crate::theme::{
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
 use crate::views::library::{render_library, LibraryViewState};
+use crate::views::playlist::{render_playlist_panel, PlaylistViewState};
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
 use crate::views::tasks::{render_active_tasks_drawer, task_kind_key};
@@ -70,11 +71,14 @@ pub struct MuzJetterApp {
     ai_counts: AiDetectionCounts,
     ai_rows: Vec<AiDetectionRow>,
     ai_badges: HashMap<i64, (AiVerdict, f32)>,
+    playlists: Vec<PlaylistSummary>,
+    playlist_draft_tracks: Vec<TrackRecord>,
 
     // View states
     activity_filter: String,
     zip_state: ZipCleanupState,
     library_state: LibraryViewState,
+    playlist_state: PlaylistViewState,
     settings_state: SettingsViewState,
     regene_state: ReGenreViewState,
     ai_state: AiDetectViewState,
@@ -142,9 +146,12 @@ impl MuzJetterApp {
             ai_counts: AiDetectionCounts::default(),
             ai_rows: Vec::new(),
             ai_badges: HashMap::new(),
+            playlists: Vec::new(),
+            playlist_draft_tracks: Vec::new(),
             activity_filter: String::new(),
             zip_state: ZipCleanupState::default(),
             library_state: LibraryViewState::default(),
+            playlist_state: PlaylistViewState::default(),
             settings_state: SettingsViewState::default(),
             regene_state: ReGenreViewState::default(),
             ai_state: AiDetectViewState::default(),
@@ -169,8 +176,21 @@ impl MuzJetterApp {
         self.activity = self.db.list_activity(150).unwrap_or_default();
         self.refresh_scanned_history_count();
         self.refresh_tracks_only();
+        self.refresh_playlists_only();
         self.refresh_regene_only();
         self.refresh_ai_only();
+    }
+
+    fn refresh_playlists_only(&mut self) {
+        self.playlists = self.db.list_playlists().unwrap_or_default();
+        self.playlist_draft_tracks = self
+            .db
+            .get_tracks_by_ids(&self.playlist_state.draft_track_ids)
+            .unwrap_or_default();
+        if self.playlist_draft_tracks.len() != self.playlist_state.draft_track_ids.len() {
+            self.playlist_state.draft_track_ids =
+                self.playlist_draft_tracks.iter().map(|t| t.id).collect();
+        }
     }
 
     fn refresh_regene_only(&mut self) {
@@ -380,6 +400,21 @@ impl MuzJetterApp {
                         summary.uncertain_count,
                         summary.likely_human_count
                     ));
+                    need_refresh = true;
+                }
+                EngineEvent::PlaylistExportFinished(summary) => {
+                    let msg = format!(
+                        "Set \"{}\" exported: {} track(s) -> {}",
+                        summary.playlist_name,
+                        summary.exported_count,
+                        summary.export_dir.display()
+                    );
+                    self.last_summary_text = Some(msg.clone());
+                    self.playlist_state.last_exported_dir = Some(summary.export_dir);
+                    self.playlist_state.status_banner = Some(msg);
+                    if let Some(first_err) = summary.errors.first() {
+                        self.last_error = Some(first_err.clone());
+                    }
                     need_refresh = true;
                 }
                 EngineEvent::Error(err) => {
@@ -1184,6 +1219,7 @@ impl MuzJetterApp {
         self.ai_state.selection.clear_checked();
         self.ai_state.selection.clear_highlight();
         self.ai_state.confirm_permanent_ids = None;
+        self.playlist_state.reset_for_library_switch();
     }
 
     fn switch_to_library_for_output(
@@ -1435,23 +1471,98 @@ impl eframe::App for MuzJetterApp {
                     let is_rescanning_db = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::RescanningDb));
-                    let outcome = render_library(
-                        ui,
-                        &mut self.config,
-                        &self.tracks,
-                        &self.genres,
-                        &self.ai_badges,
-                        is_rescanning_db,
-                        &mut self.library_state,
-                        &mut self.audio,
-                        &self.engine,
-                    );
-                    if outcome.config_changed {
+                    let is_exporting_playlist = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::ExportingPlaylist));
+                    let panel_was_open = self.config.playlist_panel_open;
+                    let mut panel_cfg_changed = false;
+                    let mut reload_playlists = false;
+
+                    if panel_was_open {
+                        egui::SidePanel::right("library_playlist_panel")
+                            .resizable(true)
+                            .default_width(350.0)
+                            .min_width(280.0)
+                            .max_width(540.0)
+                            .show_inside(ui, |ui| {
+                                let p_out = render_playlist_panel(
+                                    ui,
+                                    &mut self.config,
+                                    &self.db,
+                                    &self.playlists,
+                                    &self.playlist_draft_tracks,
+                                    is_exporting_playlist,
+                                    &mut self.playlist_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                );
+                                panel_cfg_changed |= p_out.config_changed;
+                                reload_playlists |= p_out.reload_playlists;
+                            });
+                    }
+
+                    let active_set_name = self.playlist_state.active_name.clone();
+                    let outcome = if panel_was_open {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::none())
+                            .show_inside(ui, |ui| {
+                                render_library(
+                                    ui,
+                                    &mut self.config,
+                                    &self.tracks,
+                                    &self.genres,
+                                    &self.ai_badges,
+                                    is_rescanning_db,
+                                    &active_set_name,
+                                    &mut self.library_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                )
+                            })
+                            .inner
+                    } else {
+                        render_library(
+                            ui,
+                            &mut self.config,
+                            &self.tracks,
+                            &self.genres,
+                            &self.ai_badges,
+                            is_rescanning_db,
+                            &active_set_name,
+                            &mut self.library_state,
+                            &mut self.audio,
+                            &self.engine,
+                        )
+                    };
+
+                    if outcome.toggle_playlist_panel {
+                        self.config.playlist_panel_open = !self.config.playlist_panel_open;
+                        panel_cfg_changed = true;
+                    }
+                    if !outcome.add_to_playlist_ids.is_empty() {
+                        let (added, skipped) =
+                            self.playlist_state.add_tracks(&outcome.add_to_playlist_ids);
+                        let msg = match (added, skipped) {
+                            (0, _) => "Track(s) already in current set".to_string(),
+                            (a, 0) => format!("Added {a} track(s) to set"),
+                            (a, s) => format!("Added {a} track(s) ({s} already in set)"),
+                        };
+                        self.playlist_state.status_banner = Some(msg);
+                        if !self.config.playlist_panel_open {
+                            self.config.playlist_panel_open = true;
+                            panel_cfg_changed = true;
+                        }
+                        reload_playlists = true;
+                    }
+                    if outcome.config_changed || panel_cfg_changed {
                         self.engine
                             .send(EngineCommand::UpdateConfig(self.config.clone()));
                     }
                     if outcome.query_changed {
                         self.refresh_tracks_only();
+                    }
+                    if reload_playlists {
+                        self.refresh_playlists_only();
                     }
                 }
                 ActiveTab::Settings => {

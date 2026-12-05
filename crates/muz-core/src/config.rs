@@ -44,6 +44,10 @@ fn default_active_library_id() -> String {
     "default".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AmbiguousZipPolicy {
     #[default]
@@ -189,6 +193,12 @@ pub struct AppConfig {
     pub recent_assigned_genres: Vec<String>,
     #[serde(default = "default_library_visible_columns")]
     pub library_visible_columns: Vec<LibraryColumn>,
+    pub playlist_panel_open: bool,
+    #[serde(default = "default_true")]
+    pub playlist_export_prefix_numbers: bool,
+    #[serde(default = "default_true")]
+    pub playlist_export_write_m3u8: bool,
+    pub playlist_last_export_dir: Option<PathBuf>,
     pub genre_aliases: BTreeMap<String, String>,
 }
 
@@ -226,6 +236,10 @@ impl Default for AppConfig {
             needle_drop_preview: false,
             recent_assigned_genres: Vec::new(),
             library_visible_columns: default_library_visible_columns(),
+            playlist_panel_open: false,
+            playlist_export_prefix_numbers: true,
+            playlist_export_write_m3u8: true,
+            playlist_last_export_dir: None,
             genre_aliases: default_genre_aliases(),
         }
     }

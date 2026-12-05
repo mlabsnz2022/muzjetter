@@ -1,6 +1,6 @@
 [package]
 name = "muz-core"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Core audio library scanner, metadata extractor, ZIP verifier, and organizer for MuzJetter"

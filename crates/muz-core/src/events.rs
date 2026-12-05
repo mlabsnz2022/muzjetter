@@ -6,6 +6,7 @@ use crate::ai_detect::AiScanSummary;
 use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
+use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope};
 use crate::scanner::ZipKind;
 
@@ -21,6 +22,7 @@ pub enum TaskKind {
     RescanningDb,
     DownloadingAiModel,
     DetectingAi,
+    ExportingPlaylist,
 }
 
 impl TaskKind {
@@ -36,6 +38,7 @@ impl TaskKind {
             Self::RescanningDb => "Rescanning Library Database",
             Self::DownloadingAiModel => "Downloading AI Detector Model",
             Self::DetectingAi => "Scanning for AI-Generated Audio",
+            Self::ExportingPlaylist => "Exporting Playlist Set",
         }
     }
 }
@@ -110,6 +113,7 @@ pub enum EngineEvent {
     ReGenreApplyFinished { applied: usize, failed: usize },
     AiDetectorModelStatusChanged { installed: bool },
     AiDetectionFinished(AiScanSummary),
+    PlaylistExportFinished(PlaylistExportSummary),
     CatalogChanged,
     Error(String),
 }
@@ -160,5 +164,6 @@ pub enum EngineCommand {
     MoveTracksToAiFolder {
         track_ids: Vec<i64>,
     },
+    ExportPlaylist(PlaylistExportOptions),
     Shutdown,
 }

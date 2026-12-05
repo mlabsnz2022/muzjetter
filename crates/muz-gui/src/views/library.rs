@@ -64,10 +64,12 @@ fn library_column_for_sort_column(col: SortColumn) -> Option<LibraryColumn> {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 pub struct LibraryRenderOutcome {
     pub query_changed: bool,
     pub config_changed: bool,
+    pub add_to_playlist_ids: Vec<i64>,
+    pub toggle_playlist_panel: bool,
 }
 
 pub struct TrackContextMenu {
@@ -111,6 +113,7 @@ pub fn render_library(
     library_genres: &[GenreCount],
     ai_badges: &HashMap<i64, (AiVerdict, f32)>,
     is_rescanning_db: bool,
+    active_playlist_name: &str,
     state: &mut LibraryViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
@@ -151,6 +154,23 @@ pub fn render_library(
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let set_btn_label = if config.playlist_panel_open {
+                    "🎧 Hide Set"
+                } else {
+                    "🎧 Set Builder"
+                };
+                if styled_tab_button(
+                    ui,
+                    config.playlist_panel_open,
+                    set_btn_label,
+                    ACCENT_CYAN,
+                )
+                .on_hover_text("Toggle the Set / Playlist Builder panel on the right")
+                .clicked()
+                {
+                    outcome.toggle_playlist_panel = true;
+                }
+
                 ui.add_enabled_ui(!is_rescanning_db, |ui| {
                     let btn_label = if is_rescanning_db {
                         "↻ Rescanning…"
@@ -564,6 +584,12 @@ pub fn render_library(
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.selection.clear_highlight();
         }
+        if ui.input(|i| i.key_pressed(egui::Key::P)) {
+            let targets = selected_or_focused_in_order(&sorted_ids, &state.selection);
+            if !targets.is_empty() {
+                outcome.add_to_playlist_ids = targets;
+            }
+        }
     }
 
     // Multi-select, Audition Controls & Bulk Action Bar
@@ -654,6 +680,24 @@ pub fn render_library(
                             permanent: false,
                         });
                         state.selection.clear_checked();
+                    }
+
+                    if ui
+                        .button(
+                            RichText::new("+ Add to Set")
+                                .strong()
+                                .color(ACCENT_EMERALD),
+                        )
+                        .on_hover_text(format!(
+                            "Add checked tracks (in current order) to set \"{active_playlist_name}\" (P)"
+                        ))
+                        .clicked()
+                    {
+                        outcome.add_to_playlist_ids = sorted_ids
+                            .iter()
+                            .copied()
+                            .filter(|id| state.selection.is_checked(*id))
+                            .collect();
                     }
 
                     if ui
@@ -1042,11 +1086,19 @@ pub fn render_library(
                             let target_ids = if state.selection.is_checked(t.id)
                                 && state.selection.checked_ids.len() > 1
                             {
-                                state.selection.checked_ids.iter().copied().collect()
+                                sorted_ids
+                                    .iter()
+                                    .copied()
+                                    .filter(|id| state.selection.is_checked(*id))
+                                    .collect()
                             } else if state.selection.is_highlighted(t.id)
                                 && state.selection.highlighted_ids.len() > 1
                             {
-                                state.selection.highlighted_ids.iter().copied().collect()
+                                sorted_ids
+                                    .iter()
+                                    .copied()
+                                    .filter(|id| state.selection.is_highlighted(*id))
+                                    .collect()
                             } else {
                                 state
                                     .selection
@@ -1243,9 +1295,38 @@ pub fn render_library(
 
     render_more_genres_window(ui.ctx(), config, library_genres, state, &mut outcome);
     render_shortcuts_window(ui.ctx(), state);
-    render_track_context_menu(ui.ctx(), config, library_genres, state, audio, engine, &mut outcome);
+    render_track_context_menu(
+        ui.ctx(),
+        config,
+        library_genres,
+        active_playlist_name,
+        state,
+        audio,
+        engine,
+        &mut outcome,
+    );
 
     outcome
+}
+
+fn selected_or_focused_in_order(sorted_ids: &[i64], selection: &MultiSelectState) -> Vec<i64> {
+    if !selection.checked_ids.is_empty() {
+        sorted_ids
+            .iter()
+            .copied()
+            .filter(|id| selection.is_checked(*id))
+            .collect()
+    } else if !selection.highlighted_ids.is_empty() {
+        sorted_ids
+            .iter()
+            .copied()
+            .filter(|id| selection.is_highlighted(*id))
+            .collect()
+    } else if let Some(fid) = selection.focused_id() {
+        vec![fid]
+    } else {
+        Vec::new()
+    }
 }
 
 fn build_quick_genre_pills(
@@ -1462,6 +1543,7 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
                 ("0 .. 9", "Jump to 0% .. 90% of current track"),
                 ("M", "Mute / Unmute preview audio"),
                 ("X", "Tick / untick checkboxes for highlighted rows"),
+                ("P", "Add checked / highlighted track(s) to current Set"),
                 ("G", "Assign Genre to selected / focused tracks"),
                 ("Delete", "Move selected / focused tracks to Recycle Bin"),
                 ("Ctrl+F or /", "Focus search box"),
@@ -1487,6 +1569,7 @@ fn render_track_context_menu(
     ctx: &egui::Context,
     config: &mut AppConfig,
     library_genres: &[GenreCount],
+    active_playlist_name: &str,
     state: &mut LibraryViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
@@ -1653,6 +1736,17 @@ fn render_track_context_menu(
 
                     ui.separator();
 
+                    if ui
+                        .selectable_label(
+                            false,
+                            RichText::new(format!("🎧 Add to Set ({active_playlist_name})"))
+                                .color(ACCENT_EMERALD),
+                        )
+                        .clicked()
+                    {
+                        outcome.add_to_playlist_ids = menu.target_ids.clone();
+                        close_menu = true;
+                    }
                     let is_playing = audio.current_track_id() == Some(menu.primary_track_id);
                     let play_lbl = if is_playing {
                         "⏹ Stop Preview"

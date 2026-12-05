@@ -236,6 +236,17 @@ pub struct GenreCount {
     pub count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaylistSummary {
+    pub id: i64,
+    pub name: String,
+    pub track_count: usize,
+    pub total_duration_secs: f64,
+    pub total_bytes: u64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReGenreCounts {
     pub pending: usize,
@@ -352,6 +363,8 @@ impl CatalogDb {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(
             r#"
+            DELETE FROM playlist_items;
+            DELETE FROM playlists;
             DELETE FROM ai_detections;
             DELETE FROM regene_proposals;
             DELETE FROM tracks;
@@ -518,6 +531,24 @@ impl CatalogDb {
                 ON ai_detections(verdict);
             CREATE INDEX IF NOT EXISTS idx_ai_detections_prob
                 ON ai_detections(ai_probability DESC);
+
+            CREATE TABLE IF NOT EXISTS playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                added_at TEXT NOT NULL,
+                UNIQUE(playlist_id, track_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_playlist_items_playlist_pos
+                ON playlist_items(playlist_id, position);
             "#,
         )?;
         Ok(())
@@ -1913,6 +1944,160 @@ impl CatalogDb {
             out.insert(track_id, (AiVerdict::from_db_str(&verdict_str), prob));
         }
         Ok(out)
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<PlaylistSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT
+                p.id,
+                p.name,
+                COUNT(pi.id) AS track_count,
+                COALESCE(SUM(COALESCE(t.duration_secs, 0.0)), 0.0) AS total_duration_secs,
+                COALESCE(SUM(COALESCE(t.file_size, 0)), 0) AS total_bytes,
+                p.created_at,
+                p.updated_at
+            FROM playlists p
+            LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
+            LEFT JOIN tracks t ON t.id = pi.track_id
+            GROUP BY p.id
+            ORDER BY p.updated_at DESC, LOWER(p.name) ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PlaylistSummary {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                track_count: r.get::<_, i64>(2)?.max(0) as usize,
+                total_duration_secs: r.get::<_, f64>(3)?.max(0.0),
+                total_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_playlist_tracks(&self, playlist_id: i64) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT t.*
+            FROM playlist_items pi
+            JOIN tracks t ON t.id = pi.track_id
+            WHERE pi.playlist_id = ?1
+            ORDER BY pi.position ASC, pi.id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![playlist_id], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_tracks_by_ids(&self, ids: &[i64]) -> Result<Vec<TrackRecord>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT * FROM tracks WHERE id = ?1")?;
+        let mut out = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::with_capacity(ids.len());
+        for &id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(track) = stmt.query_row(params![id], row_to_track).optional()? {
+                out.push(track);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn create_playlist(&self, name: &str, track_ids: &[i64]) -> Result<i64> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Playlist name cannot be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO playlists (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            params![trimmed, now, now],
+        )
+        .with_context(|| format!("A playlist named \"{trimmed}\" already exists"))?;
+        let playlist_id = tx.last_insert_rowid();
+        let mut pos = 0i64;
+        let mut seen = HashSet::new();
+        for &tid in track_ids {
+            if !seen.insert(tid) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+                params![playlist_id, tid, pos, now],
+            )?;
+            pos += 1;
+        }
+        tx.commit()?;
+        Ok(playlist_id)
+    }
+
+    pub fn save_playlist_items(&self, playlist_id: i64, track_ids: &[i64]) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        let mut pos = 0i64;
+        let mut seen = HashSet::new();
+        for &tid in track_ids {
+            if !seen.insert(tid) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+                params![playlist_id, tid, pos, now],
+            )?;
+            pos += 1;
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+            params![now, playlist_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rename_playlist(&self, playlist_id: i64, new_name: &str) -> Result<()> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Playlist name cannot be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![trimmed, now, playlist_id],
+        )
+        .with_context(|| format!("A playlist named \"{trimmed}\" already exists"))?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, playlist_id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        Ok(())
     }
 }
 
