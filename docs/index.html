@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MuzJetter2 — DJ Music Download Organizer, Genre Fixer & AI Track Detector</title>
+  <meta name="description" content="Free, pure-Rust Windows desktop app for working DJs & producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 deduplication, local ONNX Re-genre Lab & AI-Generated Music Detector." />
+  <link rel="icon" type="image/png" href="logo.png" />
+  <style>
+    :root {
+      --bg-primary: #11141b;
+      --bg-surface: #181d27;
+      --bg-elevated: #202735;
+      --bg-deep: #0c0e13;
+      --border-subtle: #30394d;
+      --text-primary: #ecf1f9;
+      --text-muted: #94a3b8;
+      --text-on-accent: #0c1017;
+      --cyan: #22d3ee;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+      --radius: 12px;
+      --max-w: 1140px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background:
+        radial-gradient(900px 420px at 15% -5%, rgba(34, 211, 238, 0.10), transparent 60%),
+        radial-gradient(800px 420px at 85% 5%, rgba(52, 211, 153, 0.08), transparent 60%),
+        var(--bg-primary);
+      color: var(--text-primary);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Navbar */
+    .nav-wrap {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(17, 20, 27, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    nav {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .nav-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.08rem;
+      color: var(--text-primary);
+      letter-spacing: 0.01em;
+    }
+    .nav-brand img {
+      height: 28px;
+      width: auto;
+      display: block;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.92rem;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      font-weight: 500;
+      transition: color 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+    .nav-cta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 0.94rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.15s ease, background 0.15s ease;
+      text-decoration: none !important;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--cyan);
+      color: var(--text-on-accent);
+      box-shadow: 0 6px 24px rgba(34, 211, 238, 0.22);
+    }
+    .btn-primary:hover { background: #4be0f5; }
+    .btn-emerald {
+      background: var(--emerald);
+      color: var(--text-on-accent);
+      box-shadow: 0 6px 24px rgba(52, 211, 153, 0.20);
+    }
+    .btn-emerald:hover { background: #52e0ad; }
+    .btn-ghost {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border-color: var(--border-subtle);
+    }
+    .btn-ghost:hover { border-color: var(--cyan); }
+    .btn-sm { padding: 7px 14px; font-size: 0.86rem; }
+
+    /* Container & Pills */
+    .container {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: rgba(34, 211, 238, 0.12);
+      color: var(--cyan);
+      border: 1px solid rgba(34, 211, 238, 0.30);
+    }
+    .pill.emerald {
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--emerald);
+      border-color: rgba(52, 211, 153, 0.30);
+    }
+    .pill.amber {
+      background: rgba(251, 191, 36, 0.12);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.30);
+    }
+    .pill.red {
+      background: rgba(248, 113, 113, 0.12);
+      color: var(--red);
+      border-color: rgba(248, 113, 113, 0.30);
+    }
+    .pill.purple {
+      background: rgba(167, 139, 250, 0.12);
+      color: var(--purple);
+      border-color: rgba(167, 139, 250, 0.30);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 58px 0 46px;
+      text-align: center;
+    }
+    .hero-logo {
+      width: min(440px, 86vw);
+      height: auto;
+      margin: 0 auto 22px;
+      display: block;
+      filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.55));
+    }
+    .hero h1 {
+      margin: 14px auto 14px;
+      max-width: 820px;
+      font-size: clamp(1.85rem, 4vw, 2.85rem);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+    .hero h1 .accent { color: var(--cyan); }
+    .hero-sub {
+      max-width: 720px;
+      margin: 0 auto 28px;
+      font-size: 1.08rem;
+      color: var(--text-muted);
+    }
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+    .trust-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Feature Showcase Sections */
+    .features-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 34px;
+      padding: 20px 0 54px;
+    }
+    .feature-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 28px;
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 28px;
+      align-items: center;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+    }
+    .feature-card.reverse {
+      grid-template-columns: 1.25fr 1fr;
+    }
+    .feature-card.reverse .feature-copy { order: 2; }
+    .feature-card.reverse .feature-media { order: 1; }
+
+    .feature-copy h2 {
+      margin: 12px 0 12px;
+      font-size: 1.52rem;
+      line-height: 1.25;
+      color: var(--text-primary);
+    }
+    .feature-copy p {
+      margin: 0 0 12px;
+      color: var(--text-muted);
+      font-size: 0.98rem;
+    }
+    .feature-copy p strong { color: var(--text-primary); }
+    .feature-bullets {
+      list-style: none;
+      padding: 0;
+      margin: 10px 0 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .feature-bullets li {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.94rem;
+      color: var(--text-primary);
+    }
+    .feature-bullets code, .feature-copy code {
+      background: var(--bg-deep);
+      color: var(--cyan);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+    }
+
+    .feature-media {
+      background: var(--bg-deep);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      overflow: hidden;
+      position: relative;
+    }
+    .feature-media img {
+      width: 100%;
+      height: auto;
+      display: block;
+      cursor: zoom-in;
+      transition: transform 0.2s ease;
+    }
+    .feature-media img:hover { transform: scale(1.012); }
+    .media-caption {
+      padding: 9px 12px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      background: rgba(24, 29, 39, 0.9);
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Styled awaiting-screenshot slot */
+    .media-placeholder {
+      min-height: 270px;
+      padding: 28px 22px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 10px;
+      background:
+        repeating-linear-gradient(
+          -45deg,
+          rgba(32, 39, 53, 0.45),
+          rgba(32, 39, 53, 0.45) 12px,
+          rgba(17, 20, 27, 0.55) 12px,
+          rgba(17, 20, 27, 0.55) 24px
+        );
+      border: 1.5px dashed rgba(34, 211, 238, 0.42);
+      border-radius: 10px;
+      margin: 10px;
+    }
+    .media-placeholder .slot-title {
+      font-weight: 700;
+      color: var(--text-primary);
+      font-size: 0.98rem;
+    }
+    .media-placeholder .slot-desc {
+      max-width: 380px;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+    .media-placeholder code {
+      background: var(--bg-surface);
+      color: var(--amber);
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      font-size: 0.82rem;
+    }
+
+    /* Download / Closing CTA Section */
+    .download-section {
+      padding: 16px 0 64px;
+    }
+    .download-box {
+      background:
+        radial-gradient(700px 320px at 90% 0%, rgba(34, 211, 238, 0.14), transparent 65%),
+        radial-gradient(600px 320px at 10% 100%, rgba(52, 211, 153, 0.11), transparent 65%),
+        var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 18px;
+      padding: 36px 32px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 28px;
+      align-items: center;
+    }
+    .download-box h2 {
+      margin: 10px 0 12px;
+      font-size: clamp(1.45rem, 3vw, 2.05rem);
+      line-height: 1.2;
+    }
+    .download-box p {
+      margin: 0 0 12px;
+      color: var(--text-muted);
+      font-size: 1rem;
+    }
+    .release-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .release-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .release-ver {
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: var(--text-primary);
+    }
+    .release-meta {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+    .release-links {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .release-links .btn { width: 100%; }
+    .release-sublinks {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 0.84rem;
+      padding-top: 4px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-subtle);
+      padding: 26px 20px 36px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+    .footer-links {
+      display: flex;
+      justify-content: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: rgba(9, 11, 16, 0.90);
+      backdrop-filter: blur(6px);
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 95vw;
+      max-height: 90vh;
+      border-radius: 12px;
+      border: 1px solid var(--border-subtle);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+    }
+
+    @media (max-width: 880px) {
+      .feature-card,
+      .feature-card.reverse,
+      .download-box {
+        grid-template-columns: 1fr;
+      }
+      .feature-card.reverse .feature-copy { order: 1; }
+      .feature-card.reverse .feature-media { order: 2; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="nav-wrap">
+    <nav>
+      <a class="nav-brand" href="#top" style="text-decoration:none;">
+        <img src="logo.png" alt="MuzJetter2 Logo" />
+        <span>MuzJetter2</span>
+      </a>
+      <div class="nav-links">
+        <a href="#auto-watch">Auto-Watch</a>
+        <a href="#smart-zips">Smart ZIPs</a>
+        <a href="#dedupe-unknown">Dupes &amp; Unknown</a>
+        <a href="#library">Library</a>
+        <a href="#regene-lab">Re-genre Lab</a>
+        <a href="#ai-detector">AI Detector</a>
+      </div>
+      <div class="nav-cta">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v1.0.2</span></a>
+      </div>
+    </nav>
+  </div>
+
+  <main id="top" class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <img class="hero-logo" src="logo.png" alt="MuzJetter2 Logo" />
+      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v1.0.2</span></span>
+      <h1>From chaotic <span class="accent">Downloads folder</span> to crate-ready DJ library — automatically.</h1>
+      <p class="hero-sub">
+        Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Auto-watch downloads, verify ZIP packs, eliminate duplicate promos, fix genres with local ONNX audio AI, and catch AI-generated tracks — with zero cloud uploads.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/muzjetter2.exe">
+          ⬇ Download Windows .exe (<span data-latest-tag>v1.0.2</span>)
+        </a>
+        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/MuzJetter2-v1.0.2-windows-x64.zip">
+          📦 Download ZIP Package
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">
+          All Releases
+        </a>
+      </div>
+      <div class="trust-row">
+        <span class="pill">100% Pure Rust</span>
+        <span class="pill emerald">Zero Python / External DLLs</span>
+        <span class="pill purple">Local ONNX Audio AI</span>
+        <span class="pill amber">Music Stays on Your Machine</span>
+      </div>
+    </section>
+
+    <!-- Feature Stack -->
+    <section class="features-stack">
+
+      <!-- 1. Auto-Watch & Download Safety -->
+      <article id="auto-watch" class="feature-card">
+        <div class="feature-copy">
+          <span class="pill">01 • Auto-Watch &amp; Scan Ledger</span>
+          <h2>Point it at your Downloads folder + Output library and let it run.</h2>
+          <p>
+            It watches subfolders &amp; ZIPs automatically, skips active/partial downloads (<code>.crdownload</code>, <code>.part</code>, locked files), and remembers what’s already been scanned so repeat scans only touch new drops.
+          </p>
+        </div>
+        <div class="feature-media">
+          <img
+            src="screenshot-dashboard.jpg"
+            alt="MuzJetter2 Dashboard — Auto-Watch, Drive Health &amp; Genre Breakdown"
+            data-lightbox="true"
+          />
+          <div class="media-caption">
+            <span>Auto-Watch, settle delay &amp; per-folder SQLite scan ledger</span>
+            <span>Click image to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2. Smart ZIP Extraction -->
+      <article id="smart-zips" class="feature-card reverse">
+        <div class="feature-copy">
+          <span class="pill amber">02 • Smart ZIP Classification</span>
+          <h2>Producers &amp; DJs download more than just singles.</h2>
+          <p><strong>MuzJetter2 inspects ZIPs automatically:</strong></p>
+          <ul class="feature-bullets">
+            <li>• Full tracks → CRC32-verified &amp; sorted by genre</li>
+            <li>• Loop/sample packs → <code>SAMPLEPACKS\</code></li>
+            <li>• Installers/plugins (<code>.exe</code> / <code>.vst3</code>) → <code>APPS\</code></li>
+          </ul>
+          <p>Nothing gets deleted until you confirm in <strong>ZIP Cleanup</strong>.</p>
+        </div>
+        <div class="feature-media">
+          <img src="screenshot.jpg" alt="MuzJetter2 Verified ZIP Cleanup Queue" data-lightbox="true" />
+          <div class="media-caption">
+            <span>CRC32-verified extraction &amp; ZIP Cleanup confirmation queue</span>
+            <span>Click to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 3. Zero Dupes & Bulk Assign -->
+      <article id="dedupe-unknown" class="feature-card">
+        <div class="feature-copy">
+          <span class="pill purple">03 • BLAKE3 Dedupe &amp; Untagged Queue</span>
+          <h2>Duplicate promos wasting SSD space?</h2>
+          <p>
+            Every incoming MP3/WAV is checked with <strong>Size + BLAKE3 hash verification</strong> so dupes go straight to <code>DUPES</code>, instead of cluttering your crates.
+          </p>
+          <p>
+            Untagged tracks go to <code>UNKNOWN</code>, ready for <strong>1-click bulk genre assignment</strong> with live autocomplete.
+          </p>
+        </div>
+        <div class="feature-media">
+          <img
+            src="screenshot-dupes-unknown.jpg"
+            alt="MuzJetter2 DUPES Tab — Duplicate Detection &amp; Bulk Actions"
+            data-lightbox="true"
+          />
+          <div class="media-caption">
+            <span>Size + BLAKE3 duplicate protection &amp; live genre autocomplete</span>
+            <span>Click image to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 4. LIBRARY & Auditioning -->
+      <article id="library" class="feature-card reverse">
+        <div class="feature-copy">
+          <span class="pill emerald">04 • Crate Prep &amp; Built-In Player</span>
+          <h2>Need to audition tracks before moving them into Rekordbox/Serato/Traktor?</h2>
+          <p>
+            Click any track in <code>LIBRARY</code> to play/scrub inline, sort by genre/size/source, bulk-move tracks, hide <code>LOOPS</code> folders, and auto-sync deleted files on startup.
+          </p>
+        </div>
+        <div class="feature-media">
+          <img src="screenshot-library.jpg" alt="MuzJetter2 Library Tab with Bulk Controls, Hide LOOPS &amp; Rescan DB" data-lightbox="true" />
+          <div class="media-caption">
+            <span>Sortable LIBRARY table, inline audio player, Hide LOOPS &amp; DB Rescan</span>
+            <span>Click to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 5. Re-genre Lab -->
+      <article id="regene-lab" class="feature-card">
+        <div class="feature-copy">
+          <span class="pill">05 • Local Audio AI Genre Classifier</span>
+          <h2>Promo pool tagged everything as "Electronic" or "House"?</h2>
+          <p>
+            <strong>Re-genre Lab</strong> listens to your audio locally (400-style Discogs-EffNet ONNX model, zero uploads), flags mismatches, lets you audition &amp; Approve/Override, then safely rewrites ID3v2/RIFF tags and moves the file.
+          </p>
+        </div>
+        <div class="feature-media">
+          <img src="screenshot-regene.jpg" alt="MuzJetter2 Re-genre Lab Local Discogs-EffNet400 Proposals" data-lightbox="true" />
+          <div class="media-caption">
+            <span>Pure-Rust Discogs-EffNet400 inference with human-in-the-loop review</span>
+            <span>Click to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 6. AI-Generated Music Detector -->
+      <article id="ai-detector" class="feature-card reverse">
+        <div class="feature-copy">
+          <span class="pill red">06 • Spectral Fakeprint Scanner</span>
+          <h2>AI-Generated Music Detector:</h2>
+          <p>
+            Scan your library locally for neural-vocoder spectral fakeprints (Suno/Udio) + tag hints so AI tracks don't sneak into your sets.
+          </p>
+          <p>
+            Filter by <strong>Likely AI / Uncertain / Human</strong>, listen, and move flagged tracks to <code>AI_GENERATED</code> or Recycle Bin.
+          </p>
+        </div>
+        <div class="feature-media">
+          <img src="screenshot-ai-detector.jpg" alt="MuzJetter2 AI-Generated Music Detector Scan Results" data-lightbox="true" />
+          <div class="media-caption">
+            <span>ISMIR 2025 spectral deconvolution fakeprint ONNX detector + tag hints</span>
+            <span>Click to zoom</span>
+          </div>
+        </div>
+      </article>
+
+    </section>
+
+    <!-- Download Section -->
+    <section id="download" class="download-section">
+      <div class="download-box">
+        <div>
+          <span class="pill emerald">Free &amp; Open Source • Windows x64</span>
+          <h2>Single standalone Windows <code>.exe</code>, 100% pure Rust.</h2>
+          <p>
+            No Python, no subscriptions, no cloud uploads. Your music stays on your machine.
+          </p>
+          <p>
+            <strong>Grab MuzJetter2 <span data-latest-tag>v1.0.2</span> free!</strong> Feedback &amp; feature ideas welcome!
+          </p>
+          <div class="trust-row" style="justify-content:flex-start; margin-top:14px;">
+            <span class="pill">#DJ</span>
+            <span class="pill">#Rekordbox</span>
+            <span class="pill">#Serato</span>
+            <span class="pill">#MusicProduction</span>
+          </div>
+        </div>
+
+        <div class="release-card">
+          <div class="release-header">
+            <span class="release-ver" id="release-title">MuzJetter2 v1.0.2</span>
+            <span class="pill emerald" id="release-status">Latest Release</span>
+          </div>
+          <div class="release-meta" id="release-meta">
+            Windows 10/11 (x64) • Standalone binary (~39 MB) + ZIP bundle
+          </div>
+          <div class="release-links">
+            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/muzjetter2.exe">
+              ⬇ Download muzjetter2.exe
+            </a>
+            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/MuzJetter2-v1.0.2-windows-x64.zip">
+              📦 Download Windows ZIP Bundle
+            </a>
+          </div>
+          <div class="release-sublinks">
+            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
+            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/muzjetter/releases/tag/v1.0.2" target="_blank" rel="noopener">Release Notes</a>
+            <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">All Versions</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-links">
+      <a href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub Repository</a>
+      <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/mlabsnz2022/muzjetter/issues" target="_blank" rel="noopener">Feedback &amp; Feature Ideas</a>
+    </div>
+    <div>🎧🔥 MuzJetter2 — Built in pure Rust for working DJs &amp; music producers.</div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <img id="lightbox-img" src="" alt="Expanded MuzJetter2 screenshot" />
+  </div>
+
+  <script>
+    (function () {
+      // 1. Lightbox zoom for screenshots
+      const lightbox = document.getElementById("lightbox");
+      const lightboxImg = document.getElementById("lightbox-img");
+      document.querySelectorAll('img[data-lightbox="true"]').forEach(function (img) {
+        img.addEventListener("click", function () {
+          lightboxImg.src = img.src;
+          lightboxImg.alt = img.alt;
+          lightbox.classList.add("open");
+        });
+      });
+      lightbox.addEventListener("click", function () {
+        lightbox.classList.remove("open");
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") lightbox.classList.remove("open");
+      });
+
+      // 2. Auto-refresh download links to the latest GitHub Release
+      fetch("https://api.github.com/repos/mlabsnz2022/muzjetter/releases/latest")
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel || !rel.tag_name) return;
+          const tag = rel.tag_name;
+          document.querySelectorAll("[data-latest-tag]").forEach(function (el) {
+            el.textContent = tag;
+          });
+          document.getElementById("release-title").textContent = "MuzJetter2 " + tag;
+          document.getElementById("dl-notes-link").href = rel.html_url || ("https://github.com/mlabsnz2022/muzjetter/releases/tag/" + tag);
+
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          const exeAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith(".exe"); });
+          const zipAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith(".zip"); });
+          const shaAsset = assets.find(function (a) { return a.name && a.name.toUpperCase().includes("SHA256"); });
+
+          if (exeAsset) {
+            document.getElementById("hero-exe-link").href = exeAsset.browser_download_url;
+            const mb = (exeAsset.size / (1024 * 1024)).toFixed(1);
+            const btn = document.getElementById("dl-exe-btn");
+            btn.href = exeAsset.browser_download_url;
+            btn.textContent = "⬇ Download " + exeAsset.name + " (" + mb + " MB)";
+          }
+          if (zipAsset) {
+            document.getElementById("hero-zip-link").href = zipAsset.browser_download_url;
+            const mb = (zipAsset.size / (1024 * 1024)).toFixed(1);
+            const btn = document.getElementById("dl-zip-btn");
+            btn.href = zipAsset.browser_download_url;
+            btn.textContent = "📦 Download " + zipAsset.name + " (" + mb + " MB)";
+          }
+          if (shaAsset) {
+            document.getElementById("dl-sha-link").href = shaAsset.browser_download_url;
+          }
+          if (rel.published_at) {
+            const dt = new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+            document.getElementById("release-meta").textContent = "Windows 10/11 (x64) • Published " + dt + " • Standalone .exe & ZIP";
+          }
+        })
+        .catch(function () {
+          // Static v1.0.2 links remain active offline or on API rate limit.
+        });
+    })();
+  </script>
+</body>
+</html>

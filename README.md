@@ -6,9 +6,10 @@
 
 Native pure-Rust Windows desktop app for automatically watching, extracting, deduplicating, and genre-sorting MP3 and WAV music downloads.
 
-## Download
+## Website & Download
 
-Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package from the [Releases page](https://github.com/mlabsnz2022/muzjetter/releases/latest) — single binary, zero Python or external runtime dependencies required.
+- **Project Website:** https://mlabsnz2022.github.io/muzjetter/
+- **Direct Download:** Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package from the [Releases page](https://github.com/mlabsnz2022/muzjetter/releases/latest) — single binary, zero Python or external runtime dependencies required.
 
 ## Screenshots
 
