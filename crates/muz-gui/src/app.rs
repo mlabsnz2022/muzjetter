@@ -766,8 +766,8 @@ impl eframe::App for MuzJetterApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.audio.stop();
-        self.engine.send(EngineCommand::Shutdown);
+        self.audio.shutdown();
+        self.engine.shutdown(Duration::from_secs(2));
     }
 }
 

@@ -245,6 +245,11 @@ impl AudioPlayer {
         self.is_paused = false;
     }
 
+    pub fn shutdown(&mut self) {
+        self.stop();
+        self.stream = None;
+    }
+
     pub fn poll(&mut self) {
         let finished = self.sink.as_ref().is_some_and(|s| s.empty());
         if finished {

@@ -33,6 +33,8 @@ use crate::stability::{FileStability, StabilityTracker};
 pub struct EngineHandle {
     cmd_tx: UnboundedSender<EngineCommand>,
     event_rx: UnboundedReceiver<EngineEvent>,
+    cancel_flag: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl EngineHandle {
@@ -43,8 +45,10 @@ impl EngineHandle {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let repaint = Arc::new(on_repaint);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let loop_cancel = cancel_flag.clone();
 
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("muz-engine".to_string())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread()
@@ -58,19 +62,53 @@ impl EngineHandle {
                     cmd_rx,
                     event_tx,
                     repaint,
+                    loop_cancel,
                 ));
+
+                // Bound waiting on any background blocking tasks during app exit.
+                rt.shutdown_timeout(Duration::from_secs(2));
             })
             .expect("Failed to spawn engine thread");
 
-        Self { cmd_tx, event_rx }
+        Self {
+            cmd_tx,
+            event_rx,
+            cancel_flag,
+            thread: Some(thread),
+        }
     }
 
     pub fn send(&self, cmd: EngineCommand) {
+        if matches!(cmd, EngineCommand::CancelCurrentPass | EngineCommand::Shutdown) {
+            self.cancel_flag.store(true, Ordering::Relaxed);
+        }
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Signals background work to stop and waits up to `wait_timeout` for the engine thread to exit.
+    pub fn shutdown(&mut self, wait_timeout: Duration) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        let _ = self.cmd_tx.send(EngineCommand::Shutdown);
+        if let Some(handle) = self.thread.take() {
+            let start = std::time::Instant::now();
+            while !handle.is_finished() && start.elapsed() < wait_timeout {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
     }
 
     pub fn try_recv_event(&mut self) -> Option<EngineEvent> {
         self.event_rx.try_recv().ok()
+    }
+}
+
+impl Drop for EngineHandle {
+    fn drop(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        let _ = self.cmd_tx.send(EngineCommand::Shutdown);
     }
 }
 
@@ -84,6 +122,7 @@ async fn run_engine_loop(
     mut cmd_rx: UnboundedReceiver<EngineCommand>,
     event_tx: UnboundedSender<EngineEvent>,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    cancel_flag: Arc<AtomicBool>,
 ) {
     let emit = |evt: EngineEvent| {
         let _ = event_tx.send(evt);
@@ -98,7 +137,6 @@ async fn run_engine_loop(
 
     let mut stability = StabilityTracker::new();
     let mut pending_watch_files: Vec<PathBuf> = Vec::new();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
     let rescan_in_progress = Arc::new(AtomicBool::new(false));
     let mut seconds_until_scan = config.scan_interval_secs.max(10);
 
@@ -119,7 +157,11 @@ async fn run_engine_loop(
 
     loop {
         tokio::select! {
-            Some(cmd) = cmd_rx.recv() => {
+            cmd_opt = cmd_rx.recv() => {
+                let Some(cmd) = cmd_opt else {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    break;
+                };
                 match cmd {
                     EngineCommand::Shutdown => {
                         cancel_flag.store(true, Ordering::Relaxed);

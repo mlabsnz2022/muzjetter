@@ -60,21 +60,37 @@ jobs:
           - **Interactive Review & Bulk Cleanup** — filter by verdict (`Likely AI` / `Uncertain` / `Likely Human`), inspect peak frequency evidence and `< 10s` caveats, preview tracks inline with a scrub bar, move selected tracks to `<Output>\AI_GENERATED\`, send to Windows Recycle Bin, or permanently delete.
           - **`LIBRARY` AI Status Badges** — compact `AI XX%`, `AI? XX%`, and `Human` badges appear directly alongside each scanned track in `LIBRARY`.
           - **SQLite Scan Cache (`ai_detections`)** — caches AI scan results with automatic cascade cleanup when tracks are deleted and an optional `Re-scan already checked` toggle.
+          - **Clean Process Shutdown** — ensures closing the window cleanly stops audio playback and background engine/watcher threads without leaving a lingering `muzjetter2.exe` process.
 
           *Also includes everything from `v1.0.1`: Phase 2 Re-genre Lab (local Discogs-EffNet400 ONNX), bulk multi-track genre assignment, startup & on-demand DB rescan (`↻ Rescan DB`), and the `Hide LOOPS folder` Settings toggle.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
-      - name: Create GitHub Release
+      - name: Create or Update GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
           $zipPath = "dist/MuzJetter2-$tag-windows-x64.zip"
-          gh release create "$tag" `
-            "dist/muzjetter2.exe" `
-            "$zipPath" `
-            "dist/SHA256SUMS.txt" `
-            --title "MuzJetter2 $tag" `
-            --notes-file "dist/RELEASE_NOTES.md" `
-            --generate-notes
+          $exists = $false
+          gh release view "$tag" *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release upload "$tag" `
+              "dist/muzjetter2.exe" `
+              "$zipPath" `
+              "dist/SHA256SUMS.txt" `
+              --clobber
+            gh release edit "$tag" `
+              --title "MuzJetter2 $tag" `
+              --notes-file "dist/RELEASE_NOTES.md"
+          } else {
+            gh release create "$tag" `
+              "dist/muzjetter2.exe" `
+              "$zipPath" `
+              "dist/SHA256SUMS.txt" `
+              --title "MuzJetter2 $tag" `
+              --notes-file "dist/RELEASE_NOTES.md" `
+              --generate-notes
+          }

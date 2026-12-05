@@ -31,9 +31,14 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "MuzJetter2",
         native_options,
         Box::new(move |cc| Ok(Box::new(MuzJetterApp::new(cc, config, db)))),
-    )
+    );
+    if res.is_ok() {
+        // Ensure no background audio/filesystem-watcher threads keep the process alive after UI closes.
+        std::process::exit(0);
+    }
+    res
 }
