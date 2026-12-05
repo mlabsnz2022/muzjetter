@@ -19,8 +19,9 @@ use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
 use crate::genre::GenreEngine;
 use crate::organizer::{
-    delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    reassign_tracks_genre, rescan_library_database, run_processing_pass, undo_last_batch,
+    delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
+    reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
+    run_processing_pass, undo_last_batch,
 };
 use crate::regene::{
     apply_approved_regene_proposals, download_effnet_model, is_model_installed,
@@ -139,6 +140,7 @@ async fn run_engine_loop(
     let mut pending_watch_files: Vec<PathBuf> = Vec::new();
     let rescan_in_progress = Arc::new(AtomicBool::new(false));
     let mut seconds_until_scan = config.scan_interval_secs.max(10);
+    let mut catchup_pending = should_run_catchup_scan(&config);
 
     // Automatically verify database references against disk on app startup
     spawn_db_rescan(
@@ -178,6 +180,8 @@ async fn run_engine_loop(
                             || new_cfg.instant_watch_enabled != config.instant_watch_enabled
                             || new_cfg.disclaimer_accepted_version
                                 != config.disclaimer_accepted_version;
+                        let auto_watch_just_enabled =
+                            !config.instant_watch_enabled && new_cfg.instant_watch_enabled;
                         let output_changed = new_cfg.output_dir != config.output_dir;
                         let interval_changed = new_cfg.scan_interval_secs != config.scan_interval_secs;
                         config = new_cfg;
@@ -198,14 +202,66 @@ async fn run_engine_loop(
                                 false,
                             );
                         }
-                        if interval_changed {
+                        if interval_changed && config.scan_interval_secs > 0 {
                             seconds_until_scan = config.scan_interval_secs.max(10);
                         }
-                        emit_disk_status(&config, &emit);
+                        if auto_watch_just_enabled && should_run_catchup_scan(&config) {
+                            cancel_flag.store(false, Ordering::Relaxed);
+                            run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                            emit_disk_status(&config, &emit);
+                            if config.scan_interval_secs > 0 {
+                                seconds_until_scan = config.scan_interval_secs.max(10);
+                            }
+                        } else {
+                            emit_disk_status(&config, &emit);
+                        }
                         emit(EngineEvent::CountdownTick {
                             seconds_remaining: seconds_until_scan,
-                            auto_scan_enabled: config.auto_scan_enabled,
+                            auto_scan_enabled: should_run_safety_sweep(&config),
                         });
+                    }
+                    EngineCommand::SwitchLibrary {
+                        new_config,
+                        db_path,
+                        reset_db,
+                        rescan_after,
+                    } => {
+                        if let Err(err) = db.switch_to_file(&db_path) {
+                            emit(EngineEvent::Error(format!(
+                                "Failed to switch library database: {err}"
+                            )));
+                            continue;
+                        }
+                        if reset_db {
+                            if let Err(err) = db.clear_all_library_tables() {
+                                emit(EngineEvent::Error(format!(
+                                    "Failed to reset library database: {err}"
+                                )));
+                            }
+                        }
+                        let watch_changed = new_config.watch_dir != config.watch_dir
+                            || new_config.instant_watch_enabled != config.instant_watch_enabled;
+                        config = new_config;
+                        if let Err(err) = config.save() {
+                            emit(EngineEvent::Error(format!("Failed to save config: {err}")));
+                        }
+                        if watch_changed {
+                            pending_watch_files.clear();
+                            active_watcher = setup_watcher(&config, fs_tx.clone());
+                        }
+                        stability = StabilityTracker::new();
+                        emit(EngineEvent::CatalogChanged);
+                        emit_disk_status(&config, &emit);
+                        if rescan_after && config.output_dir.is_some() {
+                            spawn_db_rescan(
+                                &config,
+                                &db,
+                                &event_tx,
+                                &repaint,
+                                &rescan_in_progress,
+                                true,
+                            );
+                        }
                     }
                     EngineCommand::ScanNow { dry_run_override } => {
                         if config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION {
@@ -245,6 +301,39 @@ async fn run_engine_loop(
                     EngineCommand::KeepPendingZips { ids } => {
                         if let Err(err) = keep_pending_zips(&db, &ids) {
                             emit(EngineEvent::Error(format!("Keep ZIP failed: {err}")));
+                        }
+                        emit(EngineEvent::CatalogChanged);
+                    }
+                    EngineCommand::ResolveAmbiguousZip { id, chosen_kind } => {
+                        let cfg = config.clone();
+                        let db_clone = db.clone();
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        cancel.store(false, Ordering::Relaxed);
+                        let res = tokio::task::spawn_blocking(move || {
+                            resolve_ambiguous_zip(id, chosen_kind, &cfg, &db_clone, &cancel, |evt| {
+                                let _ = tx.send(evt);
+                                (rp)();
+                            })
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(())) => {
+                                emit(EngineEvent::CatalogChanged);
+                                emit_disk_status(&config, &emit);
+                            }
+                            Ok(Err(err)) => {
+                                emit(EngineEvent::Error(format!("Resolve ZIP failed: {err}")));
+                            }
+                            Err(err) => {
+                                emit(EngineEvent::Error(format!("Resolve ZIP task failed: {err}")));
+                            }
+                        }
+                    }
+                    EngineCommand::DismissAmbiguousZip { id } => {
+                        if let Err(err) = dismiss_ambiguous_zip(&db, id) {
+                            emit(EngineEvent::Error(format!("Dismiss ZIP failed: {err}")));
                         }
                         emit(EngineEvent::CatalogChanged);
                     }
@@ -658,7 +747,9 @@ async fn run_engine_loop(
                     if is_ignored_watch_path(&p, config.output_dir.as_deref()) {
                         continue;
                     }
-                    if is_relevant_or_partial(&p) && !pending_watch_files.contains(&p) {
+                    if is_relevant_or_partial(&p, config.pack_and_app_mode)
+                        && !pending_watch_files.contains(&p)
+                    {
                         if let Some(ref watch_dir) = config.watch_dir {
                             if let Ok(meta) = fs::metadata(&p) {
                                 let size = meta.len();
@@ -738,15 +829,25 @@ async fn run_engine_loop(
                             run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
                             emit_disk_status(&config, &emit);
                         }
-                        seconds_until_scan = config.scan_interval_secs.max(10);
+                        if config.scan_interval_secs > 0 {
+                            seconds_until_scan = config.scan_interval_secs.max(10);
+                        }
                     }
                 }
 
-                if config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
-                    && config.auto_scan_enabled
-                    && config.watch_dir.is_some()
-                    && config.output_dir.is_some()
-                {
+                if catchup_pending && !rescan_in_progress.load(Ordering::Relaxed) {
+                    catchup_pending = false;
+                    if should_run_catchup_scan(&config) {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                        emit_disk_status(&config, &emit);
+                        if config.scan_interval_secs > 0 {
+                            seconds_until_scan = config.scan_interval_secs.max(10);
+                        }
+                    }
+                }
+
+                if should_run_safety_sweep(&config) {
                     seconds_until_scan = seconds_until_scan.saturating_sub(1);
                     emit(EngineEvent::CountdownTick {
                         seconds_remaining: seconds_until_scan,
@@ -769,6 +870,22 @@ async fn run_engine_loop(
     }
 
     drop(active_watcher);
+}
+
+fn should_run_catchup_scan(config: &AppConfig) -> bool {
+    config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
+        && config.instant_watch_enabled
+        && config.auto_watch_catchup_scan
+        && config.watch_dir.is_some()
+        && config.output_dir.is_some()
+}
+
+fn should_run_safety_sweep(config: &AppConfig) -> bool {
+    config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
+        && config.instant_watch_enabled
+        && config.scan_interval_secs > 0
+        && config.watch_dir.is_some()
+        && config.output_dir.is_some()
 }
 
 async fn run_pass_in_blocking(
@@ -958,8 +1075,8 @@ fn is_ignored_watch_path(path: &Path, output_dir: Option<&Path>) -> bool {
     false
 }
 
-fn is_relevant_or_partial(path: &Path) -> bool {
-    if AudioFormat::from_path(path).is_some() {
+fn is_relevant_or_partial(path: &Path, pack_and_app_mode: bool) -> bool {
+    if !pack_and_app_mode && AudioFormat::from_path(path).is_some() {
         return true;
     }
     if path

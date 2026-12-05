@@ -1,24 +1,35 @@
 use egui::{RichText, ScrollArea, Ui};
-use muz_core::{config::default_genre_aliases, AppConfig, DedupeMode, EngineCommand, EngineHandle};
+use muz_core::{
+    config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, DedupeMode, EngineCommand,
+    EngineHandle, OutputSwitchBehavior,
+};
 
 use crate::audio::AudioPlayer;
-use crate::theme::{card_frame, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{
+    card_frame, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, TEXT_MUTED,
+    TEXT_PRIMARY,
+};
 
 #[derive(Default)]
 pub struct SettingsViewState {
     pub new_alias_key: String,
     pub new_alias_target: String,
+    pub custom_pack_keywords_draft: String,
+    pub custom_pack_keywords_synced: bool,
     pub available_audio_devices: Vec<String>,
     pub audio_devices_loaded: bool,
     pub open_safety_modal_requested: bool,
+    pub switch_library_id_requested: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_settings(
     ui: &mut Ui,
     config: &mut AppConfig,
     state: &mut SettingsViewState,
     scanned_history_count: usize,
     is_rescanning_db: bool,
+    can_switch_library: bool,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
 ) -> bool {
@@ -105,33 +116,50 @@ pub fn render_settings(
 
             changed |= ui
                 .checkbox(
-                    &mut config.auto_scan_enabled,
-                    "Enable periodic automatic rescan",
+                    &mut config.instant_watch_enabled,
+                    "Auto-Watch (instant filesystem watcher for newly added downloads)",
+                )
+                .changed();
+
+            changed |= ui
+                .checkbox(
+                    &mut config.auto_watch_catchup_scan,
+                    "Run catch-up scan automatically when turning Auto-Watch ON or launching MuzJetter",
                 )
                 .changed();
 
             ui.horizontal(|ui| {
-                ui.label("Rescan interval (seconds):");
-                let mut secs = config.scan_interval_secs;
-                if ui
-                    .add(egui::DragValue::new(&mut secs).range(10..=86400).speed(5))
-                    .changed()
-                {
-                    config.scan_interval_secs = secs;
-                    changed = true;
-                }
-                ui.label(
-                    RichText::new(format!("({:.1} min)", config.scan_interval_secs as f64 / 60.0))
-                        .color(TEXT_MUTED),
-                );
+                ui.label("Safety-net fallback sweep (while Auto-Watch is ON):");
+                let current_label = match config.scan_interval_secs {
+                    0 => "Off (Instant watch only)",
+                    120 => "Every 2 min",
+                    300 => "Every 5 min (Recommended)",
+                    600 => "Every 10 min",
+                    900 => "Every 15 min",
+                    1800 => "Every 30 min",
+                    _ => "Custom",
+                };
+                egui::ComboBox::from_id_salt("settings_safety_sweep_combo")
+                    .selected_text(current_label)
+                    .width(210.0)
+                    .show_ui(ui, |ui| {
+                        for (secs, label) in [
+                            (0u64, "Off (Instant watch only)"),
+                            (120, "Every 2 min"),
+                            (300, "Every 5 min (Recommended)"),
+                            (600, "Every 10 min"),
+                            (900, "Every 15 min"),
+                            (1800, "Every 30 min"),
+                        ] {
+                            if ui
+                                .selectable_value(&mut config.scan_interval_secs, secs, label)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
             });
-
-            changed |= ui
-                .checkbox(
-                    &mut config.instant_watch_enabled,
-                    "Instant filesystem watcher (detect newly added downloads immediately)",
-                )
-                .changed();
 
             ui.horizontal(|ui| {
                 ui.label("Download completion settle delay (seconds):");
@@ -144,6 +172,23 @@ pub fn render_settings(
                     changed = true;
                 }
             });
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("Scan Mode (what Downloads get processed):").strong());
+            changed |= ui
+                .radio_value(
+                    &mut config.pack_and_app_mode,
+                    false,
+                    "Music (Default: sorts MP3/WAV tracks & music ZIPs by genre, plus detects sample packs & apps)",
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.pack_and_app_mode,
+                    true,
+                    "Packs & Apps (ignores all loose MP3/WAV files; extracts app/VST ZIPs to APPS\\ and all other ZIPs to SAMPLEPACKS\\)",
+                )
+                .changed();
 
             ui.add_space(6.0);
             ui.label(RichText::new("Loose file handling (Watch Folder -> Output Folder):").strong());
@@ -186,6 +231,94 @@ pub fn render_settings(
 
         card_frame().show(ui, |ui| {
             ui.label(
+                RichText::new("Output Libraries & Destination Switching")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+
+            ui.label(RichText::new("When selecting a different Output Folder:").strong());
+            changed |= ui
+                .radio_value(
+                    &mut config.output_switch_behavior,
+                    OutputSwitchBehavior::AskEveryTime,
+                    OutputSwitchBehavior::AskEveryTime.label(),
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.output_switch_behavior,
+                    OutputSwitchBehavior::SeparateLibraryPerFolder,
+                    OutputSwitchBehavior::SeparateLibraryPerFolder.label(),
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.output_switch_behavior,
+                    OutputSwitchBehavior::KeepCurrentDatabase,
+                    OutputSwitchBehavior::KeepCurrentDatabase.label(),
+                )
+                .changed();
+
+            ui.add_space(4.0);
+            changed |= ui
+                .checkbox(
+                    &mut config.remember_watch_dir_per_library,
+                    "Remember a separate Watch Folder for each Output Library (unchecked = keep current Watch Folder)",
+                )
+                .changed();
+
+            if !config.library_profiles.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Remembered Output Libraries:").strong());
+                let active_id = config.active_library_id.clone();
+                let mut remove_idx: Option<usize> = None;
+                for (idx, profile) in config.library_profiles.iter_mut().enumerate() {
+                    let is_active = profile.id == active_id;
+                    ui.horizontal_wrapped(|ui| {
+                        let name_resp = ui.add(
+                            egui::TextEdit::singleline(&mut profile.name)
+                                .desired_width(170.0),
+                        );
+                        if name_resp.changed() {
+                            changed = true;
+                        }
+                        if is_active {
+                            status_pill(ui, "Active", ACCENT_EMERALD);
+                        }
+                        ui.label(
+                            RichText::new(profile.output_dir.display().to_string())
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                        if !is_active {
+                            ui.add_enabled_ui(can_switch_library, |ui| {
+                                if ui.small_button("Switch").clicked() {
+                                    state.switch_library_id_requested = Some(profile.id.clone());
+                                }
+                            });
+                            if ui
+                                .small_button(RichText::new("Forget").color(ACCENT_RED))
+                                .on_hover_text("Remove profile from list (does not delete files on disk)")
+                                .clicked()
+                            {
+                                remove_idx = Some(idx);
+                            }
+                        }
+                    });
+                }
+                if let Some(idx) = remove_idx {
+                    config.library_profiles.remove(idx);
+                    changed = true;
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
                 RichText::new("Duplicate Detection & ZIP Cleanup")
                     .size(15.0)
                     .strong()
@@ -216,6 +349,53 @@ pub fn render_settings(
                     "Default ZIP cleanup action to Windows Recycle Bin (safer; permanent delete stays available)",
                 )
                 .changed();
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("When a ZIP in Music mode has ambiguous signals (could be Sample Pack or Music):").strong());
+            changed |= ui
+                .radio_value(
+                    &mut config.ambiguous_zip_policy,
+                    AmbiguousZipPolicy::AskBeforeExtracting,
+                    AmbiguousZipPolicy::AskBeforeExtracting.label(),
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.ambiguous_zip_policy,
+                    AmbiguousZipPolicy::DefaultToSamplePack,
+                    AmbiguousZipPolicy::DefaultToSamplePack.label(),
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.ambiguous_zip_policy,
+                    AmbiguousZipPolicy::AutoBestGuess,
+                    AmbiguousZipPolicy::AutoBestGuess.label(),
+                )
+                .changed();
+
+            if !state.custom_pack_keywords_synced {
+                state.custom_pack_keywords_draft = config.custom_sample_pack_keywords.join(", ");
+                state.custom_pack_keywords_synced = true;
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Custom sample-pack keywords (comma-separated):");
+                let kw_resp = ui.add(
+                    egui::TextEdit::singleline(&mut state.custom_pack_keywords_draft)
+                        .hint_text("e.g. splice, mypackvendor, stemkit")
+                        .desired_width(260.0),
+                );
+                if kw_resp.changed() {
+                    config.custom_sample_pack_keywords = state
+                        .custom_pack_keywords_draft
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    changed = true;
+                }
+            });
         });
 
         ui.add_space(8.0);

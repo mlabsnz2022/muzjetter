@@ -7,6 +7,7 @@ use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope};
+use crate::scanner::ZipKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskKind {
@@ -68,6 +69,7 @@ pub struct PassSummary {
     pub zips_extracted: usize,
     pub sample_packs_extracted: usize,
     pub apps_extracted: usize,
+    pub ambiguous_zips_queued: usize,
     pub skipped_already_scanned: usize,
     pub waiting_on_downloads: usize,
     pub errors: Vec<String>,
@@ -119,9 +121,17 @@ pub enum EngineCommand {
     RescanDatabase,
     CancelCurrentPass,
     UpdateConfig(AppConfig),
+    SwitchLibrary {
+        new_config: AppConfig,
+        db_path: PathBuf,
+        reset_db: bool,
+        rescan_after: bool,
+    },
     RefreshDiskStatus,
     DeletePendingZips { ids: Vec<i64>, permanent: bool },
     KeepPendingZips { ids: Vec<i64> },
+    ResolveAmbiguousZip { id: i64, chosen_kind: ZipKind },
+    DismissAmbiguousZip { id: i64 },
     DeleteTracks { ids: Vec<i64>, permanent: bool },
     ReassignTrackGenre { track_id: i64, new_genre: String },
     ReassignTracksGenre { track_ids: Vec<i64>, new_genre: String },

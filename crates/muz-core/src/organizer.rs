@@ -8,7 +8,7 @@ use anyhow::{anyhow, Context, Result};
 use uuid::Uuid;
 use zip::ZipArchive;
 
-use crate::config::AppConfig;
+use crate::config::{AmbiguousZipPolicy, AppConfig};
 use crate::db::{
     normalize_zip_entry_key, CatalogDb, DbRescanSummary, NewTrack, TrackStatus, ZipCleanupStatus,
 };
@@ -21,7 +21,8 @@ use crate::events::{EngineEvent, PassSummary, TaskKind, TaskProgress};
 use crate::genre::{sanitize_windows_folder_name, GenreEngine};
 use crate::metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
 use crate::scanner::{
-    scan_watch_directory, AudioFormat, DiscoveredItem, ZipAudioEntry, ZipGenericEntry, ZipKind,
+    inspect_zip_archive, scan_watch_directory, AudioFormat, DiscoveredItem, ZipAudioEntry,
+    ZipGenericEntry, ZipKind,
 };
 use crate::stability::{FileStability, StabilityTracker};
 
@@ -131,10 +132,14 @@ where
         completed: 0,
         total: 0,
         current_item: watch_dir.display().to_string(),
-        detail: "Indexing output library & scanning watch folder…".to_string(),
+        detail: if config.pack_and_app_mode {
+            "Scanning ZIP archives (Packs & Apps mode)…".to_string()
+        } else {
+            "Indexing output library & scanning watch folder…".to_string()
+        },
     }));
 
-    if !dry_run {
+    if !dry_run && !config.pack_and_app_mode {
         if let Err(err) = sync_existing_output_library(output_dir, &genre_engine, db) {
             summary
                 .errors
@@ -142,7 +147,15 @@ where
         }
     }
 
-    let scan_out = scan_watch_directory(watch_dir, Some(output_dir), Some(db), !dry_run);
+    let scan_out = scan_watch_directory(
+        watch_dir,
+        Some(output_dir),
+        Some(db),
+        !dry_run,
+        config.pack_and_app_mode,
+        config.ambiguous_zip_policy,
+        &config.custom_sample_pack_keywords,
+    );
     summary.skipped_already_scanned = scan_out.skipped_already_scanned;
     summary.errors.extend(scan_out.errors);
 
@@ -200,6 +213,10 @@ where
                 audio_entries,
                 ..
             } => audio_entries.len() as u64,
+            DiscoveredItem::ZipArchive {
+                kind: ZipKind::Ambiguous,
+                ..
+            } => 0,
             DiscoveredItem::ZipArchive { all_entries, .. } => all_entries.len() as u64,
         })
         .sum();
@@ -296,6 +313,8 @@ where
                 all_entries,
                 non_audio_names,
                 total_uncompressed_bytes,
+                classification_reason,
+                avg_audio_duration_secs,
             } => {
                 let zip_display = path
                     .file_name()
@@ -305,7 +324,57 @@ where
                 let unit_count = match kind {
                     ZipKind::MusicTracks => audio_entries.len() as u64,
                     ZipKind::SamplePack | ZipKind::AppPackage => all_entries.len() as u64,
+                    ZipKind::Ambiguous => 0,
                 };
+
+                if kind == ZipKind::Ambiguous {
+                    if dry_run {
+                        let _ = db.log_activity(
+                            "info",
+                            "dry_run_ambiguous_zip",
+                            &format!(
+                                "[DRY RUN] Ambiguous ZIP awaiting classification: {} ({})",
+                                zip_display, classification_reason
+                            ),
+                            Some(&path),
+                            None,
+                            Some(&batch_id),
+                        );
+                    } else {
+                        let _ = db.upsert_ambiguous_zip(
+                            &path,
+                            size,
+                            mtime_epoch,
+                            audio_entries.len(),
+                            all_entries.len(),
+                            avg_audio_duration_secs,
+                            &classification_reason,
+                        );
+                        let _ = db.record_scanned_source_file(
+                            watch_dir,
+                            &path,
+                            "ambiguous_zip",
+                            size,
+                            mtime_epoch,
+                            "ambiguous_review",
+                            Some(&classification_reason),
+                        );
+                        let _ = db.log_activity(
+                            "warn",
+                            "zip_ambiguous",
+                            &format!(
+                                "Queued ambiguous ZIP for user review: {} ({})",
+                                zip_display, classification_reason
+                            ),
+                            Some(&path),
+                            None,
+                            Some(&batch_id),
+                        );
+                        stability.forget(&path);
+                        summary.ambiguous_zips_queued += 1;
+                    }
+                    continue;
+                }
 
                 if !dry_run
                     && !has_enough_space(
@@ -414,7 +483,7 @@ where
                                     match kind {
                                         ZipKind::SamplePack => summary.sample_packs_extracted += 1,
                                         ZipKind::AppPackage => summary.apps_extracted += 1,
-                                        ZipKind::MusicTracks => {}
+                                        ZipKind::MusicTracks | ZipKind::Ambiguous => {}
                                     }
                                     stability.forget(&path);
                                     emit(EngineEvent::ZipReadyForCleanup {
@@ -460,6 +529,7 @@ where
                             }
                         }
                     }
+                    ZipKind::Ambiguous => {}
                 }
             }
         }
@@ -474,6 +544,162 @@ where
     }
     emit(EngineEvent::ScanFinished(summary.clone()));
     Ok(summary)
+}
+
+/// Resolves an ambiguous ZIP queued for manual user classification by extracting it under the chosen `ZipKind`.
+pub fn resolve_ambiguous_zip<F>(
+    id: i64,
+    chosen_kind: ZipKind,
+    config: &AppConfig,
+    db: &CatalogDb,
+    cancel_flag: &AtomicBool,
+    mut emit: F,
+) -> Result<()>
+where
+    F: FnMut(EngineEvent),
+{
+    if chosen_kind == ZipKind::Ambiguous {
+        return Err(anyhow!("Must choose MusicTracks, SamplePack, or AppPackage"));
+    }
+    let output_dir = config
+        .output_dir
+        .as_ref()
+        .ok_or_else(|| anyhow!("Output folder is not configured"))?;
+    let record = db
+        .get_ambiguous_zip_by_id(id)?
+        .ok_or_else(|| anyhow!("Ambiguous ZIP record #{id} not found"))?;
+    let zip_path = PathBuf::from(&record.zip_path);
+    if !zip_path.is_file() {
+        db.delete_ambiguous_zip(id)?;
+        return Err(anyhow!("ZIP file no longer exists: {}", zip_path.display()));
+    }
+
+    let meta = fs::metadata(&zip_path)?;
+    let size = meta.len();
+    let mtime_epoch = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(record.zip_mtime);
+
+    let Some(DiscoveredItem::ZipArchive {
+        audio_entries,
+        all_entries,
+        non_audio_names,
+        total_uncompressed_bytes,
+        ..
+    }) = inspect_zip_archive(
+        &zip_path,
+        size,
+        mtime_epoch,
+        false,
+        AmbiguousZipPolicy::AutoBestGuess,
+        &[],
+    )?
+    else {
+        return Err(anyhow!("Archive contains no extractable files"));
+    };
+
+    if !has_enough_space(output_dir, total_uncompressed_bytes, config.low_disk_critical_gb) {
+        return Err(anyhow!("Insufficient disk space on output drive"));
+    }
+
+    let watch_root = config
+        .watch_dir
+        .as_deref()
+        .unwrap_or_else(|| zip_path.parent().unwrap_or(output_dir));
+    let batch_id = Uuid::new_v4().to_string();
+    let genre_engine = GenreEngine::new(&config.genre_aliases);
+    let mut batch_index = BatchIndex::default();
+
+    let res: Result<()> = match chosen_kind {
+        ZipKind::MusicTracks => {
+            if audio_entries.is_empty() {
+                return Err(anyhow!("No MP3/WAV files found inside archive"));
+            }
+            let total_units = audio_entries.len() as u64;
+            let mut completed = 0u64;
+            let zip_res = process_zip_archive(
+                watch_root,
+                &zip_path,
+                size,
+                mtime_epoch,
+                &audio_entries,
+                &non_audio_names,
+                output_dir,
+                config,
+                &genre_engine,
+                db,
+                &mut batch_index,
+                &batch_id,
+                false,
+                cancel_flag,
+                &mut completed,
+                total_units,
+                &mut emit,
+            )?;
+            if zip_res.verified_all {
+                emit(EngineEvent::ZipReadyForCleanup {
+                    zip_path: zip_path.clone(),
+                    verified_count: zip_res.verified_count,
+                });
+            }
+            Ok(())
+        }
+        ZipKind::SamplePack | ZipKind::AppPackage => {
+            let total_units = all_entries.len() as u64;
+            let mut completed = 0u64;
+            let verified = process_bundle_zip_archive(
+                watch_root,
+                &zip_path,
+                size,
+                mtime_epoch,
+                chosen_kind,
+                &all_entries,
+                output_dir,
+                db,
+                &batch_id,
+                false,
+                cancel_flag,
+                &mut completed,
+                total_units,
+                &mut emit,
+            )?;
+            if verified == all_entries.len() {
+                emit(EngineEvent::ZipReadyForCleanup {
+                    zip_path: zip_path.clone(),
+                    verified_count: verified,
+                });
+            }
+            Ok(())
+        }
+        ZipKind::Ambiguous => unreachable!(),
+    };
+
+    emit(EngineEvent::TaskCleared(TaskKind::ExtractingZip));
+    emit(EngineEvent::TaskCleared(TaskKind::VerifyingZip));
+    emit(EngineEvent::TaskCleared(TaskKind::Organizing));
+
+    res?;
+    db.delete_ambiguous_zip(id)?;
+    emit(EngineEvent::CatalogChanged);
+    Ok(())
+}
+
+/// Dismisses an ambiguous ZIP from the review queue without extracting it (keeps it skipped).
+pub fn dismiss_ambiguous_zip(db: &CatalogDb, id: i64) -> Result<()> {
+    if let Some(rec) = db.get_ambiguous_zip_by_id(id)? {
+        let _ = db.log_activity(
+            "info",
+            "zip_ambiguous_skipped",
+            &format!("Skipped ambiguous ZIP: {}", rec.zip_path),
+            Some(Path::new(&rec.zip_path)),
+            None,
+            None,
+        );
+    }
+    db.delete_ambiguous_zip(id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -956,7 +1182,9 @@ where
             "Sample Pack",
         ),
         ZipKind::AppPackage => ("APPS", "app_zip", "app_extracted", "App Package"),
-        ZipKind::MusicTracks => return Err(anyhow!("Unexpected MusicTracks kind in bundle extractor")),
+        ZipKind::MusicTracks | ZipKind::Ambiguous => {
+            return Err(anyhow!("Unexpected ZIP kind in bundle extractor"))
+        }
     };
 
     let zip_name = zip_path

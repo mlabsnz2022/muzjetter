@@ -1,22 +1,22 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ProgressBar, RichText, Ui};
 use muz_core::{
     inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
     is_watch_dir_acknowledged, normalize_db_path, ActivityRecord, AiDetectionCounts,
-    AiDetectionRow, AiVerdict, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
-    EngineCommand, EngineEvent, EngineHandle, GenreCount, PendingZipRecord, ReGenreCounts,
-    ReGenreProposalRow, RiskLevel, TaskKind, TaskProgress, TrackRecord, WatchFolderSafetyReport,
-    CURRENT_DISCLAIMER_VERSION,
+    AiDetectionRow, AiVerdict, AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats,
+    DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount,
+    OutputSwitchBehavior, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, RiskLevel, TaskKind,
+    TaskProgress, TrackRecord, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
     apply_studio_theme, card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
     ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
-    TEXT_PRIMARY,
+    TEXT_ON_ACCENT, TEXT_PRIMARY,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
@@ -45,7 +45,6 @@ pub struct MuzJetterApp {
     // Live engine telemetry
     is_scanning: bool,
     tasks: BTreeMap<u8, TaskProgress>,
-    seconds_until_scan: u64,
     watch_disk: Option<DiskStatus>,
     output_disk: Option<DiskStatus>,
     low_disk_pause_msg: Option<String>,
@@ -59,6 +58,7 @@ pub struct MuzJetterApp {
     stats: DashboardStats,
     genres: Vec<GenreCount>,
     pending_zips: Vec<PendingZipRecord>,
+    ambiguous_zips: Vec<AmbiguousZipRecord>,
     activity: Vec<ActivityRecord>,
     tracks: Vec<TrackRecord>,
     scanned_history_count: usize,
@@ -85,13 +85,22 @@ pub struct MuzJetterApp {
     disclaimer_start_copy_mode: bool,
     force_show_disclaimer: bool,
     pending_watch_safety: Option<PendingWatchSafety>,
+    pending_output_switch: Option<PendingOutputSwitch>,
 }
 
 struct PendingWatchSafety {
     report: WatchFolderSafetyReport,
     target_watch_dir: PathBuf,
     start_scan_after: bool,
+    enable_auto_watch_after: bool,
     confirmed_risk: bool,
+}
+
+struct PendingOutputSwitch {
+    target_output_dir: PathBuf,
+    /// `(profile_id, profile_name, saved_track_count)` if `target_output_dir` already has a saved library profile.
+    existing_profile: Option<(String, String, Option<usize>)>,
+    rescan_on_create: bool,
 }
 
 impl MuzJetterApp {
@@ -104,7 +113,6 @@ impl MuzJetterApp {
         let disclaimer_start_copy_mode = config.copy_instead_of_move;
 
         let mut app = Self {
-            seconds_until_scan: config.scan_interval_secs,
             config,
             db,
             engine,
@@ -122,6 +130,7 @@ impl MuzJetterApp {
             stats: DashboardStats::default(),
             genres: Vec::new(),
             pending_zips: Vec::new(),
+            ambiguous_zips: Vec::new(),
             activity: Vec::new(),
             tracks: Vec::new(),
             scanned_history_count: 0,
@@ -144,6 +153,7 @@ impl MuzJetterApp {
             disclaimer_start_copy_mode,
             force_show_disclaimer: false,
             pending_watch_safety: None,
+            pending_output_switch: None,
         };
         app.refresh_catalog_views();
         app
@@ -154,6 +164,7 @@ impl MuzJetterApp {
         self.stats = self.db.dashboard_stats_filtered(hide_loops).unwrap_or_default();
         self.genres = self.db.genre_counts_filtered(hide_loops).unwrap_or_default();
         self.pending_zips = self.db.list_pending_zips().unwrap_or_default();
+        self.ambiguous_zips = self.db.list_ambiguous_zips().unwrap_or_default();
         self.activity = self.db.list_activity(150).unwrap_or_default();
         self.refresh_scanned_history_count();
         self.refresh_tracks_only();
@@ -242,11 +253,9 @@ impl MuzJetterApp {
                     }
                 }
                 EngineEvent::CountdownTick {
-                    seconds_remaining,
+                    seconds_remaining: _,
                     auto_scan_enabled: _,
-                } => {
-                    self.seconds_until_scan = seconds_remaining;
-                }
+                } => {}
                 EngineEvent::DiskStatusUpdated {
                     watch_disk,
                     output_disk,
@@ -291,6 +300,9 @@ impl MuzJetterApp {
                         }
                         if summary.apps_extracted > 0 {
                             parts.push(format!("Apps: {}", summary.apps_extracted));
+                        }
+                        if summary.ambiguous_zips_queued > 0 {
+                            parts.push(format!("Needs Review: {}", summary.ambiguous_zips_queued));
                         }
                         if summary.skipped_already_scanned > 0 {
                             parts.push(format!("Skipped: {}", summary.skipped_already_scanned));
@@ -411,7 +423,10 @@ impl MuzJetterApp {
                         .clicked()
                     {
                         let mut blocked_for_safety = false;
-                        if !self.config.dry_run && !self.config.copy_instead_of_move {
+                        if !self.config.dry_run
+                            && !self.config.copy_instead_of_move
+                            && !self.config.pack_and_app_mode
+                        {
                             if let Some(ref wdir) = self.config.watch_dir {
                                 if !is_watch_dir_acknowledged(&self.config, wdir) {
                                     let report = inspect_watch_folder_safety(
@@ -423,6 +438,7 @@ impl MuzJetterApp {
                                             report,
                                             target_watch_dir: wdir.clone(),
                                             start_scan_after: true,
+                                            enable_auto_watch_after: false,
                                             confirmed_risk: false,
                                         });
                                         blocked_for_safety = true;
@@ -437,6 +453,68 @@ impl MuzJetterApp {
                         }
                     }
                 });
+
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(2.0))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let is_music = !self.config.pack_and_app_mode;
+                        let music_btn = egui::Button::new(if is_music {
+                            RichText::new("🎵 Music").strong().color(TEXT_ON_ACCENT)
+                        } else {
+                            RichText::new("🎵 Music").color(TEXT_MUTED)
+                        })
+                        .fill(if is_music {
+                            ACCENT_CYAN
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .rounding(egui::Rounding::same(6.0));
+                        if ui
+                            .add(music_btn)
+                            .on_hover_text(
+                                "Music mode: sorts loose MP3/WAV tracks and music ZIPs by genre, plus auto-routes sample packs and apps.",
+                            )
+                            .clicked()
+                            && self.config.pack_and_app_mode
+                        {
+                            self.config.pack_and_app_mode = false;
+                            config_changed = true;
+                        }
+
+                        let is_packs = self.config.pack_and_app_mode;
+                        let packs_btn = egui::Button::new(if is_packs {
+                            RichText::new("📦 Packs & Apps").strong().color(TEXT_ON_ACCENT)
+                        } else {
+                            RichText::new("📦 Packs & Apps").color(TEXT_MUTED)
+                        })
+                        .fill(if is_packs {
+                            ACCENT_PURPLE
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .rounding(egui::Rounding::same(6.0));
+                        if ui
+                            .add(packs_btn)
+                            .on_hover_text(
+                                "Packs & Apps mode: ignores all loose MP3/WAV files. Extracts app/VST ZIPs to APPS\\ and all other non-empty ZIPs to SAMPLEPACKS\\ (nothing enters music genre folders).",
+                            )
+                            .clicked()
+                            && !self.config.pack_and_app_mode
+                        {
+                            self.config.pack_and_app_mode = true;
+                            config_changed = true;
+                        }
+                    });
+
+                if self.config.pack_and_app_mode {
+                    status_pill(ui, "MP3/WAV ignored", ACCENT_PURPLE);
+                }
 
                 if ui
                     .checkbox(&mut self.config.dry_run, "Dry Run")
@@ -453,52 +531,75 @@ impl MuzJetterApp {
                 ui.separator();
 
                 ui.add_enabled_ui(disclaimer_ok, |ui| {
+                    let is_watching = self.config.instant_watch_enabled;
+                    let watch_btn = egui::Button::new(if is_watching {
+                        RichText::new("👁 Auto-Watch: ON")
+                            .strong()
+                            .color(TEXT_ON_ACCENT)
+                    } else {
+                        RichText::new("👁 Auto-Watch: OFF").color(TEXT_MUTED)
+                    })
+                    .fill(if is_watching {
+                        ACCENT_EMERALD
+                    } else {
+                        BG_ELEVATED
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if is_watching {
+                            ACCENT_EMERALD
+                        } else {
+                            BORDER_SUBTLE
+                        },
+                    ))
+                    .rounding(egui::Rounding::same(6.0));
                     if ui
-                        .checkbox(&mut self.config.auto_scan_enabled, "Auto-Scan")
-                        .changed()
+                        .add(watch_btn)
+                        .on_hover_text(
+                            "Instant filesystem watcher: processes new downloads automatically as soon as they finish. Catch-up & fallback sweep options live in Settings.",
+                        )
+                        .clicked()
                     {
-                        config_changed = true;
-                    }
-                });
-
-                egui::ComboBox::from_id_salt("scan_interval_combo")
-                    .selected_text(format_interval(self.config.scan_interval_secs))
-                    .width(86.0)
-                    .show_ui(ui, |ui| {
-                        for (secs, label) in [
-                            (60, "1 min"),
-                            (120, "2 min"),
-                            (300, "5 min"),
-                            (600, "10 min"),
-                            (900, "15 min"),
-                            (1800, "30 min"),
-                        ] {
-                            if ui
-                                .selectable_value(&mut self.config.scan_interval_secs, secs, label)
-                                .changed()
+                        if is_watching {
+                            self.config.instant_watch_enabled = false;
+                            config_changed = true;
+                        } else {
+                            let mut blocked_for_safety = false;
+                            if !self.config.dry_run
+                                && !self.config.copy_instead_of_move
+                                && !self.config.pack_and_app_mode
                             {
+                                if let Some(ref wdir) = self.config.watch_dir {
+                                    if !is_watch_dir_acknowledged(&self.config, wdir) {
+                                        let report = inspect_watch_folder_safety(
+                                            wdir,
+                                            self.config.output_dir.as_deref(),
+                                        );
+                                        if report.is_risky() {
+                                            self.pending_watch_safety = Some(PendingWatchSafety {
+                                                report,
+                                                target_watch_dir: wdir.clone(),
+                                                start_scan_after: false,
+                                                enable_auto_watch_after: true,
+                                                confirmed_risk: false,
+                                            });
+                                            blocked_for_safety = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if !blocked_for_safety {
+                                self.config.instant_watch_enabled = true;
                                 config_changed = true;
                             }
                         }
-                    });
-
-                if self.config.auto_scan_enabled
-                    && self.config.watch_dir.is_some()
-                    && self.config.output_dir.is_some()
-                {
-                    let mins = self.seconds_until_scan / 60;
-                    let secs = self.seconds_until_scan % 60;
-                    status_pill(
-                        ui,
-                        &format!("Next scan in {mins:02}:{secs:02}"),
-                        ACCENT_CYAN,
-                    );
-                }
+                    }
+                });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let is_settings = self.active_tab == ActiveTab::Settings;
                     if styled_tab_button(ui, is_settings, "⚙ Settings", TEXT_PRIMARY)
-                        .on_hover_text("Open Settings (Audio output device, scan timer, duplicate rules)")
+                        .on_hover_text("Open Settings (Watch behavior, audio output, genres, libraries)")
                         .clicked()
                     {
                         self.active_tab = ActiveTab::Settings;
@@ -511,7 +612,7 @@ impl MuzJetterApp {
 
             ui.add_space(6.0);
 
-            // Row 2: Folder Pickers
+            // Row 2: Folder Pickers + Quick Library Switcher
             ui.columns(2, |cols| {
                 let mut picked_watch = self.config.watch_dir.clone();
                 if folder_picker_row(&mut cols[0], "Watch Folder (Downloads):", &mut picked_watch) {
@@ -529,6 +630,7 @@ impl MuzJetterApp {
                                     report,
                                     target_watch_dir: new_watch,
                                     start_scan_after: false,
+                                    enable_auto_watch_after: false,
                                     confirmed_risk: false,
                                 });
                             } else {
@@ -541,15 +643,102 @@ impl MuzJetterApp {
                         }
                     }
                 }
-                config_changed |= folder_picker_row(
-                    &mut cols[1],
-                    "Output Folder (Sorted Library):",
-                    &mut self.config.output_dir,
-                );
+
+                cols[1].add_enabled_ui(!self.is_scanning, |ui| {
+                    let mut picked_output = self.config.output_dir.clone();
+                    if folder_picker_row(ui, "Output Folder (Sorted Library):", &mut picked_output) {
+                        if let Some(new_out) = picked_output {
+                            let is_same = self
+                                .config
+                                .output_dir
+                                .as_deref()
+                                .is_some_and(|cur| normalize_db_path(cur) == normalize_db_path(&new_out));
+                            if !is_same {
+                                if self.config.output_dir.is_none() {
+                                    self.config.output_dir = Some(new_out);
+                                    self.config.ensure_default_library_profile();
+                                    config_changed = true;
+                                } else {
+                                    self.config.ensure_default_library_profile();
+                                    match self.config.output_switch_behavior {
+                                        OutputSwitchBehavior::KeepCurrentDatabase => {
+                                            self.config.output_dir = Some(new_out);
+                                            config_changed = true;
+                                        }
+                                        OutputSwitchBehavior::SeparateLibraryPerFolder => {
+                                            self.switch_to_library_for_output(&new_out, false, true);
+                                        }
+                                        OutputSwitchBehavior::AskEveryTime => {
+                                            let existing_profile = self
+                                                .config
+                                                .find_profile_by_output_dir(&new_out)
+                                                .map(|p| {
+                                                    let db_p = AppConfig::db_path_for_profile(p);
+                                                    let cnt = CatalogDb::quick_track_count_for_db_file(&db_p);
+                                                    (p.id.clone(), p.name.clone(), cnt)
+                                                });
+                                            self.pending_output_switch = Some(PendingOutputSwitch {
+                                                target_output_dir: new_out,
+                                                existing_profile,
+                                                rescan_on_create: true,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if self.config.library_profiles.len() >= 2 {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Active Library:").size(11.5).color(TEXT_MUTED));
+                            let active_name = self
+                                .config
+                                .library_profiles
+                                .iter()
+                                .find(|p| p.id == self.config.active_library_id)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| "Default Library".to_string());
+                            let mut switch_target: Option<String> = None;
+                            egui::ComboBox::from_id_salt("quick_library_switcher")
+                                .selected_text(format!("📚 {active_name}"))
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for p in &self.config.library_profiles {
+                                        let selected = p.id == self.config.active_library_id;
+                                        if ui
+                                            .selectable_label(
+                                                selected,
+                                                format!("{}  ({})", p.name, p.output_dir.display()),
+                                            )
+                                            .clicked()
+                                            && !selected
+                                        {
+                                            switch_target = Some(p.id.clone());
+                                        }
+                                    }
+                                });
+                            if let Some(pid) = switch_target {
+                                self.switch_to_profile(&pid);
+                            }
+                        });
+                    }
+                });
             });
         });
 
         if config_changed {
+            if self.config.remember_watch_dir_per_library {
+                let w = self.config.watch_dir.clone();
+                if let Some(cur) = self
+                    .config
+                    .library_profiles
+                    .iter_mut()
+                    .find(|p| p.id == self.config.active_library_id)
+                {
+                    cur.watch_dir = w;
+                }
+            }
             self.refresh_scanned_history_count();
             self.engine
                 .send(EngineCommand::UpdateConfig(self.config.clone()));
@@ -636,19 +825,34 @@ impl MuzJetterApp {
                     }
                 }
 
-                // 3. Pending ZIP Cleanup Alert Pill
-                if !self.pending_zips.is_empty() {
+                // 3. Ambiguous / Pending ZIP Cleanup Alert Pills
+                if !self.pending_zips.is_empty() || !self.ambiguous_zips.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(
-                                RichText::new(format!(
-                                    "📦 {} ZIP(s) verified - Review & Delete",
-                                    self.pending_zips.len()
-                                ))
-                                .strong()
-                                .color(ACCENT_AMBER),
-                            )
-                            .clicked()
+                        if !self.pending_zips.is_empty()
+                            && ui
+                                .button(
+                                    RichText::new(format!(
+                                        "📦 {} ZIP(s) verified - Review & Delete",
+                                        self.pending_zips.len()
+                                    ))
+                                    .strong()
+                                    .color(ACCENT_AMBER),
+                                )
+                                .clicked()
+                        {
+                            self.active_tab = ActiveTab::ZipCleanup;
+                        }
+                        if !self.ambiguous_zips.is_empty()
+                            && ui
+                                .button(
+                                    RichText::new(format!(
+                                        "❓ {} ZIP(s) need classification",
+                                        self.ambiguous_zips.len()
+                                    ))
+                                    .strong()
+                                    .color(ACCENT_RED),
+                                )
+                                .clicked()
                         {
                             self.active_tab = ActiveTab::ZipCleanup;
                         }
@@ -683,10 +887,11 @@ impl MuzJetterApp {
                 ui.horizontal_wrapped(|ui| {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Dashboard, "Dashboard");
 
-                    let zip_label = if self.pending_zips.is_empty() {
+                    let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
+                    let zip_label = if zip_badge_count == 0 {
                         "ZIP Cleanup".to_string()
                     } else {
-                        format!("ZIP Cleanup ({})", self.pending_zips.len())
+                        format!("ZIP Cleanup ({zip_badge_count})")
                     };
                     tab_btn(ui, &mut self.active_tab, ActiveTab::ZipCleanup, &zip_label);
 
@@ -884,6 +1089,9 @@ impl MuzJetterApp {
                     {
                         self.config.copy_instead_of_move = true;
                         self.config.watch_dir = Some(pending.target_watch_dir.clone());
+                        if pending.enable_auto_watch_after {
+                            self.config.instant_watch_enabled = true;
+                        }
                         let norm = normalize_db_path(&pending.target_watch_dir);
                         if !self.config.acknowledged_watch_dirs.contains(&norm) {
                             self.config.acknowledged_watch_dirs.push(norm);
@@ -905,6 +1113,9 @@ impl MuzJetterApp {
                     {
                         self.config.dry_run = true;
                         self.config.watch_dir = Some(pending.target_watch_dir.clone());
+                        if pending.enable_auto_watch_after {
+                            self.config.instant_watch_enabled = true;
+                        }
                         self.refresh_scanned_history_count();
                         self.engine
                             .send(EngineCommand::UpdateConfig(self.config.clone()));
@@ -922,6 +1133,9 @@ impl MuzJetterApp {
                             .clicked()
                         {
                             self.config.watch_dir = Some(pending.target_watch_dir.clone());
+                            if pending.enable_auto_watch_after {
+                                self.config.instant_watch_enabled = true;
+                            }
                             let norm = normalize_db_path(&pending.target_watch_dir);
                             if !self.config.acknowledged_watch_dirs.contains(&norm) {
                                 self.config.acknowledged_watch_dirs.push(norm);
@@ -942,6 +1156,187 @@ impl MuzJetterApp {
 
         if keep_open {
             self.pending_watch_safety = Some(pending);
+        }
+    }
+
+    fn clear_view_selections(&mut self) {
+        self.zip_state.selection.clear_checked();
+        self.zip_state.selection.clear_highlight();
+        self.zip_state.confirm_permanent_ids = None;
+        self.library_state.selection.clear_checked();
+        self.library_state.selection.clear_highlight();
+        self.library_state.confirm_permanent_ids = None;
+        self.library_state.assign_target_track_ids.clear();
+        self.ai_state.selection.clear_checked();
+        self.ai_state.selection.clear_highlight();
+        self.ai_state.confirm_permanent_ids = None;
+    }
+
+    fn switch_to_library_for_output(
+        &mut self,
+        output_dir: &Path,
+        reset_db: bool,
+        rescan_after: bool,
+    ) {
+        self.audio.stop();
+        self.clear_view_selections();
+        let profile = self.config.activate_profile_for_output_dir(output_dir);
+        let db_path = AppConfig::db_path_for_profile(&profile);
+        self.last_summary_text = Some(format!("Library: {}", profile.name));
+        self.engine.send(EngineCommand::SwitchLibrary {
+            new_config: self.config.clone(),
+            db_path,
+            reset_db,
+            rescan_after,
+        });
+    }
+
+    fn switch_to_profile(&mut self, profile_id: &str) {
+        let Some(target_dir) = self
+            .config
+            .library_profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .map(|p| p.output_dir.clone())
+        else {
+            return;
+        };
+        self.switch_to_library_for_output(&target_dir, false, true);
+    }
+
+    fn render_output_switch_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut pending) = self.pending_output_switch.take() else {
+            return;
+        };
+        let mut keep_open = true;
+
+        egui::Window::new("Output Folder Changed")
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([560.0, 0.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "New Output Folder: {}",
+                        pending.target_output_dir.display()
+                    ))
+                    .strong()
+                    .color(ACCENT_CYAN),
+                );
+                ui.add_space(4.0);
+
+                if let Some((ref _pid, ref pname, count_opt)) = pending.existing_profile {
+                    let count_str = count_opt
+                        .map(|n| format!("{n} track(s) indexed"))
+                        .unwrap_or_else(|| "saved database".to_string());
+                    ui.label(
+                        RichText::new(format!(
+                            "MuzJetter already has a remembered library profile \"{pname}\" ({count_str}) for this folder. How would you like to proceed?"
+                        ))
+                        .size(12.5)
+                        .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(
+                                RichText::new("📂 Load Saved Library for This Folder (Recommended)")
+                                    .strong()
+                                    .color(ACCENT_EMERALD),
+                            )
+                            .clicked()
+                        {
+                            self.switch_to_library_for_output(
+                                &pending.target_output_dir,
+                                false,
+                                true,
+                            );
+                            keep_open = false;
+                        }
+                        if ui
+                            .button(
+                                RichText::new("➕ Keep Current Database & Add to It")
+                                    .color(ACCENT_CYAN),
+                            )
+                            .clicked()
+                        {
+                            self.config.output_dir = Some(pending.target_output_dir.clone());
+                            self.refresh_scanned_history_count();
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                            keep_open = false;
+                        }
+                        if ui
+                            .button(
+                                RichText::new("✨ Start Fresh (Reset This Folder's DB)")
+                                    .color(ACCENT_AMBER),
+                            )
+                            .clicked()
+                        {
+                            self.switch_to_library_for_output(
+                                &pending.target_output_dir,
+                                true,
+                                false,
+                            );
+                            keep_open = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep_open = false;
+                        }
+                    });
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "Would you like to create a separate clean database for this Output Folder, or keep your currently loaded database and add tracks to it?",
+                        )
+                        .size(12.5)
+                        .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut pending.rescan_on_create,
+                        "Scan & index existing audio files inside this new Output Folder",
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(
+                                RichText::new("✨ Create New Library Database (Recommended)")
+                                    .strong()
+                                    .color(ACCENT_EMERALD),
+                            )
+                            .clicked()
+                        {
+                            self.switch_to_library_for_output(
+                                &pending.target_output_dir,
+                                false,
+                                pending.rescan_on_create,
+                            );
+                            keep_open = false;
+                        }
+                        if ui
+                            .button(
+                                RichText::new("➕ Keep Current Database & Add to It")
+                                    .color(ACCENT_CYAN),
+                            )
+                            .clicked()
+                        {
+                            self.config.output_dir = Some(pending.target_output_dir.clone());
+                            self.refresh_scanned_history_count();
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                            keep_open = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep_open = false;
+                        }
+                    });
+                }
+            });
+
+        if keep_open {
+            self.pending_output_switch = Some(pending);
         }
     }
 }
@@ -1000,6 +1395,7 @@ impl eframe::App for MuzJetterApp {
                     render_zip_cleanup(
                         ui,
                         &self.config,
+                        &self.ambiguous_zips,
                         &self.pending_zips,
                         &mut self.zip_state,
                         &self.engine,
@@ -1033,10 +1429,16 @@ impl eframe::App for MuzJetterApp {
                         &mut self.settings_state,
                         self.scanned_history_count,
                         is_rescanning_db,
+                        !self.is_scanning,
                         &mut self.audio,
                         &self.engine,
                     ) {
                         self.refresh_catalog_views();
+                    }
+                    if let Some(pid) = self.settings_state.switch_library_id_requested.take() {
+                        if !self.is_scanning {
+                            self.switch_to_profile(&pid);
+                        }
                     }
                     if self.settings_state.open_safety_modal_requested {
                         self.settings_state.open_safety_modal_requested = false;
@@ -1083,6 +1485,7 @@ impl eframe::App for MuzJetterApp {
 
         self.render_first_run_disclaimer_modal(ctx);
         self.render_watch_safety_modal(ctx);
+        self.render_output_switch_modal(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1176,13 +1579,5 @@ fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str)
     };
     if styled_tab_button(ui, selected, label, inactive_color).clicked() {
         *current = target;
-    }
-}
-
-fn format_interval(secs: u64) -> String {
-    if secs.is_multiple_of(60) {
-        format!("{} min", secs / 60)
-    } else {
-        format!("{secs} sec")
     }
 }

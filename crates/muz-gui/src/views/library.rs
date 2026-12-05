@@ -16,6 +16,7 @@ use crate::theme::{
     TEXT_PRIMARY,
 };
 use crate::views::dashboard::open_in_explorer;
+use crate::views::selection::MultiSelectState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortColumn {
@@ -33,7 +34,7 @@ pub struct LibraryViewState {
     pub genre_filter: Option<String>,
     pub sort_col: Option<SortColumn>,
     pub sort_asc: bool,
-    pub selected_ids: BTreeSet<i64>,
+    pub selection: MultiSelectState,
     pub confirm_permanent_ids: Option<Vec<i64>>,
     pub assign_target_track_ids: Vec<i64>,
     pub assign_genre_input: String,
@@ -53,10 +54,6 @@ pub fn render_library(
     engine: &EngineHandle,
 ) -> bool {
     let mut query_changed = false;
-
-    // Prune selections so only currently visible tracks can be acted on
-    let visible_ids: BTreeSet<i64> = tracks.iter().map(|t| t.id).collect();
-    state.selected_ids.retain(|id| visible_ids.contains(id));
 
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -124,30 +121,65 @@ pub fn render_library(
     ui.add_space(6.0);
 
     if tracks.is_empty() {
+        state.selection.retain_visible(&[]);
         card_frame().show(ui, |ui| {
             ui.label(RichText::new("No tracks match the current filter.").color(TEXT_MUTED));
         });
         return query_changed;
     }
 
+    let mut sorted_tracks: Vec<&TrackRecord> = tracks.iter().collect();
+    if let Some(col) = state.sort_col {
+        let asc = state.sort_asc;
+        sorted_tracks.sort_by(|a, b| {
+            let ord = match col {
+                SortColumn::Name => {
+                    track_display_label(a)
+                        .to_lowercase()
+                        .cmp(&track_display_label(b).to_lowercase())
+                }
+                SortColumn::Genre => a.genre.to_lowercase().cmp(&b.genre.to_lowercase()),
+                SortColumn::Source => {
+                    a.genre_source
+                        .to_lowercase()
+                        .cmp(&b.genre_source.to_lowercase())
+                }
+                SortColumn::Size => a.file_size.cmp(&b.file_size),
+                SortColumn::Status => status_rank(a.status).cmp(&status_rank(b.status)),
+            };
+            let primary = if asc { ord } else { ord.reverse() };
+            primary.then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    let sorted_ids: Vec<i64> = sorted_tracks.iter().map(|t| t.id).collect();
+    state.selection.retain_visible(&sorted_ids);
+
+    if !ui.ctx().wants_keyboard_input() {
+        if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            state.selection.toggle_highlighted_checked();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.selection.clear_highlight();
+        }
+    }
+
     // Multi-select & bulk deletion bar
-    let selected_bytes: u64 = tracks
+    let selected_bytes: u64 = sorted_tracks
         .iter()
-        .filter(|t| state.selected_ids.contains(&t.id))
+        .filter(|t| state.selection.is_checked(t.id))
         .map(|t| t.file_size)
         .sum();
-    let selected_vec: Vec<i64> = state.selected_ids.iter().copied().collect();
+    let selected_vec: Vec<i64> = state.selection.checked_ids.iter().copied().collect();
     let any_selected = !selected_vec.is_empty();
 
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Select All").clicked() {
-                for t in tracks {
-                    state.selected_ids.insert(t.id);
-                }
+                state.selection.select_all_checked(&sorted_ids);
             }
             if ui.button("Select None").clicked() {
-                state.selected_ids.clear();
+                state.selection.clear_checked();
             }
 
             ui.separator();
@@ -160,6 +192,18 @@ pub fn render_library(
                 ))
                 .strong()
                 .color(ACCENT_CYAN),
+            );
+            if !state.selection.highlighted_ids.is_empty() {
+                status_pill(
+                    ui,
+                    &format!("{} highlighted", state.selection.highlighted_ids.len()),
+                    TEXT_MUTED,
+                );
+            }
+            ui.label(
+                RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
             );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -180,7 +224,7 @@ pub fn render_library(
                         .clicked()
                     {
                         if let Some(playing_id) = audio.current_track_id() {
-                            if state.selected_ids.contains(&playing_id) {
+                            if state.selection.is_checked(playing_id) {
                                 audio.stop();
                             }
                         }
@@ -188,7 +232,7 @@ pub fn render_library(
                             ids: selected_vec.clone(),
                             permanent: false,
                         });
-                        state.selected_ids.clear();
+                        state.selection.clear_checked();
                     }
 
                     if ui
@@ -217,36 +261,15 @@ pub fn render_library(
 
     ui.add_space(6.0);
 
-    let all_selected = !tracks.is_empty() && tracks.iter().all(|t| state.selected_ids.contains(&t.id));
-
-    let mut sorted_tracks: Vec<&TrackRecord> = tracks.iter().collect();
-    if let Some(col) = state.sort_col {
-        let asc = state.sort_asc;
-        sorted_tracks.sort_by(|a, b| {
-            let ord = match col {
-                SortColumn::Name => {
-                    track_display_label(a)
-                        .to_lowercase()
-                        .cmp(&track_display_label(b).to_lowercase())
-                }
-                SortColumn::Genre => a.genre.to_lowercase().cmp(&b.genre.to_lowercase()),
-                SortColumn::Source => {
-                    a.genre_source
-                        .to_lowercase()
-                        .cmp(&b.genre_source.to_lowercase())
-                }
-                SortColumn::Size => a.file_size.cmp(&b.file_size),
-                SortColumn::Status => status_rank(a.status).cmp(&status_rank(b.status)),
-            };
-            let primary = if asc { ord } else { ord.reverse() };
-            primary.then_with(|| a.id.cmp(&b.id))
-        });
-    }
+    let all_selected =
+        !sorted_ids.is_empty() && sorted_ids.iter().all(|id| state.selection.is_checked(*id));
+    let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
     card_frame().show(ui, |ui| {
         TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
+            .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(28.0))
             .column(Column::remainder().at_least(380.0))
@@ -260,11 +283,9 @@ pub fn render_library(
                     let mut hdr_checked = all_selected;
                     if ui.checkbox(&mut hdr_checked, "").changed() {
                         if hdr_checked {
-                            for t in tracks {
-                                state.selected_ids.insert(t.id);
-                            }
+                            state.selection.select_all_checked(&sorted_ids);
                         } else {
-                            state.selected_ids.clear();
+                            state.selection.clear_checked();
                         }
                     }
                 });
@@ -296,15 +317,16 @@ pub fn render_library(
                 body.rows(28.0, sorted_tracks.len(), |mut row| {
                     let t = sorted_tracks[row.index()];
                     let is_playing_row = audio.current_track_id() == Some(t.id);
+                    row.set_selected(state.selection.is_highlighted(t.id));
+                    let mut row_click_handled = false;
 
                     row.col(|ui| {
-                        let mut checked = state.selected_ids.contains(&t.id);
+                        let mut checked = state.selection.is_checked(t.id);
                         if ui.checkbox(&mut checked, "").changed() {
-                            if checked {
-                                state.selected_ids.insert(t.id);
-                            } else {
-                                state.selected_ids.remove(&t.id);
-                            }
+                            state
+                                .selection
+                                .handle_checkbox_toggle(&sorted_ids, t.id, checked, shift);
+                            row_click_handled = true;
                         }
                     });
 
@@ -324,13 +346,24 @@ pub fn render_library(
                                 .add(egui::Label::new(track_text).sense(egui::Sense::click()))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(if is_playing_row {
-                                    format!("Click to stop • {}", t.file_path)
+                                    format!("Click to stop • Shift/Ctrl+click to select • {}", t.file_path)
                                 } else {
-                                    format!("Click to play • {}", t.file_path)
+                                    format!("Click to play • Shift/Ctrl+click to select • {}", t.file_path)
                                 });
 
                             if resp.clicked() {
-                                audio.toggle_track(t.id, Path::new(&t.file_path), t.duration_secs);
+                                if shift || ctrl {
+                                    state
+                                        .selection
+                                        .handle_row_click(&sorted_ids, t.id, shift, ctrl);
+                                } else {
+                                    audio.toggle_track(
+                                        t.id,
+                                        Path::new(&t.file_path),
+                                        t.duration_secs,
+                                    );
+                                }
+                                row_click_handled = true;
                             }
 
                             if is_playing_row {
@@ -342,6 +375,7 @@ pub fn render_library(
                                     .clicked()
                                 {
                                     audio.toggle_pause();
+                                    row_click_handled = true;
                                 }
 
                                 let total_secs = audio.total_duration().as_secs_f64().max(0.1);
@@ -355,6 +389,9 @@ pub fn render_library(
                                     );
                                     if slider.changed() {
                                         audio.seek(Duration::from_secs_f64(pos_secs));
+                                    }
+                                    if slider.clicked() || slider.dragged() {
+                                        row_click_handled = true;
                                     }
                                 });
 
@@ -417,13 +454,21 @@ pub fn render_library(
                             } else {
                                 t.genre.clone()
                             };
+                            row_click_handled = true;
                         }
                         if let Some(parent) = Path::new(&t.file_path).parent() {
                             if ui.small_button("📁").on_hover_text("Open folder").clicked() {
                                 open_in_explorer(parent);
+                                row_click_handled = true;
                             }
                         }
                     });
+
+                    if !row_click_handled && row.response().clicked() {
+                        state
+                            .selection
+                            .handle_row_click(&sorted_ids, t.id, shift, ctrl);
+                    }
                 });
             });
     });
@@ -463,7 +508,7 @@ pub fn render_library(
                             permanent: true,
                         });
                         for id in &ids {
-                            state.selected_ids.remove(id);
+                            state.selection.checked_ids.remove(id);
                         }
                         state.confirm_permanent_ids = None;
                     }
@@ -607,7 +652,7 @@ pub fn render_library(
                             new_genre: state.assign_genre_input.trim().to_string(),
                         });
                         for id in &target_ids {
-                            state.selected_ids.remove(id);
+                            state.selection.checked_ids.remove(id);
                         }
                         state.assign_target_track_ids.clear();
                     }

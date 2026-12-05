@@ -17,8 +17,9 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    let config = AppConfig::load().unwrap_or_default();
-    let db = CatalogDb::open(&AppConfig::db_path()).expect("Failed to open SQLite catalog");
+    let mut config = AppConfig::load().unwrap_or_default();
+    config.ensure_default_library_profile();
+    let db = CatalogDb::open(&config.active_db_path()).expect("Failed to open SQLite catalog");
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

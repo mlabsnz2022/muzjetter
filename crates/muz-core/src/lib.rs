@@ -20,20 +20,23 @@ pub use ai_detect::{
     run_ai_detection_scan, AiAudioAnalyzer, AiScanSummary, AiTrackAnalysis, AiVerdict,
     FakeprintOnnxAnalyzer, LIKELY_AI_THRESHOLD, UNCERTAIN_THRESHOLD,
 };
-pub use config::{AppConfig, DedupeMode, CURRENT_DISCLAIMER_VERSION};
+pub use config::{
+    AmbiguousZipPolicy, AppConfig, DedupeMode, LibraryProfile, OutputSwitchBehavior,
+    CURRENT_DISCLAIMER_VERSION,
+};
 pub use db::{
-    normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, CatalogDb, DashboardStats,
-    DbRescanSummary, GenreCount, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, TrackFilter,
-    TrackRecord, TrackStatus, ZipCleanupStatus,
+    normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AmbiguousZipRecord,
+    CatalogDb, DashboardStats, DbRescanSummary, GenreCount, PendingZipRecord, ReGenreCounts,
+    ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus, ZipCleanupStatus,
 };
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
 pub use genre::{sanitize_windows_folder_name, GenreEngine};
 pub use metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
 pub use organizer::{
-    delete_pending_zips, delete_tracks, keep_pending_zips, reassign_track_genre,
-    reassign_tracks_genre, rescan_library_database, run_processing_pass, undo_last_batch,
-    TrackDeleteResult, TrackReassignResult, ZipDeleteResult,
+    delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
+    reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
+    run_processing_pass, undo_last_batch, TrackDeleteResult, TrackReassignResult, ZipDeleteResult,
 };
 pub use regene::{
     apply_approved_regene_proposals, download_effnet_model, is_model_installed, map_discogs_label,

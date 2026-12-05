@@ -20,10 +20,11 @@ use muz_core::{
     inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
     is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label, move_tracks_to_ai_folder,
     normalize_db_path, reassign_track_genre, reassign_tracks_genre, rescan_library_database,
-    run_ai_detection_scan, run_processing_pass, run_regene_analysis, sanitize_windows_folder_name,
-    undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict, AppConfig, CatalogDb, DedupeMode,
-    DiscogsEffNetAnalyzer, FakeprintOnnxAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction,
-    ReGenreDecision, ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter,
+    resolve_ambiguous_zip, run_ai_detection_scan, run_processing_pass, run_regene_analysis,
+    sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
+    AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer,
+    FakeprintOnnxAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction, ReGenreDecision,
+    ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter, ZipKind,
     CURRENT_DISCLAIMER_VERSION,
 };
 use tempfile::TempDir;
@@ -1525,4 +1526,355 @@ fn copy_mode_copies_loose_tracks_without_deleting_originals_and_skips_on_rescan(
     assert_eq!(pass2.sorted_count, 0);
     assert_eq!(pass2.dupe_count, 0);
     assert_eq!(pass2.skipped_already_scanned, 2);
+}
+
+#[test]
+fn pack_and_app_mode_ignores_loose_audio_and_routes_all_zips_to_packs_or_apps() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    // Helper MP3 & WAV payloads staged outside watch_dir so they aren't picked up as loose files
+    let tmp_media = tmp.path().join("Staging");
+    fs::create_dir_all(&tmp_media).unwrap();
+    let sample_mp3 = tmp_media.join("LongStem.mp3");
+    write_synthetic_mp3(&sample_mp3, Some("Tech House"), Some("Pack"), Some("Vocal"), 0x61);
+    let sample_wav = tmp_media.join("LoopStem.wav");
+    write_synthetic_wav(&sample_wav, Some("House"), 0x62);
+    let mp3_bytes = fs::read(&sample_mp3).unwrap();
+    let wav_bytes = fs::read(&sample_wav).unwrap();
+
+    // 1. Loose MP3 in Watch Folder (should be completely ignored while pack_and_app_mode = true)
+    let loose_mp3 = watch_dir.join("LooseTrack.mp3");
+    write_synthetic_mp3(&loose_mp3, Some("Tech House"), Some("DJ"), Some("Drop"), 0x63);
+
+    // 2. Preset/MIDI-only ZIP (0 audio files): first scanned in Music mode so it gets recorded as `skipped_empty`
+    let preset_zip = watch_dir.join("Serum_Presets_Vol1.zip");
+    {
+        let file = File::create(&preset_zip).unwrap();
+        let mut zw = ZipWriter::new(file);
+        zw.start_file("Bass/Reese.vital", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"{preset:1}").unwrap();
+        zw.start_file("Chords/Prog.mid", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"MThd\x00\x00\x00\x06").unwrap();
+        zw.finish().unwrap();
+    }
+
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    // Run Music mode first before dropping loose MP3 so preset_zip gets recorded as `skipped_empty`
+    let mut music_cfg = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        pack_and_app_mode: false,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    fs::remove_file(&loose_mp3).unwrap();
+    let pre_pass =
+        run_processing_pass(&music_cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(pre_pass.zips_extracted, 0);
+
+    // Now place loose MP3, an audio-containing sample pack ZIP (which normal mode would treat as MusicTracks), and a VST ZIP
+    write_synthetic_mp3(&loose_mp3, Some("Tech House"), Some("DJ"), Some("Drop"), 0x63);
+
+    let stems_zip = watch_dir.join("Vocal_Loops_2026.zip");
+    {
+        let file = File::create(&stems_zip).unwrap();
+        let mut zw = ZipWriter::new(file);
+        zw.start_file("Vox_Full_126.mp3", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(&mp3_bytes).unwrap();
+        zw.start_file("Synth_Lead.wav", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(&wav_bytes).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let vst_zip = watch_dir.join("MySynth_v2.zip");
+    {
+        let file = File::create(&vst_zip).unwrap();
+        let mut zw = ZipWriter::new(file);
+        zw.start_file("MySynth.vst3/Contents/x86_64-win/MySynth.vst3", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"VST3-BIN").unwrap();
+        zw.start_file("README.txt", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"Install notes").unwrap();
+        zw.finish().unwrap();
+    }
+
+    // Switch ON Packs & Apps mode
+    music_cfg.pack_and_app_mode = true;
+    let pack_pass =
+        run_processing_pass(&music_cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert!(pack_pass.errors.is_empty(), "errors: {:?}", pack_pass.errors);
+    assert_eq!(pack_pass.sorted_count, 0);
+    assert_eq!(pack_pass.unknown_count, 0);
+    assert_eq!(pack_pass.dupe_count, 0);
+    assert_eq!(pack_pass.sample_packs_extracted, 2);
+    assert_eq!(pack_pass.apps_extracted, 1);
+    assert_eq!(pack_pass.zips_extracted, 3);
+
+    // Loose MP3 stays untouched in Watch Folder and zero tracks enter music library
+    assert!(loose_mp3.is_file());
+    assert!(!output_dir.join("Tech House").exists());
+    assert!(db
+        .list_tracks(TrackFilter::All, "", None, 100)
+        .unwrap()
+        .is_empty());
+
+    // Sample packs (both audio-containing pack AND previously skipped preset ZIP) extracted under SAMPLEPACKS\
+    assert!(output_dir
+        .join("SAMPLEPACKS")
+        .join("Vocal_Loops_2026")
+        .join("Vox_Full_126.mp3")
+        .is_file());
+    assert!(output_dir
+        .join("SAMPLEPACKS")
+        .join("Serum_Presets_Vol1")
+        .join("Bass")
+        .join("Reese.vital")
+        .is_file());
+
+    // App / VST archive extracted under APPS\
+    assert!(output_dir
+        .join("APPS")
+        .join("MySynth_v2")
+        .join("README.txt")
+        .is_file());
+
+    // All 3 ZIPs queued in ZIP Cleanup
+    let pending = db.list_pending_zips().unwrap();
+    assert_eq!(pending.len(), 3);
+    assert!(pending
+        .iter()
+        .all(|p| p.status == ZipCleanupStatus::PendingConfirmation));
+
+    // Switch back to Music mode: previously ignored loose MP3 is now sorted, and the 3 extracted ZIPs are skipped
+    music_cfg.pack_and_app_mode = false;
+    let music_pass =
+        run_processing_pass(&music_cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(music_pass.sorted_count, 1);
+    assert_eq!(music_pass.zips_extracted, 0);
+    assert!(!loose_mp3.exists());
+    assert!(output_dir
+        .join("Tech House")
+        .join("LooseTrack.mp3")
+        .is_file());
+}
+
+fn build_pcm_wav_bytes(sample_rate: u32, channels: u16, bits_per_sample: u16, duration_secs: u32) -> Vec<u8> {
+    let bytes_per_sample = (bits_per_sample as u32) / 8;
+    let byte_rate = sample_rate * (channels as u32) * bytes_per_sample;
+    let block_align = channels * (bits_per_sample / 8);
+    let data_bytes_len = byte_rate * duration_secs;
+
+    let mut wav = Vec::with_capacity(44 + data_bytes_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + data_bytes_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes_len.to_le_bytes());
+    wav.resize(44 + data_bytes_len as usize, 0x1Au8);
+    wav
+}
+
+#[test]
+fn smart_zip_classifier_handles_24bit_wav_loops_subfolders_tags_and_ambiguous_review() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    // 1. 24-bit 48 kHz 30s stereo WAV loops (~8.64 MB each, > 8 MB old threshold!) -> MUST be SamplePack
+    let wav_24bit_30s = build_pcm_wav_bytes(48_000, 2, 24, 30);
+    assert!(wav_24bit_30s.len() > 8_000_000);
+    let loops_zip = watch_dir.join("Heavy_24bit_Loops.zip");
+    {
+        let f = File::create(&loops_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for name in ["Alpha_Loop.wav", "Beta_Loop.wav", "Gamma_Loop.wav", "Delta_Loop.wav"] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&wav_24bit_30s).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    // 2. Borderline 4 untagged 90s WAVs with neutral names -> MUST queue for ambiguous review under AskBeforeExtracting
+    let wav_16bit_90s = build_pcm_wav_bytes(22_050, 1, 16, 90);
+    let mystery_zip = watch_dir.join("Mystery_Four.zip");
+    {
+        let f = File::create(&mystery_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for name in ["Alpha.wav", "Beta.wav", "Gamma.wav", "Delta.wav"] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&wav_16bit_90s).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    // 3. Tagged Beatport/promo MP3 ZIP (distinct audio payloads) -> MUST sort cleanly into MusicTracks genre folders
+    let stage = tmp.path().join("Stage");
+    fs::create_dir_all(&stage).unwrap();
+    let promo_zip = watch_dir.join("Friday_Promo_Pack.zip");
+    {
+        let f = File::create(&promo_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        for (idx, (name, title, seed)) in [
+            ("DJ Nova - Warehouse (Extended Mix).mp3", "Warehouse (Extended Mix)", 0x71u8),
+            ("Elena - Night Drive (Original Mix).mp3", "Night Drive (Original Mix)", 0x72u8),
+            ("Kora - Signal (Club Mix).mp3", "Signal (Club Mix)", 0x73u8),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = stage.join(format!("promo_{idx}.mp3"));
+            write_synthetic_mp3(&p, Some("Tech House"), Some("Promo Artist"), Some(title), seed);
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&fs::read(&p).unwrap()).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ambiguous_zip_policy: AmbiguousZipPolicy::AskBeforeExtracting,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let pass =
+        run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(pass.sample_packs_extracted, 1);
+    assert_eq!(pass.sorted_count, 3);
+    assert_eq!(pass.ambiguous_zips_queued, 1);
+
+    // 24-bit >8MB WAV pack landed in SAMPLEPACKS\, NOT music library
+    assert!(output_dir
+        .join("SAMPLEPACKS")
+        .join("Heavy_24bit_Loops")
+        .join("Alpha_Loop.wav")
+        .is_file());
+    assert!(output_dir
+        .join("Tech House")
+        .join("DJ Nova - Warehouse (Extended Mix).mp3")
+        .is_file());
+
+    // Ambiguous ZIP is queued and can be resolved into SAMPLEPACKS\ cleanly
+    let ambiguous = db.list_ambiguous_zips().unwrap();
+    assert_eq!(ambiguous.len(), 1);
+    resolve_ambiguous_zip(
+        ambiguous[0].id,
+        ZipKind::SamplePack,
+        &config,
+        &db,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert!(db.list_ambiguous_zips().unwrap().is_empty());
+    assert!(output_dir
+        .join("SAMPLEPACKS")
+        .join("Mystery_Four")
+        .join("Alpha.wav")
+        .is_file());
+}
+
+#[test]
+fn multi_library_db_switch_isolates_tracks_and_preserves_each_library() {
+    let tmp = TempDir::new().unwrap();
+    let watch_a = tmp.path().join("WatchA");
+    let watch_b = tmp.path().join("WatchB");
+    let out_a = tmp.path().join("LibClub");
+    let out_b = tmp.path().join("LibWeddings");
+    fs::create_dir_all(&watch_a).unwrap();
+    fs::create_dir_all(&watch_b).unwrap();
+    fs::create_dir_all(&out_a).unwrap();
+    fs::create_dir_all(&out_b).unwrap();
+
+    let db_a_path = tmp.path().join("catalog.db");
+    let db_b_path = tmp.path().join("libraries").join("lib_weddings.db");
+
+    // 1. Library A: sort a Techno track into LibClub
+    write_synthetic_mp3(
+        &watch_a.join("club_cut.mp3"),
+        Some("Techno"),
+        Some("Club DJ"),
+        Some("Peak"),
+        0x81,
+    );
+    let mut cfg = AppConfig {
+        watch_dir: Some(watch_a.clone()),
+        output_dir: Some(out_a.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        remember_watch_dir_per_library: false,
+        ..Default::default()
+    };
+    cfg.ensure_default_library_profile();
+
+    let db = CatalogDb::open(&db_a_path).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(db.list_tracks(TrackFilter::All, "", None, 100).unwrap().len(), 1);
+
+    // 2. Switch to Library B (out_b): remembers current watch folder when remember_watch_dir_per_library == false
+    let prof_b = cfg.activate_profile_for_output_dir(&out_b);
+    assert_eq!(cfg.watch_dir, Some(watch_a.clone()));
+    assert_ne!(prof_b.id, "default");
+    db.switch_to_file(&db_b_path).unwrap();
+    assert!(db
+        .list_tracks(TrackFilter::All, "", None, 100)
+        .unwrap()
+        .is_empty());
+
+    // Process a Wedding track in Library B
+    write_synthetic_mp3(
+        &watch_a.join("first_dance.mp3"),
+        Some("Pop"),
+        Some("Artist B"),
+        Some("Dance"),
+        0x82,
+    );
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    let tracks_b = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    assert_eq!(tracks_b.len(), 1);
+    assert_eq!(tracks_b[0].genre, "Pop");
+
+    // Quick track count inspection on inactive Library A DB reports 1 track
+    assert_eq!(CatalogDb::quick_track_count_for_db_file(&db_a_path), Some(1));
+
+    // 3. Switch back to Library A with remember_watch_dir_per_library enabled -> restores LibA tracks cleanly
+    cfg.remember_watch_dir_per_library = true;
+    cfg.watch_dir = Some(watch_b.clone());
+    cfg.activate_profile_for_output_dir(&out_a);
+    assert_eq!(cfg.watch_dir, Some(watch_a.clone()));
+    db.switch_to_file(&db_a_path).unwrap();
+    let tracks_a = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    assert_eq!(tracks_a.len(), 1);
+    assert_eq!(tracks_a[0].genre, "Techno");
 }

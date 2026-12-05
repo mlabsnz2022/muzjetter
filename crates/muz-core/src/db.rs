@@ -185,6 +185,19 @@ pub struct PendingZipRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AmbiguousZipRecord {
+    pub id: i64,
+    pub zip_path: String,
+    pub zip_size: u64,
+    pub zip_mtime: i64,
+    pub audio_count: usize,
+    pub total_entries: usize,
+    pub avg_duration_secs: Option<f64>,
+    pub reason: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivityRecord {
     pub id: i64,
     pub timestamp: String,
@@ -316,6 +329,56 @@ impl CatalogDb {
         Ok(db)
     }
 
+    /// Hot-swaps the underlying SQLite database connection to `path`, creating schema if needed.
+    pub fn switch_to_file(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create DB dir {}", parent.display()))?;
+        }
+        let new_conn = Connection::open(path)
+            .with_context(|| format!("Failed to open SQLite catalog at {}", path.display()))?;
+        {
+            let mut guard = self.conn.lock().unwrap();
+            *guard = new_conn;
+        }
+        self.init_schema()?;
+        Ok(())
+    }
+
+    /// Empties all tables in the active SQLite database (used when resetting a library DB cleanly).
+    pub fn clear_all_library_tables(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            r#"
+            DELETE FROM ai_detections;
+            DELETE FROM regene_proposals;
+            DELETE FROM tracks;
+            DELETE FROM pending_zips;
+            DELETE FROM ambiguous_zips;
+            DELETE FROM activity_log;
+            DELETE FROM scanned_source_files;
+            DELETE FROM scanned_zip_entries;
+            "#,
+        )?;
+        Ok(())
+    }
+
+    /// Returns the number of tracks in another SQLite library file without disturbing the active DB.
+    pub fn quick_track_count_for_db_file(path: &Path) -> Option<usize> {
+        if !path.is_file() {
+            return None;
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .ok()?;
+        Some(count.max(0) as usize)
+    }
+
     fn init_schema(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(
@@ -364,6 +427,18 @@ impl CatalogDb {
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 resolved_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS ambiguous_zips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                zip_path TEXT NOT NULL UNIQUE,
+                zip_size INTEGER NOT NULL,
+                zip_mtime INTEGER NOT NULL,
+                audio_count INTEGER NOT NULL,
+                total_entries INTEGER NOT NULL,
+                avg_duration_secs REAL,
+                reason TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS activity_log (
@@ -783,6 +858,16 @@ impl CatalogDb {
         zip_size: u64,
         zip_mtime: i64,
     ) -> Result<bool> {
+        self.is_zip_already_processed_filtered(zip_path, zip_size, zip_mtime, true)
+    }
+
+    pub fn is_zip_already_processed_filtered(
+        &self,
+        zip_path: &Path,
+        zip_size: u64,
+        zip_mtime: i64,
+        include_skipped_empty: bool,
+    ) -> Result<bool> {
         let norm_target = normalize_db_path(zip_path);
         let conn = self.conn.lock().unwrap();
 
@@ -820,9 +905,12 @@ impl CatalogDb {
         }
         drop(stmt);
 
-        let mut scan_stmt = conn.prepare(
-            "SELECT file_size, file_mtime FROM scanned_source_files WHERE file_path = ?1",
-        )?;
+        let scan_sql = if include_skipped_empty {
+            "SELECT file_size, file_mtime FROM scanned_source_files WHERE file_path = ?1"
+        } else {
+            "SELECT file_size, file_mtime FROM scanned_source_files WHERE file_path = ?1 AND status != 'skipped_empty'"
+        };
+        let mut scan_stmt = conn.prepare(scan_sql)?;
         let scan_rows = scan_stmt.query_map(params![norm_target], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         })?;
@@ -884,6 +972,16 @@ impl CatalogDb {
         &self,
         source_root: &Path,
     ) -> Result<HashMap<String, (u64, i64)>> {
+        self.load_scanned_map_for_root_filtered(source_root, true)
+    }
+
+    /// Preloads previously scanned entries for `source_root`, optionally excluding `skipped_empty`
+    /// archive records (used in Packs & Apps mode so preset/MIDI ZIPs are still extracted).
+    pub fn load_scanned_map_for_root_filtered(
+        &self,
+        source_root: &Path,
+        include_skipped_empty: bool,
+    ) -> Result<HashMap<String, (u64, i64)>> {
         let norm_root = normalize_db_path(source_root);
         let conn = self.conn.lock().unwrap();
         let mut map = HashMap::new();
@@ -910,9 +1008,12 @@ impl CatalogDb {
 
         // Authoritative scanned_source_files overrides backfill if newer
         {
-            let mut stmt = conn.prepare(
-                "SELECT file_path, file_size, file_mtime FROM scanned_source_files WHERE source_root = ?1",
-            )?;
+            let sql = if include_skipped_empty {
+                "SELECT file_path, file_size, file_mtime FROM scanned_source_files WHERE source_root = ?1"
+            } else {
+                "SELECT file_path, file_size, file_mtime FROM scanned_source_files WHERE source_root = ?1 AND status != 'skipped_empty'"
+            };
+            let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map(params![norm_root], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -1086,6 +1187,102 @@ impl CatalogDb {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_ambiguous_zip(
+        &self,
+        zip_path: &Path,
+        zip_size: u64,
+        zip_mtime: i64,
+        audio_count: usize,
+        total_entries: usize,
+        avg_duration_secs: Option<f64>,
+        reason: &str,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let path_str = zip_path.to_string_lossy().to_string();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO ambiguous_zips (
+                zip_path, zip_size, zip_mtime, audio_count, total_entries, avg_duration_secs, reason, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(zip_path) DO UPDATE SET
+                zip_size = excluded.zip_size,
+                zip_mtime = excluded.zip_mtime,
+                audio_count = excluded.audio_count,
+                total_entries = excluded.total_entries,
+                avg_duration_secs = excluded.avg_duration_secs,
+                reason = excluded.reason,
+                created_at = excluded.created_at
+            "#,
+            params![
+                path_str,
+                zip_size as i64,
+                zip_mtime,
+                audio_count as i64,
+                total_entries as i64,
+                avg_duration_secs,
+                reason,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_ambiguous_zips(&self) -> Result<Vec<AmbiguousZipRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, zip_path, zip_size, zip_mtime, audio_count, total_entries, avg_duration_secs, reason, created_at FROM ambiguous_zips ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AmbiguousZipRecord {
+                id: r.get(0)?,
+                zip_path: r.get(1)?,
+                zip_size: r.get::<_, i64>(2)? as u64,
+                zip_mtime: r.get(3)?,
+                audio_count: r.get::<_, i64>(4)? as usize,
+                total_entries: r.get::<_, i64>(5)? as usize,
+                avg_duration_secs: r.get(6)?,
+                reason: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_ambiguous_zip_by_id(&self, id: i64) -> Result<Option<AmbiguousZipRecord>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, zip_path, zip_size, zip_mtime, audio_count, total_entries, avg_duration_secs, reason, created_at FROM ambiguous_zips WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(AmbiguousZipRecord {
+                    id: r.get(0)?,
+                    zip_path: r.get(1)?,
+                    zip_size: r.get::<_, i64>(2)? as u64,
+                    zip_mtime: r.get(3)?,
+                    audio_count: r.get::<_, i64>(4)? as usize,
+                    total_entries: r.get::<_, i64>(5)? as usize,
+                    avg_duration_secs: r.get(6)?,
+                    reason: r.get(7)?,
+                    created_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_ambiguous_zip(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM ambiguous_zips WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn log_activity(
         &self,
         level: &str,
@@ -1237,6 +1434,22 @@ impl CatalogDb {
                     params![now, id],
                 )?;
                 removed_pending_zips += 1;
+            }
+        }
+
+        let amb_rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, zip_path FROM ambiguous_zips")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            out
+        };
+        for (id, zip_path) in amb_rows {
+            let p = Path::new(&zip_path);
+            if parent_root_accessible(p) && !p.is_file() {
+                tx.execute("DELETE FROM ambiguous_zips WHERE id = ?1", params![id])?;
             }
         }
 

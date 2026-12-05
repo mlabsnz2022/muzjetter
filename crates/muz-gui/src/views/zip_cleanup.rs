@@ -1,31 +1,147 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 
-use egui::{RichText, ScrollArea, Ui};
-use muz_core::{AppConfig, EngineCommand, EngineHandle, PendingZipRecord};
+use egui::{Color32, Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
+use muz_core::{AmbiguousZipRecord, AppConfig, EngineCommand, EngineHandle, PendingZipRecord, ZipKind};
 
 use crate::theme::{
     card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
-    ACCENT_PURPLE, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::dashboard::open_in_explorer;
+use crate::views::selection::MultiSelectState;
 
 #[derive(Default)]
 pub struct ZipCleanupState {
-    pub selected_ids: BTreeSet<i64>,
+    pub selection: MultiSelectState,
     pub confirm_permanent_ids: Option<Vec<i64>>,
 }
 
 pub fn render_zip_cleanup(
     ui: &mut Ui,
     config: &AppConfig,
+    ambiguous_zips: &[AmbiguousZipRecord],
     pending_zips: &[PendingZipRecord],
     state: &mut ZipCleanupState,
     engine: &EngineHandle,
 ) {
     // Prune stale selections that are no longer pending
-    let valid_ids: BTreeSet<i64> = pending_zips.iter().map(|z| z.id).collect();
-    state.selected_ids.retain(|id| valid_ids.contains(id));
+    let valid_ids: Vec<i64> = pending_zips.iter().map(|z| z.id).collect();
+    state.selection.retain_visible(&valid_ids);
+
+    if !ui.ctx().wants_keyboard_input() {
+        if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            state.selection.toggle_highlighted_checked();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.selection.clear_highlight();
+        }
+    }
+
+    if !ambiguous_zips.is_empty() {
+        card_frame().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("ZIPs Needing Your Classification")
+                        .size(16.0)
+                        .strong()
+                        .color(ACCENT_AMBER),
+                );
+                status_pill(
+                    ui,
+                    &format!("{} awaiting decision", ambiguous_zips.len()),
+                    ACCENT_RED,
+                );
+            });
+            ui.label(
+                RichText::new(
+                    "These archives had mixed or borderline signals in Music mode. Choose where to extract each archive so sample packs never enter your music crates.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+
+            for az in ambiguous_zips {
+                let zip_name = Path::new(&az.zip_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&az.zip_path);
+                egui::Frame::none()
+                    .fill(crate::theme::BG_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, crate::theme::BORDER_SUBTLE))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(zip_name).strong().size(13.5));
+                            status_pill(ui, &format_bytes(az.zip_size), ACCENT_CYAN);
+                            status_pill(
+                                ui,
+                                &format!("{} audio / {} total files", az.audio_count, az.total_entries),
+                                ACCENT_AMBER,
+                            );
+                            if let Some(avg) = az.avg_duration_secs {
+                                status_pill(ui, &format!("avg {:.0}s", avg), TEXT_MUTED);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(format!("Why flagged: {}", az.reason))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.label(
+                            RichText::new(format!("Path: {}", az.zip_path))
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(
+                                    RichText::new("📦 Extract as Sample Pack")
+                                        .strong()
+                                        .color(ACCENT_PURPLE),
+                                )
+                                .clicked()
+                            {
+                                engine.send(EngineCommand::ResolveAmbiguousZip {
+                                    id: az.id,
+                                    chosen_kind: ZipKind::SamplePack,
+                                });
+                            }
+                            if ui
+                                .button(
+                                    RichText::new("🎵 Extract as Music Tracks")
+                                        .strong()
+                                        .color(ACCENT_EMERALD),
+                                )
+                                .clicked()
+                            {
+                                engine.send(EngineCommand::ResolveAmbiguousZip {
+                                    id: az.id,
+                                    chosen_kind: ZipKind::MusicTracks,
+                                });
+                            }
+                            if ui
+                                .button(RichText::new("⚙ Extract as App").color(ACCENT_CYAN))
+                                .clicked()
+                            {
+                                engine.send(EngineCommand::ResolveAmbiguousZip {
+                                    id: az.id,
+                                    chosen_kind: ZipKind::AppPackage,
+                                });
+                            }
+                            if ui.small_button("Skip").clicked() {
+                                engine.send(EngineCommand::DismissAmbiguousZip { id: az.id });
+                            }
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        });
+
+        ui.add_space(8.0);
+    }
 
     card_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -47,7 +163,7 @@ pub fn render_zip_cleanup(
         });
         ui.label(
             RichText::new(
-                "Every ZIP below has had 100% of its audio tracks extracted and CRC32-verified. Nothing is deleted until you confirm.",
+                "Every ZIP below has had 100% of its extracted files CRC32-verified. Nothing is deleted until you confirm.",
             )
             .size(12.0)
             .color(TEXT_MUTED),
@@ -72,21 +188,19 @@ pub fn render_zip_cleanup(
     // Multi-select bulk toolbar
     let selected_bytes: u64 = pending_zips
         .iter()
-        .filter(|z| state.selected_ids.contains(&z.id))
+        .filter(|z| state.selection.is_checked(z.id))
         .map(|z| z.zip_size)
         .sum();
-    let selected_vec: Vec<i64> = state.selected_ids.iter().copied().collect();
+    let selected_vec: Vec<i64> = state.selection.checked_ids.iter().copied().collect();
     let any_selected = !selected_vec.is_empty();
 
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Select All").clicked() {
-                for z in pending_zips {
-                    state.selected_ids.insert(z.id);
-                }
+                state.selection.select_all_checked(&valid_ids);
             }
             if ui.button("Select None").clicked() {
-                state.selected_ids.clear();
+                state.selection.clear_checked();
             }
 
             ui.separator();
@@ -100,6 +214,18 @@ pub fn render_zip_cleanup(
                 .strong()
                 .color(ACCENT_CYAN),
             );
+            if !state.selection.highlighted_ids.is_empty() {
+                status_pill(
+                    ui,
+                    &format!("{} highlighted", state.selection.highlighted_ids.len()),
+                    TEXT_MUTED,
+                );
+            }
+            ui.label(
+                RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(any_selected, |ui| {
@@ -107,7 +233,7 @@ pub fn render_zip_cleanup(
                         engine.send(EngineCommand::KeepPendingZips {
                             ids: selected_vec.clone(),
                         });
-                        state.selected_ids.clear();
+                        state.selection.clear_checked();
                     }
 
                     if config.delete_to_recycle_bin {
@@ -132,7 +258,7 @@ pub fn render_zip_cleanup(
                                 ids: selected_vec.clone(),
                                 permanent: false,
                             });
-                            state.selected_ids.clear();
+                            state.selection.clear_checked();
                         }
                     } else {
                         if ui
@@ -146,7 +272,7 @@ pub fn render_zip_cleanup(
                                 ids: selected_vec.clone(),
                                 permanent: false,
                             });
-                            state.selected_ids.clear();
+                            state.selection.clear_checked();
                         }
                         if ui
                             .button(
@@ -171,20 +297,38 @@ pub fn render_zip_cleanup(
         .id_salt("zip_cleanup_list")
         .show(ui, |ui| {
             for zip in pending_zips {
-                let mut checked = state.selected_ids.contains(&zip.id);
+                let mut checked = state.selection.is_checked(zip.id);
+                let is_highlighted = state.selection.is_highlighted(zip.id);
+                let (shift, ctrl) =
+                    ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
                 let zip_name = Path::new(&zip.zip_path)
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(&zip.zip_path);
 
-                card_frame().show(ui, |ui| {
+                let frame = if is_highlighted {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(24, 38, 52))
+                        .stroke(Stroke::new(1.5_f32, ACCENT_CYAN))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::same(12.0))
+                } else {
+                    egui::Frame::none()
+                        .fill(BG_SURFACE)
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            crate::theme::BORDER_SUBTLE,
+                        ))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::same(12.0))
+                };
+
+                frame.show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut checked, "").changed() {
-                            if checked {
-                                state.selected_ids.insert(zip.id);
-                            } else {
-                                state.selected_ids.remove(&zip.id);
-                            }
+                            state
+                                .selection
+                                .handle_checkbox_toggle(&valid_ids, zip.id, checked, shift);
                         }
 
                         let is_sample_pack = zip
@@ -196,81 +340,91 @@ pub fn render_zip_cleanup(
                             .iter()
                             .any(|d| d.starts_with("APPS\\"));
 
-                        ui.vertical(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(zip_name).strong().size(14.0));
-                                if is_sample_pack {
-                                    status_pill(ui, "Sample Pack", ACCENT_PURPLE);
-                                } else if is_app_pkg {
-                                    status_pill(ui, "App Package", ACCENT_CYAN);
-                                }
-                                status_pill(
-                                    ui,
-                                    &format!(
-                                        "✓ {}/{} CRC32-verified",
-                                        zip.verified_count, zip.extracted_count
-                                    ),
-                                    ACCENT_EMERALD,
-                                );
-                                status_pill(ui, &format_bytes(zip.zip_size), ACCENT_CYAN);
-                                if !zip.non_audio_files.is_empty() {
+                        let info_resp = ui
+                            .vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(zip_name).strong().size(14.0));
+                                    if is_sample_pack {
+                                        status_pill(ui, "Sample Pack", ACCENT_PURPLE);
+                                    } else if is_app_pkg {
+                                        status_pill(ui, "App Package", ACCENT_CYAN);
+                                    }
                                     status_pill(
                                         ui,
                                         &format!(
-                                            "{} non-audio file(s) inside",
-                                            zip.non_audio_files.len()
+                                            "✓ {}/{} CRC32-verified",
+                                            zip.verified_count, zip.extracted_count
                                         ),
-                                        ACCENT_AMBER,
+                                        ACCENT_EMERALD,
+                                    );
+                                    status_pill(ui, &format_bytes(zip.zip_size), ACCENT_CYAN);
+                                    if !zip.non_audio_files.is_empty() {
+                                        status_pill(
+                                            ui,
+                                            &format!(
+                                                "{} non-audio file(s) inside",
+                                                zip.non_audio_files.len()
+                                            ),
+                                            ACCENT_AMBER,
+                                        );
+                                    }
+                                });
+
+                                ui.label(
+                                    RichText::new(format!("Source: {}", zip.zip_path))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+
+                                if !zip.extracted_destinations.is_empty() {
+                                    let prefix_label = if is_sample_pack || is_app_pkg {
+                                        "Extracted to:"
+                                    } else {
+                                        "Extracted to genres:"
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{prefix_label} {}",
+                                            zip.extracted_destinations.join(", ")
+                                        ))
+                                        .size(11.5)
+                                        .color(ACCENT_CYAN),
                                     );
                                 }
-                            });
 
-                            ui.label(
-                                RichText::new(format!("Source: {}", zip.zip_path))
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                            );
+                                if !zip.non_audio_files.is_empty() {
+                                    let preview: Vec<&str> = zip
+                                        .non_audio_files
+                                        .iter()
+                                        .take(4)
+                                        .map(String::as_str)
+                                        .collect();
+                                    let extra = zip.non_audio_files.len().saturating_sub(4);
+                                    let suffix = if extra > 0 {
+                                        format!(" (+{extra} more)")
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Non-audio items not extracted: {}{}",
+                                            preview.join(", "),
+                                            suffix
+                                        ))
+                                        .size(11.5)
+                                        .color(ACCENT_AMBER),
+                                    );
+                                }
+                            })
+                            .response
+                            .interact(egui::Sense::click())
+                            .on_hover_text("Click or Shift/Ctrl+click to highlight, then tick checkbox");
 
-                            if !zip.extracted_destinations.is_empty() {
-                                let prefix_label = if is_sample_pack || is_app_pkg {
-                                    "Extracted to:"
-                                } else {
-                                    "Extracted to genres:"
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{prefix_label} {}",
-                                        zip.extracted_destinations.join(", ")
-                                    ))
-                                    .size(11.5)
-                                    .color(ACCENT_CYAN),
-                                );
-                            }
-
-                            if !zip.non_audio_files.is_empty() {
-                                let preview: Vec<&str> = zip
-                                    .non_audio_files
-                                    .iter()
-                                    .take(4)
-                                    .map(String::as_str)
-                                    .collect();
-                                let extra = zip.non_audio_files.len().saturating_sub(4);
-                                let suffix = if extra > 0 {
-                                    format!(" (+{extra} more)")
-                                } else {
-                                    String::new()
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Non-audio items not extracted: {}{}",
-                                        preview.join(", "),
-                                        suffix
-                                    ))
-                                    .size(11.5)
-                                    .color(ACCENT_AMBER),
-                                );
-                            }
-                        });
+                        if info_resp.clicked() {
+                            state
+                                .selection
+                                .handle_row_click(&valid_ids, zip.id, shift, ctrl);
+                        }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if let Some(parent) = Path::new(&zip.zip_path).parent() {
@@ -280,7 +434,7 @@ pub fn render_zip_cleanup(
                             }
                             if ui.small_button("Keep").clicked() {
                                 engine.send(EngineCommand::KeepPendingZips { ids: vec![zip.id] });
-                                state.selected_ids.remove(&zip.id);
+                                state.selection.checked_ids.remove(&zip.id);
                             }
                             if ui
                                 .small_button(RichText::new("Recycle").color(ACCENT_AMBER))
@@ -290,7 +444,7 @@ pub fn render_zip_cleanup(
                                     ids: vec![zip.id],
                                     permanent: false,
                                 });
-                                state.selected_ids.remove(&zip.id);
+                                state.selection.checked_ids.remove(&zip.id);
                             }
                         });
                     });
@@ -329,7 +483,7 @@ pub fn render_zip_cleanup(
                             permanent: true,
                         });
                         for id in &ids {
-                            state.selected_ids.remove(id);
+                            state.selection.checked_ids.remove(id);
                         }
                         state.confirm_permanent_ids = None;
                     }

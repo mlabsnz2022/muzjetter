@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use crate::theme::{
     ACCENT_EMERALD, ACCENT_RED, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::dashboard::open_in_explorer;
+use crate::views::selection::MultiSelectState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiVerdictFilter {
@@ -41,7 +41,7 @@ pub struct AiDetectViewState {
     pub force_rescan: bool,
     pub filter: AiVerdictFilter,
     pub search: String,
-    pub selected_track_ids: BTreeSet<i64>,
+    pub selection: MultiSelectState,
     pub confirm_permanent_ids: Option<Vec<i64>>,
 }
 
@@ -52,7 +52,7 @@ impl Default for AiDetectViewState {
             force_rescan: false,
             filter: AiVerdictFilter::All,
             search: String::new(),
-            selected_track_ids: BTreeSet::new(),
+            selection: MultiSelectState::default(),
             confirm_permanent_ids: None,
         }
     }
@@ -73,10 +73,16 @@ pub fn render_ai_detect_tab(
 ) -> bool {
     let mut query_changed = false;
 
-    let visible_track_ids: BTreeSet<i64> = rows.iter().map(|r| r.track_id).collect();
-    state
-        .selected_track_ids
-        .retain(|id| visible_track_ids.contains(id));
+    let visible_track_ids: Vec<i64> = rows.iter().map(|r| r.track_id).collect();
+    state.selection.retain_visible(&visible_track_ids);
+    if !ui.ctx().wants_keyboard_input() {
+        if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            state.selection.toggle_highlighted_checked();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.selection.clear_highlight();
+        }
+    }
 
     // 1. Model & Scan Control Card
     card_frame().show(ui, |ui| {
@@ -251,22 +257,20 @@ pub fn render_ai_detect_tab(
     // 3. Multi-select Bulk Action Bar
     let selected_bytes: u64 = rows
         .iter()
-        .filter(|r| state.selected_track_ids.contains(&r.track_id))
+        .filter(|r| state.selection.is_checked(r.track_id))
         .map(|r| r.file_size)
         .sum();
-    let selected_vec: Vec<i64> = state.selected_track_ids.iter().copied().collect();
+    let selected_vec: Vec<i64> = state.selection.checked_ids.iter().copied().collect();
     let any_selected = !selected_vec.is_empty();
     let has_output_dir = config.output_dir.is_some();
 
     card_frame().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Select All").clicked() {
-                for r in rows {
-                    state.selected_track_ids.insert(r.track_id);
-                }
+                state.selection.select_all_checked(&visible_track_ids);
             }
             if ui.button("Select None").clicked() {
-                state.selected_track_ids.clear();
+                state.selection.clear_checked();
             }
 
             ui.separator();
@@ -282,6 +286,18 @@ pub fn render_ai_detect_tab(
                 } else {
                     TEXT_MUTED
                 }),
+            );
+            if !state.selection.highlighted_ids.is_empty() {
+                status_pill(
+                    ui,
+                    &format!("{} highlighted", state.selection.highlighted_ids.len()),
+                    TEXT_MUTED,
+                );
+            }
+            ui.label(
+                RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
             );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -307,7 +323,7 @@ pub fn render_ai_detect_tab(
                             ids: selected_vec.clone(),
                             permanent: false,
                         });
-                        state.selected_track_ids.clear();
+                        state.selection.clear_checked();
                     }
                 });
 
@@ -329,7 +345,7 @@ pub fn render_ai_detect_tab(
                         engine.send(EngineCommand::MoveTracksToAiFolder {
                             track_ids: selected_vec.clone(),
                         });
-                        state.selected_track_ids.clear();
+                        state.selection.clear_checked();
                     }
                 });
             });
@@ -339,12 +355,17 @@ pub fn render_ai_detect_tab(
     ui.add_space(6.0);
 
     // 4. Detection Results Table
-    let all_selected = !rows.is_empty() && state.selected_track_ids.len() == rows.len();
+    let all_selected = !visible_track_ids.is_empty()
+        && visible_track_ids
+            .iter()
+            .all(|id| state.selection.is_checked(*id));
+    let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
     card_frame().show(ui, |ui| {
         TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
+            .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(28.0))
             .column(Column::remainder().at_least(280.0))
@@ -358,11 +379,9 @@ pub fn render_ai_detect_tab(
                     let mut hdr_checked = all_selected;
                     if ui.checkbox(&mut hdr_checked, "").changed() {
                         if hdr_checked {
-                            for r in rows {
-                                state.selected_track_ids.insert(r.track_id);
-                            }
+                            state.selection.select_all_checked(&visible_track_ids);
                         } else {
-                            state.selected_track_ids.clear();
+                            state.selection.clear_checked();
                         }
                     }
                 });
@@ -389,15 +408,19 @@ pub fn render_ai_detect_tab(
                 body.rows(30.0, rows.len(), |mut row| {
                     let r = &rows[row.index()];
                     let is_playing_row = audio.current_track_id() == Some(r.track_id);
+                    row.set_selected(state.selection.is_highlighted(r.track_id));
+                    let mut row_click_handled = false;
 
                     row.col(|ui| {
-                        let mut checked = state.selected_track_ids.contains(&r.track_id);
+                        let mut checked = state.selection.is_checked(r.track_id);
                         if ui.checkbox(&mut checked, "").changed() {
-                            if checked {
-                                state.selected_track_ids.insert(r.track_id);
-                            } else {
-                                state.selected_track_ids.remove(&r.track_id);
-                            }
+                            state.selection.handle_checkbox_toggle(
+                                &visible_track_ids,
+                                r.track_id,
+                                checked,
+                                shift,
+                            );
+                            row_click_handled = true;
                         }
                     });
 
@@ -415,16 +438,32 @@ pub fn render_ai_detect_tab(
                                 .add(egui::Label::new(track_text).sense(egui::Sense::click()))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(if is_playing_row {
-                                    format!("Click to stop • {}", r.file_path)
+                                    format!(
+                                        "Click to stop • Shift/Ctrl+click to select • {}",
+                                        r.file_path
+                                    )
                                 } else {
-                                    format!("Click to play • {}", r.file_path)
+                                    format!(
+                                        "Click to play • Shift/Ctrl+click to select • {}",
+                                        r.file_path
+                                    )
                                 });
                             if resp.clicked() {
-                                audio.toggle_track(
-                                    r.track_id,
-                                    Path::new(&r.file_path),
-                                    r.duration_secs,
-                                );
+                                if shift || ctrl {
+                                    state.selection.handle_row_click(
+                                        &visible_track_ids,
+                                        r.track_id,
+                                        shift,
+                                        ctrl,
+                                    );
+                                } else {
+                                    audio.toggle_track(
+                                        r.track_id,
+                                        Path::new(&r.file_path),
+                                        r.duration_secs,
+                                    );
+                                }
+                                row_click_handled = true;
                             }
 
                             if is_playing_row {
@@ -432,20 +471,22 @@ pub fn render_ai_detect_tab(
                                 let pause_icon = if audio.is_paused() { "▶" } else { "||" };
                                 if ui.small_button(pause_icon).clicked() {
                                     audio.toggle_pause();
+                                    row_click_handled = true;
                                 }
                                 let total_secs = audio.total_duration().as_secs_f64().max(0.1);
                                 let mut pos_secs =
                                     audio.position().as_secs_f64().clamp(0.0, total_secs);
                                 ui.push_id(("ai_scrub", r.track_id), |ui| {
                                     ui.style_mut().spacing.slider_width = 150.0;
-                                    if ui
-                                        .add(
-                                            egui::Slider::new(&mut pos_secs, 0.0..=total_secs)
-                                                .show_value(false),
-                                        )
-                                        .changed()
-                                    {
+                                    let slider = ui.add(
+                                        egui::Slider::new(&mut pos_secs, 0.0..=total_secs)
+                                            .show_value(false),
+                                    );
+                                    if slider.changed() {
                                         audio.seek(Duration::from_secs_f64(pos_secs));
+                                    }
+                                    if slider.clicked() || slider.dragged() {
+                                        row_click_handled = true;
                                     }
                                 });
                                 ui.label(
@@ -516,6 +557,7 @@ pub fn render_ai_detect_tab(
                                 engine.send(EngineCommand::MoveTracksToAiFolder {
                                     track_ids: vec![r.track_id],
                                 });
+                                row_click_handled = true;
                             }
                         } else if already_ai_folder {
                             status_pill(ui, "In AI_GENERATED", ACCENT_RED);
@@ -523,9 +565,19 @@ pub fn render_ai_detect_tab(
                         if let Some(parent) = Path::new(&r.file_path).parent() {
                             if ui.small_button("📁").on_hover_text("Open folder").clicked() {
                                 open_in_explorer(parent);
+                                row_click_handled = true;
                             }
                         }
                     });
+
+                    if !row_click_handled && row.response().clicked() {
+                        state.selection.handle_row_click(
+                            &visible_track_ids,
+                            r.track_id,
+                            shift,
+                            ctrl,
+                        );
+                    }
                 });
             });
     });
@@ -596,7 +648,7 @@ pub fn render_ai_detect_tab(
                             permanent: true,
                         });
                         for id in &ids {
-                            state.selected_track_ids.remove(id);
+                            state.selection.checked_ids.remove(id);
                         }
                         state.confirm_permanent_ids = None;
                     }

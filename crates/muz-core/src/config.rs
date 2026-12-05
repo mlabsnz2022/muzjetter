@@ -4,10 +4,63 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use anyhow::{Context, Result};
+use chrono::Utc;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::db::normalize_db_path;
+
 pub const CURRENT_DISCLAIMER_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OutputSwitchBehavior {
+    #[default]
+    AskEveryTime,
+    SeparateLibraryPerFolder,
+    KeepCurrentDatabase,
+}
+
+impl OutputSwitchBehavior {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AskEveryTime => "Ask me every time (Recommended)",
+            Self::SeparateLibraryPerFolder => "Always use a separate database per Output Folder",
+            Self::KeepCurrentDatabase => "Always keep current database & add to it",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryProfile {
+    pub id: String,
+    pub name: String,
+    pub output_dir: PathBuf,
+    pub db_file: String,
+    pub watch_dir: Option<PathBuf>,
+    pub last_used_at: String,
+}
+
+fn default_active_library_id() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AmbiguousZipPolicy {
+    #[default]
+    AskBeforeExtracting,
+    DefaultToSamplePack,
+    AutoBestGuess,
+}
+
+impl AmbiguousZipPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AskBeforeExtracting => "Ask me before extracting (Recommended)",
+            Self::DefaultToSamplePack => "Default to Sample Pack (Safe)",
+            Self::AutoBestGuess => "Auto-guess best match",
+        }
+    }
+}
 
 /// Duplicate detection strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -37,12 +90,21 @@ pub struct AppConfig {
     pub auto_scan_enabled: bool,
     pub scan_interval_secs: u64,
     pub instant_watch_enabled: bool,
+    pub auto_watch_catchup_scan: bool,
     pub stability_delay_secs: u64,
     pub dry_run: bool,
     pub dedupe_mode: DedupeMode,
     pub delete_to_recycle_bin: bool,
     pub hide_loops_in_library: bool,
     pub copy_instead_of_move: bool,
+    pub pack_and_app_mode: bool,
+    pub ambiguous_zip_policy: AmbiguousZipPolicy,
+    pub custom_sample_pack_keywords: Vec<String>,
+    pub output_switch_behavior: OutputSwitchBehavior,
+    pub remember_watch_dir_per_library: bool,
+    #[serde(default = "default_active_library_id")]
+    pub active_library_id: String,
+    pub library_profiles: Vec<LibraryProfile>,
     pub disclaimer_accepted_version: u32,
     pub acknowledged_watch_dirs: Vec<String>,
     pub low_disk_warn_gb: f64,
@@ -60,12 +122,20 @@ impl Default for AppConfig {
             auto_scan_enabled: false,
             scan_interval_secs: 300,
             instant_watch_enabled: false,
+            auto_watch_catchup_scan: true,
             stability_delay_secs: 5,
             dry_run: false,
             dedupe_mode: DedupeMode::SizeAndBlake3,
             delete_to_recycle_bin: true,
             hide_loops_in_library: false,
             copy_instead_of_move: false,
+            pack_and_app_mode: false,
+            ambiguous_zip_policy: AmbiguousZipPolicy::AskBeforeExtracting,
+            custom_sample_pack_keywords: Vec::new(),
+            output_switch_behavior: OutputSwitchBehavior::AskEveryTime,
+            remember_watch_dir_per_library: false,
+            active_library_id: default_active_library_id(),
+            library_profiles: Vec::new(),
             disclaimer_accepted_version: 0,
             acknowledged_watch_dirs: Vec::new(),
             low_disk_warn_gb: 10.0,
@@ -153,6 +223,128 @@ impl AppConfig {
         Self::data_dir().join("catalog.db")
     }
 
+    pub fn db_path_for_profile(profile: &LibraryProfile) -> PathBuf {
+        Self::data_dir().join(&profile.db_file)
+    }
+
+    /// Returns the active library's SQLite path (defaults to `catalog.db`).
+    pub fn active_db_path(&self) -> PathBuf {
+        if let Some(p) = self
+            .library_profiles
+            .iter()
+            .find(|p| p.id == self.active_library_id)
+        {
+            Self::db_path_for_profile(p)
+        } else {
+            Self::db_path()
+        }
+    }
+
+    /// Ensures the current `output_dir` is registered as the default `"default"` library profile
+    /// when `library_profiles` is still empty.
+    pub fn ensure_default_library_profile(&mut self) {
+        if self.active_library_id.is_empty() {
+            self.active_library_id = default_active_library_id();
+        }
+        if self.library_profiles.is_empty() {
+            if let Some(ref out_dir) = self.output_dir {
+                let name = folder_display_name(out_dir, "Default Library");
+                self.library_profiles.push(LibraryProfile {
+                    id: default_active_library_id(),
+                    name,
+                    output_dir: out_dir.clone(),
+                    db_file: "catalog.db".to_string(),
+                    watch_dir: self.watch_dir.clone(),
+                    last_used_at: Utc::now().to_rfc3339(),
+                });
+            }
+        }
+    }
+
+    pub fn find_profile_by_output_dir(&self, dir: &Path) -> Option<&LibraryProfile> {
+        let target = normalize_db_path(dir);
+        self.library_profiles
+            .iter()
+            .find(|p| normalize_db_path(&p.output_dir) == target)
+    }
+
+    pub fn make_library_db_rel_path(output_dir: &Path) -> String {
+        let norm = normalize_db_path(output_dir);
+        let hash_hex = blake3::hash(norm.as_bytes()).to_hex().to_string();
+        let short_hash = &hash_hex[..8];
+        let raw_name = folder_display_name(output_dir, "library");
+        let slug: String = raw_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = slug.trim_matches('_');
+        let clean_slug = if trimmed.is_empty() { "library" } else { trimmed };
+        format!("libraries/{clean_slug}_{short_hash}.db")
+    }
+
+    /// Creates or activates a library profile for `output_dir` and returns the resolved profile.
+    pub fn activate_profile_for_output_dir(&mut self, output_dir: &Path) -> LibraryProfile {
+        self.ensure_default_library_profile();
+
+        if self.remember_watch_dir_per_library {
+            if let Some(cur) = self
+                .library_profiles
+                .iter_mut()
+                .find(|p| p.id == self.active_library_id)
+            {
+                cur.watch_dir = self.watch_dir.clone();
+            }
+        }
+
+        let target_norm = normalize_db_path(output_dir);
+        if let Some(existing) = self
+            .library_profiles
+            .iter_mut()
+            .find(|p| normalize_db_path(&p.output_dir) == target_norm)
+        {
+            existing.last_used_at = Utc::now().to_rfc3339();
+            let cloned = existing.clone();
+            self.active_library_id = cloned.id.clone();
+            self.output_dir = Some(cloned.output_dir.clone());
+            if self.remember_watch_dir_per_library {
+                if let Some(ref remembered_w) = cloned.watch_dir {
+                    self.watch_dir = Some(remembered_w.clone());
+                }
+            }
+            return cloned;
+        }
+
+        let norm_hash = blake3::hash(target_norm.as_bytes()).to_hex().to_string();
+        let id = format!("lib_{}", &norm_hash[..8]);
+        let db_file = if self.library_profiles.is_empty() {
+            "catalog.db".to_string()
+        } else {
+            Self::make_library_db_rel_path(output_dir)
+        };
+        let profile = LibraryProfile {
+            id: id.clone(),
+            name: folder_display_name(output_dir, "Library"),
+            output_dir: output_dir.to_path_buf(),
+            db_file,
+            watch_dir: if self.remember_watch_dir_per_library {
+                self.watch_dir.clone()
+            } else {
+                None
+            },
+            last_used_at: Utc::now().to_rfc3339(),
+        };
+        self.library_profiles.push(profile.clone());
+        self.active_library_id = id;
+        self.output_dir = Some(output_dir.to_path_buf());
+        profile
+    }
+
     /// Loads config from disk or writes and returns defaults if missing.
     pub fn load() -> Result<Self> {
         let path = Self::config_path();
@@ -168,7 +360,7 @@ impl AppConfig {
         if cfg.genre_aliases.is_empty() {
             cfg.genre_aliases = default_genre_aliases();
         }
-        if cfg.scan_interval_secs < 10 {
+        if cfg.scan_interval_secs > 0 && cfg.scan_interval_secs < 10 {
             cfg.scan_interval_secs = 10;
         }
         if cfg.low_disk_critical_gb < 0.2 {
@@ -222,6 +414,15 @@ fn copy_dir_non_destructive(src: &Path, dst: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn folder_display_name(path: &Path, fallback: &str) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 #[cfg(test)]
