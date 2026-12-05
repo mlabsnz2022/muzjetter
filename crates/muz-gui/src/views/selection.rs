@@ -12,10 +12,11 @@ pub struct MultiSelectState {
     pub checked_ids: BTreeSet<i64>,
     pub highlighted_ids: BTreeSet<i64>,
     pub anchor_id: Option<i64>,
+    pub cursor_id: Option<i64>,
 }
 
 impl MultiSelectState {
-    /// Prunes checked, highlighted, and anchor IDs so hidden rows are never acted on.
+    /// Prunes checked, highlighted, anchor, and cursor IDs so hidden rows are never acted on.
     pub fn retain_visible(&mut self, visible_ids: &[i64]) {
         let visible: BTreeSet<i64> = visible_ids.iter().copied().collect();
         self.checked_ids.retain(|id| visible.contains(id));
@@ -23,6 +24,11 @@ impl MultiSelectState {
         if let Some(anchor) = self.anchor_id {
             if !visible.contains(&anchor) {
                 self.anchor_id = None;
+            }
+        }
+        if let Some(cursor) = self.cursor_id {
+            if !visible.contains(&cursor) {
+                self.cursor_id = None;
             }
         }
     }
@@ -48,6 +54,91 @@ impl MultiSelectState {
     pub fn clear_highlight(&mut self) {
         self.highlighted_ids.clear();
         self.anchor_id = None;
+        self.cursor_id = None;
+    }
+
+    pub fn focused_id(&self) -> Option<i64> {
+        self.cursor_id
+            .or(self.anchor_id)
+            .or_else(|| self.highlighted_ids.iter().next().copied())
+    }
+
+    /// Steps focus up or down in `visible_ids` (used for arrow keys / W / S navigation),
+    /// returning `(new_index, new_id)` if `visible_ids` is non-empty.
+    pub fn step_focus(
+        &mut self,
+        visible_ids: &[i64],
+        delta: isize,
+        extend_shift: bool,
+    ) -> Option<(usize, i64)> {
+        if visible_ids.is_empty() {
+            return None;
+        }
+        let cur_idx = self
+            .focused_id()
+            .and_then(|fid| visible_ids.iter().position(|&id| id == fid));
+        let next_idx = match cur_idx {
+            Some(i) => (i as isize + delta).clamp(0, visible_ids.len() as isize - 1) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    visible_ids.len() - 1
+                }
+            }
+        };
+        let next_id = visible_ids[next_idx];
+        self.apply_focus_move(visible_ids, next_idx, next_id, extend_shift);
+        Some((next_idx, next_id))
+    }
+
+    /// Jumps focus to start (`to_end = false`) or end (`to_end = true`) of `visible_ids`.
+    pub fn jump_focus(
+        &mut self,
+        visible_ids: &[i64],
+        to_end: bool,
+        extend_shift: bool,
+    ) -> Option<(usize, i64)> {
+        if visible_ids.is_empty() {
+            return None;
+        }
+        let next_idx = if to_end { visible_ids.len() - 1 } else { 0 };
+        let next_id = visible_ids[next_idx];
+        self.apply_focus_move(visible_ids, next_idx, next_id, extend_shift);
+        Some((next_idx, next_id))
+    }
+
+    fn apply_focus_move(
+        &mut self,
+        visible_ids: &[i64],
+        target_idx: usize,
+        target_id: i64,
+        extend_shift: bool,
+    ) {
+        if extend_shift {
+            let anchor_idx = self
+                .anchor_id
+                .and_then(|aid| visible_ids.iter().position(|&id| id == aid))
+                .unwrap_or(target_idx);
+            let (lo, hi) = if anchor_idx <= target_idx {
+                (anchor_idx, target_idx)
+            } else {
+                (target_idx, anchor_idx)
+            };
+            self.highlighted_ids.clear();
+            for &id in &visible_ids[lo..=hi] {
+                self.highlighted_ids.insert(id);
+            }
+            if self.anchor_id.is_none() {
+                self.anchor_id = Some(target_id);
+            }
+            self.cursor_id = Some(target_id);
+        } else {
+            self.highlighted_ids.clear();
+            self.highlighted_ids.insert(target_id);
+            self.anchor_id = Some(target_id);
+            self.cursor_id = Some(target_id);
+        }
     }
 
     /// Handles plain, Ctrl, Shift, or Ctrl+Shift clicks on a visible row.
@@ -81,15 +172,18 @@ impl MultiSelectState {
             if self.anchor_id.is_none() {
                 self.anchor_id = Some(clicked_id);
             }
+            self.cursor_id = Some(clicked_id);
         } else if ctrl {
             if !self.highlighted_ids.remove(&clicked_id) {
                 self.highlighted_ids.insert(clicked_id);
             }
             self.anchor_id = Some(clicked_id);
+            self.cursor_id = Some(clicked_id);
         } else {
             self.highlighted_ids.clear();
             self.highlighted_ids.insert(clicked_id);
             self.anchor_id = Some(clicked_id);
+            self.cursor_id = Some(clicked_id);
         }
     }
 
@@ -244,5 +338,33 @@ mod tests {
         assert_eq!(sel.checked_ids, BTreeSet::from([100]));
         assert_eq!(sel.highlighted_ids, BTreeSet::from([200]));
         assert_eq!(sel.anchor_id, None);
+    }
+
+    #[test]
+    fn step_and_jump_focus_support_keyboard_navigation_and_shift_range() {
+        let visible = [10, 20, 30, 40, 50];
+        let mut sel = MultiSelectState::default();
+
+        // First step down starts at index 0
+        assert_eq!(sel.step_focus(&visible, 1, false), Some((0, 10)));
+        assert_eq!(sel.step_focus(&visible, 1, false), Some((1, 20)));
+        assert_eq!(sel.focused_id(), Some(20));
+
+        // Shift+Down twice extends from anchor 20 to 40
+        assert_eq!(sel.step_focus(&visible, 1, true), Some((2, 30)));
+        assert_eq!(sel.step_focus(&visible, 1, true), Some((3, 40)));
+        assert_eq!(sel.highlighted_ids, BTreeSet::from([20, 30, 40]));
+
+        // Shift+Up shrinks back to 20..=30
+        assert_eq!(sel.step_focus(&visible, -1, true), Some((2, 30)));
+        assert_eq!(sel.highlighted_ids, BTreeSet::from([20, 30]));
+
+        // Jump to end with Shift extends to 50
+        assert_eq!(sel.jump_focus(&visible, true, true), Some((4, 50)));
+        assert_eq!(sel.highlighted_ids, BTreeSet::from([20, 30, 40, 50]));
+
+        // Plain jump to start collapses highlight onto 10
+        assert_eq!(sel.jump_focus(&visible, false, false), Some((0, 10)));
+        assert_eq!(sel.highlighted_ids, BTreeSet::from([10]));
     }
 }

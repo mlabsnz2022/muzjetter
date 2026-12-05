@@ -111,6 +111,11 @@ pub struct AppConfig {
     pub low_disk_critical_gb: f64,
     pub audio_output_device: Option<String>,
     pub audio_volume: f32,
+    pub pinned_genre_pills: Vec<String>,
+    pub group_genres_by_family: bool,
+    pub auto_play_on_nav: bool,
+    pub needle_drop_preview: bool,
+    pub recent_assigned_genres: Vec<String>,
     pub genre_aliases: BTreeMap<String, String>,
 }
 
@@ -142,6 +147,11 @@ impl Default for AppConfig {
             low_disk_critical_gb: 2.0,
             audio_output_device: None,
             audio_volume: 0.85,
+            pinned_genre_pills: Vec::new(),
+            group_genres_by_family: false,
+            auto_play_on_nav: false,
+            needle_drop_preview: false,
+            recent_assigned_genres: Vec::new(),
             genre_aliases: default_genre_aliases(),
         }
     }
@@ -343,6 +353,20 @@ impl AppConfig {
         self.active_library_id = id;
         self.output_dir = Some(output_dir.to_path_buf());
         profile
+    }
+
+    pub fn record_recent_genre(&mut self, genre: &str) {
+        let trimmed = genre.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("UNKNOWN")
+            || trimmed.eq_ignore_ascii_case("DUPES")
+        {
+            return;
+        }
+        self.recent_assigned_genres
+            .retain(|g| !g.eq_ignore_ascii_case(trimmed));
+        self.recent_assigned_genres.insert(0, trimmed.to_string());
+        self.recent_assigned_genres.truncate(6);
     }
 
     /// Loads config from disk or writes and returns defaults if missing.

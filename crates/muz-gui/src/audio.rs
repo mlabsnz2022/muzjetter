@@ -17,6 +17,7 @@ pub struct AudioPlayer {
     fallback_duration_secs: Option<f64>,
     total_duration: Duration,
     is_paused: bool,
+    muted: bool,
     last_error: Option<String>,
 }
 
@@ -32,6 +33,7 @@ impl AudioPlayer {
             fallback_duration_secs: None,
             total_duration: Duration::from_secs(1),
             is_paused: false,
+            muted: false,
             last_error: None,
         }
     }
@@ -92,8 +94,19 @@ impl AudioPlayer {
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
         if let Some(ref sink) = self.sink {
-            sink.set_volume(self.volume);
+            sink.set_volume(if self.muted { 0.0 } else { self.volume });
         }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        if let Some(ref sink) = self.sink {
+            sink.set_volume(if self.muted { 0.0 } else { self.volume });
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted
     }
 
     pub fn toggle_track(&mut self, track_id: i64, path: &Path, fallback_duration_secs: Option<f64>) {
@@ -102,6 +115,23 @@ impl AudioPlayer {
             return;
         }
         self.start_track(track_id, path, fallback_duration_secs);
+    }
+
+    /// Always starts playback of `track_id`, optionally jumping to 25% ("needle-drop") for tracks > 20s.
+    pub fn play_track(
+        &mut self,
+        track_id: i64,
+        path: &Path,
+        fallback_duration_secs: Option<f64>,
+        needle_drop_25: bool,
+    ) {
+        self.start_track(track_id, path, fallback_duration_secs);
+        if needle_drop_25
+            && self.current_track_id == Some(track_id)
+            && self.total_duration > Duration::from_secs(20)
+        {
+            self.seek_fraction(0.25);
+        }
     }
 
     fn start_track(&mut self, track_id: i64, path: &Path, fallback_duration_secs: Option<f64>) {
@@ -168,7 +198,7 @@ impl AudioPlayer {
             }
         };
 
-        sink.set_volume(self.volume);
+        sink.set_volume(if self.muted { 0.0 } else { self.volume });
         sink.append(decoder);
         sink.play();
 
@@ -233,6 +263,25 @@ impl AudioPlayer {
         if let Err(err) = sink.try_seek(clamped) {
             self.last_error = Some(format!("Seek not supported on this track: {err}"));
         }
+    }
+
+    pub fn seek_relative(&mut self, delta_secs: f64) {
+        if self.sink.is_none() {
+            return;
+        }
+        let cur = self.position().as_secs_f64();
+        let max_s = self.total_duration.as_secs_f64().max(0.0);
+        let next = (cur + delta_secs).clamp(0.0, max_s);
+        self.seek(Duration::from_secs_f64(next));
+    }
+
+    pub fn seek_fraction(&mut self, frac: f64) {
+        if self.sink.is_none() {
+            return;
+        }
+        let clamped = frac.clamp(0.0, 0.99);
+        let target_secs = self.total_duration.as_secs_f64() * clamped;
+        self.seek(Duration::from_secs_f64(target_secs));
     }
 
     pub fn stop(&mut self) {

@@ -1878,3 +1878,120 @@ fn multi_library_db_switch_isolates_tracks_and_preserves_each_library() {
     assert_eq!(tracks_a.len(), 1);
     assert_eq!(tracks_a[0].genre, "Techno");
 }
+
+#[test]
+fn multi_genre_filter_and_exclude_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("tech_house_cut.mp3"),
+        Some("Tech House"),
+        Some("Groove"),
+        Some("Roller"),
+        0x91,
+    );
+    write_synthetic_mp3(
+        &watch.join("techno_cut.mp3"),
+        Some("Techno"),
+        Some("Warehouse"),
+        Some("Strobe"),
+        0x92,
+    );
+    write_synthetic_mp3(
+        &watch.join("dnb_cut.mp3"),
+        Some("Drum & Bass"),
+        Some("Break"),
+        Some("Amen"),
+        0x93,
+    );
+
+    let mut cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    // 1. Single-genre filter
+    let single = db
+        .list_tracks_filtered_multi(
+            TrackFilter::All,
+            "",
+            &["Techno".to_string()],
+            false,
+            false,
+            100,
+        )
+        .unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].genre, "Techno");
+
+    // 2. Multi-genre OR filter
+    let multi = db
+        .list_tracks_filtered_multi(
+            TrackFilter::All,
+            "",
+            &["Tech House".to_string(), "Techno".to_string()],
+            false,
+            false,
+            100,
+        )
+        .unwrap();
+    assert_eq!(multi.len(), 2);
+    assert!(multi.iter().any(|t| t.genre == "Tech House"));
+    assert!(multi.iter().any(|t| t.genre == "Techno"));
+
+    // 3. Inverted exclude filter (NOT IN)
+    let excluded = db
+        .list_tracks_filtered_multi(
+            TrackFilter::All,
+            "",
+            &["Techno".to_string()],
+            true,
+            false,
+            100,
+        )
+        .unwrap();
+    assert_eq!(excluded.len(), 2);
+    assert!(excluded.iter().all(|t| t.genre != "Techno"));
+    assert!(excluded.iter().any(|t| t.genre == "Tech House"));
+    assert!(excluded.iter().any(|t| t.genre == "Drum & Bass"));
+
+    // 4. Empty genre filter returns all tracks even when exclude flag is true
+    let all = db
+        .list_tracks_filtered_multi(TrackFilter::All, "", &[], true, false, 100)
+        .unwrap();
+    assert_eq!(all.len(), 3);
+
+    // 5. Recent genre helper deduplicates (case-insensitive) and caps at 6 entries
+    for genre in [
+        "House",
+        "Techno",
+        "Trance",
+        "Breaks",
+        "Ambient",
+        "Dubstep",
+        "Drum & Bass",
+        "techno",
+    ] {
+        cfg.record_recent_genre(genre);
+    }
+    assert_eq!(cfg.recent_assigned_genres.len(), 6);
+    assert_eq!(cfg.recent_assigned_genres[0], "techno");
+    assert_eq!(cfg.recent_assigned_genres[1], "Drum & Bass");
+    assert!(!cfg
+        .recent_assigned_genres
+        .iter()
+        .skip(1)
+        .any(|g| g.eq_ignore_ascii_case("Techno")));
+}

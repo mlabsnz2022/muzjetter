@@ -683,6 +683,22 @@ impl CatalogDb {
         hide_loops: bool,
         limit: usize,
     ) -> Result<Vec<TrackRecord>> {
+        let slice: Vec<String> = genre_filter
+            .filter(|s| !s.is_empty())
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default();
+        self.list_tracks_filtered_multi(filter, search, &slice, false, hide_loops, limit)
+    }
+
+    pub fn list_tracks_filtered_multi(
+        &self,
+        filter: TrackFilter,
+        search: &str,
+        genre_filters: &[String],
+        exclude_genres: bool,
+        hide_loops: bool,
+        limit: usize,
+    ) -> Result<Vec<TrackRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut sql = String::from("SELECT * FROM tracks WHERE 1=1");
         let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -698,9 +714,21 @@ impl CatalogDb {
             sql.push_str(EXCLUDE_LOOPS_SQL);
         }
 
-        if let Some(g) = genre_filter.filter(|s| !s.is_empty()) {
-            sql.push_str(" AND genre = ?");
-            bind_vals.push(rusqlite::types::Value::Text(g.to_string()));
+        let clean_genres: Vec<&str> = genre_filters
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !clean_genres.is_empty() {
+            let placeholders = vec!["?"; clean_genres.len()].join(", ");
+            if exclude_genres {
+                sql.push_str(&format!(" AND genre NOT IN ({placeholders})"));
+            } else {
+                sql.push_str(&format!(" AND genre IN ({placeholders})"));
+            }
+            for g in clean_genres {
+                bind_vals.push(rusqlite::types::Value::Text(g.to_string()));
+            }
         }
 
         let trimmed_search = search.trim();

@@ -29,7 +29,7 @@ pub fn render_zip_cleanup(
     state.selection.retain_visible(&valid_ids);
 
     if !ui.ctx().wants_keyboard_input() {
-        if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::X)) {
             state.selection.toggle_highlighted_checked();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -425,6 +425,49 @@ pub fn render_zip_cleanup(
                                 .selection
                                 .handle_row_click(&valid_ids, zip.id, shift, ctrl);
                         }
+                        info_resp.context_menu(|ui| {
+                            if ui
+                                .button(RichText::new("🗑 Move ZIP to Recycle Bin").color(ACCENT_AMBER))
+                                .clicked()
+                            {
+                                engine.send(EngineCommand::DeletePendingZips {
+                                    ids: vec![zip.id],
+                                    permanent: false,
+                                });
+                                state.selection.checked_ids.remove(&zip.id);
+                                ui.close_menu();
+                            }
+                            if ui.button("✓ Keep ZIP (Remove from Queue)").clicked() {
+                                engine.send(EngineCommand::KeepPendingZips { ids: vec![zip.id] });
+                                state.selection.checked_ids.remove(&zip.id);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(RichText::new("Delete ZIP Permanently…").color(ACCENT_RED))
+                                .clicked()
+                            {
+                                state.confirm_permanent_ids = Some(vec![zip.id]);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if let Some(parent) = Path::new(&zip.zip_path).parent() {
+                                if ui.button("📁 Show Source ZIP in Explorer").clicked() {
+                                    open_in_explorer(parent);
+                                    ui.close_menu();
+                                }
+                            }
+                            if let Some(first_dest) = zip.extracted_destinations.first() {
+                                if let Some(ref out_dir) = config.output_dir {
+                                    let dest_dir = out_dir.join(first_dest);
+                                    if dest_dir.exists()
+                                        && ui.button("📂 Open Extracted Folder").clicked()
+                                    {
+                                        open_in_explorer(&dest_dir);
+                                        ui.close_menu();
+                                    }
+                                }
+                            }
+                        });
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if let Some(parent) = Path::new(&zip.zip_path).parent() {

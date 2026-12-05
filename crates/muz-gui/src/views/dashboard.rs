@@ -8,14 +8,19 @@ use muz_core::{
 
 use crate::theme::{
     card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
-    ACCENT_PURPLE, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT,
+    TEXT_PRIMARY,
 };
+use crate::views::genre_ui::group_genres_by_family;
 
 pub enum DashboardAction {
     None,
-    OpenGenreInLibrary(String),
+    OpenGenresInLibrary(Vec<String>),
     OpenLibraryFilter(TrackFilter),
     OpenZipCleanup,
+    OpenReGenreForGenre(String),
+    OpenAiDetectForGenre(String),
+    ToggleGroupByFamily,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -41,7 +46,7 @@ pub fn render_dashboard(
             );
             ui.label(
                 RichText::new(
-                    "Select a Watch Folder (your music downloads) and an Output Folder in the top bar, then click Scan Now or enable Auto-Scan.",
+                    "Select a Watch Folder (your music downloads) and an Output Folder in the top bar, then click Scan Now or enable Auto-Watch.",
                 )
                 .color(TEXT_MUTED),
             );
@@ -115,6 +120,26 @@ pub fn render_dashboard(
                             open_in_explorer(out);
                         }
                     }
+                    let fam_on = config.group_genres_by_family;
+                    let fam_btn = egui::Button::new(if fam_on {
+                        RichText::new("🌳 Families").strong().color(TEXT_ON_ACCENT)
+                    } else {
+                        RichText::new("🌳 Families").color(TEXT_MUTED)
+                    })
+                    .fill(if fam_on { ACCENT_CYAN } else { BG_ELEVATED })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if fam_on { ACCENT_CYAN } else { BORDER_SUBTLE },
+                    ));
+                    if ui
+                        .add(fam_btn)
+                        .on_hover_text(
+                            "Virtual UI grouping by Genre Family (keeps flat genre folders untouched on disk)",
+                        )
+                        .clicked()
+                    {
+                        action = DashboardAction::ToggleGroupByFamily;
+                    }
                 });
             });
             ui.separator();
@@ -130,36 +155,53 @@ pub fn render_dashboard(
                     .id_salt("dashboard_genres_scroll")
                     .max_height(380.0)
                     .show(ui, |ui| {
-                        for g in genres {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_label(false, RichText::new(&g.genre).strong())
-                                    .on_hover_text("Click to filter Library by this genre")
-                                    .clicked()
-                                {
-                                    action = DashboardAction::OpenGenreInLibrary(g.genre.clone());
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if let Some(ref out) = config.output_dir {
-                                            let folder = out.join(&g.genre);
-                                            if ui
-                                                .small_button("📁")
-                                                .on_hover_text(format!("Open {}", folder.display()))
-                                                .clicked()
-                                            {
-                                                open_in_explorer(&folder);
-                                            }
-                                        }
-                                        status_pill(
-                                            ui,
-                                            &format!("{} track{}", g.count, if g.count == 1 { "" } else { "s" }),
-                                            ACCENT_CYAN,
+                        if config.group_genres_by_family {
+                            let families = group_genres_by_family(genres);
+                            let default_open = families.len() <= 4;
+                            for (family_name, total_tracks, items) in families {
+                                let all_subgenres: Vec<String> =
+                                    items.iter().map(|i| i.genre.clone()).collect();
+                                egui::CollapsingHeader::new(
+                                    RichText::new(format!(
+                                        "{family_name} ({total_tracks} track{} across {})",
+                                        if total_tracks == 1 { "" } else { "s" },
+                                        items.len()
+                                    ))
+                                    .strong()
+                                    .color(ACCENT_CYAN),
+                                )
+                                .id_salt(("genre_family", family_name))
+                                .default_open(default_open)
+                                .show(ui, |ui| {
+                                    if ui
+                                        .small_button(format!(
+                                            "Filter all {family_name} ({total_tracks}) in LIBRARY"
+                                        ))
+                                        .clicked()
+                                    {
+                                        action = DashboardAction::OpenGenresInLibrary(
+                                            all_subgenres.clone(),
                                         );
-                                    },
+                                    }
+                                    for g in &items {
+                                        render_genre_row(
+                                            ui,
+                                            g,
+                                            config.output_dir.as_deref(),
+                                            &mut action,
+                                        );
+                                    }
+                                });
+                            }
+                        } else {
+                            for g in genres {
+                                render_genre_row(
+                                    ui,
+                                    g,
+                                    config.output_dir.as_deref(),
+                                    &mut action,
                                 );
-                            });
+                            }
                         }
                     });
             }
@@ -267,6 +309,63 @@ fn kpi_card(
     if resp.clicked() {
         on_click();
     }
+}
+
+fn render_genre_row(
+    ui: &mut Ui,
+    g: &GenreCount,
+    output_dir: Option<&Path>,
+    action: &mut DashboardAction,
+) {
+    ui.horizontal(|ui| {
+        let lbl_resp = ui
+            .selectable_label(false, RichText::new(&g.genre).strong())
+            .on_hover_text("Click to filter Library • Right-click for actions");
+        if lbl_resp.clicked() {
+            *action = DashboardAction::OpenGenresInLibrary(vec![g.genre.clone()]);
+        }
+        lbl_resp.context_menu(|ui| {
+            if ui.button("🎵 Filter in LIBRARY").clicked() {
+                *action = DashboardAction::OpenGenresInLibrary(vec![g.genre.clone()]);
+                ui.close_menu();
+            }
+            if let Some(out) = output_dir {
+                let folder = out.join(&g.genre);
+                if ui.button("📁 Open Genre Folder").clicked() {
+                    open_in_explorer(&folder);
+                    ui.close_menu();
+                }
+            }
+            if !g.genre.eq_ignore_ascii_case("DUPES") {
+                if ui.button("▶ Analyze Genre in Re-genre Lab").clicked() {
+                    *action = DashboardAction::OpenReGenreForGenre(g.genre.clone());
+                    ui.close_menu();
+                }
+                if ui.button("🤖 Scan Genre in AI Detector").clicked() {
+                    *action = DashboardAction::OpenAiDetectForGenre(g.genre.clone());
+                    ui.close_menu();
+                }
+            }
+        });
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(out) = output_dir {
+                let folder = out.join(&g.genre);
+                if ui
+                    .small_button("📁")
+                    .on_hover_text(format!("Open {}", folder.display()))
+                    .clicked()
+                {
+                    open_in_explorer(&folder);
+                }
+            }
+            status_pill(
+                ui,
+                &format!("{} track{}", g.count, if g.count == 1 { "" } else { "s" }),
+                ACCENT_CYAN,
+            );
+        });
+    });
 }
 
 pub fn open_in_explorer(path: &Path) {

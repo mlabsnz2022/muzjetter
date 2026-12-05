@@ -1,5 +1,6 @@
 pub mod ai_detect_tab;
 pub mod dashboard;
+pub mod genre_ui;
 pub mod library;
 pub mod regene_tab;
 pub mod selection;

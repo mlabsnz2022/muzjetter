@@ -8,8 +8,9 @@ use muz_core::{
     is_watch_dir_acknowledged, normalize_db_path, ActivityRecord, AiDetectionCounts,
     AiDetectionRow, AiVerdict, AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats,
     DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount,
-    OutputSwitchBehavior, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, RiskLevel, TaskKind,
-    TaskProgress, TrackRecord, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION,
+    OutputSwitchBehavior, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, ReGenreScope,
+    RiskLevel, TaskKind, TaskProgress, TrackRecord, WatchFolderSafetyReport,
+    CURRENT_DISCLAIMER_VERSION,
 };
 
 use crate::audio::AudioPlayer;
@@ -200,21 +201,19 @@ impl MuzJetterApp {
 
     fn refresh_tracks_only(&mut self) {
         let hide_loops = self.config.hide_loops_in_library;
-        if hide_loops
-            && self
-                .library_state
-                .genre_filter
-                .as_deref()
-                .is_some_and(|g| g.eq_ignore_ascii_case("loops"))
-        {
-            self.library_state.genre_filter = None;
+        if hide_loops {
+            self.library_state
+                .genre_filters
+                .retain(|g| !g.eq_ignore_ascii_case("loops"));
         }
+        let filters: Vec<String> = self.library_state.genre_filters.iter().cloned().collect();
         self.tracks = self
             .db
-            .list_tracks_filtered(
+            .list_tracks_filtered_multi(
                 self.library_state.filter,
                 &self.library_state.search,
-                self.library_state.genre_filter.as_deref(),
+                &filters,
+                self.library_state.exclude_genre_filters,
                 hide_loops,
                 10_000,
             )
@@ -825,8 +824,11 @@ impl MuzJetterApp {
                     }
                 }
 
-                // 3. Ambiguous / Pending ZIP Cleanup Alert Pills
-                if !self.pending_zips.is_empty() || !self.ambiguous_zips.is_empty() {
+                // 3. Mute Indicator & Ambiguous / Pending ZIP Cleanup Alert Pills
+                if self.audio.is_muted()
+                    || !self.pending_zips.is_empty()
+                    || !self.ambiguous_zips.is_empty()
+                {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !self.pending_zips.is_empty()
                             && ui
@@ -855,6 +857,18 @@ impl MuzJetterApp {
                                 .clicked()
                         {
                             self.active_tab = ActiveTab::ZipCleanup;
+                        }
+                        if self.audio.is_muted()
+                            && ui
+                                .button(
+                                    RichText::new("🔇 Muted (M)")
+                                        .strong()
+                                        .color(ACCENT_AMBER),
+                                )
+                                .on_hover_text("Click or press M to unmute preview audio")
+                                .clicked()
+                        {
+                            self.audio.toggle_mute();
                         }
                     });
                 }
@@ -1374,20 +1388,36 @@ impl eframe::App for MuzJetterApp {
                     );
                     match action {
                         DashboardAction::None => {}
-                        DashboardAction::OpenGenreInLibrary(genre) => {
+                        DashboardAction::OpenGenresInLibrary(genres) => {
                             self.library_state.filter = muz_core::TrackFilter::Sorted;
-                            self.library_state.genre_filter = Some(genre);
+                            self.library_state.genre_filters = genres.into_iter().collect();
+                            self.library_state.exclude_genre_filters = false;
                             self.refresh_tracks_only();
                             self.active_tab = ActiveTab::Library;
                         }
                         DashboardAction::OpenLibraryFilter(f) => {
                             self.library_state.filter = f;
-                            self.library_state.genre_filter = None;
+                            self.library_state.genre_filters.clear();
+                            self.library_state.exclude_genre_filters = false;
                             self.refresh_tracks_only();
                             self.active_tab = ActiveTab::Library;
                         }
                         DashboardAction::OpenZipCleanup => {
                             self.active_tab = ActiveTab::ZipCleanup;
+                        }
+                        DashboardAction::OpenReGenreForGenre(genre) => {
+                            self.regene_state.scope = ReGenreScope::Genre(genre);
+                            self.active_tab = ActiveTab::ReGenre;
+                        }
+                        DashboardAction::OpenAiDetectForGenre(genre) => {
+                            self.ai_state.scope = ReGenreScope::Genre(genre);
+                            self.active_tab = ActiveTab::AiDetector;
+                        }
+                        DashboardAction::ToggleGroupByFamily => {
+                            self.config.group_genres_by_family =
+                                !self.config.group_genres_by_family;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
                         }
                     }
                 }
@@ -1405,9 +1435,9 @@ impl eframe::App for MuzJetterApp {
                     let is_rescanning_db = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::RescanningDb));
-                    if render_library(
+                    let outcome = render_library(
                         ui,
-                        &self.config,
+                        &mut self.config,
                         &self.tracks,
                         &self.genres,
                         &self.ai_badges,
@@ -1415,7 +1445,12 @@ impl eframe::App for MuzJetterApp {
                         &mut self.library_state,
                         &mut self.audio,
                         &self.engine,
-                    ) {
+                    );
+                    if outcome.config_changed {
+                        self.engine
+                            .send(EngineCommand::UpdateConfig(self.config.clone()));
+                    }
+                    if outcome.query_changed {
                         self.refresh_tracks_only();
                     }
                 }

@@ -42,6 +42,7 @@ pub struct AiDetectViewState {
     pub filter: AiVerdictFilter,
     pub search: String,
     pub selection: MultiSelectState,
+    pub pending_scroll_row: Option<usize>,
     pub confirm_permanent_ids: Option<Vec<i64>>,
 }
 
@@ -53,6 +54,7 @@ impl Default for AiDetectViewState {
             filter: AiVerdictFilter::All,
             search: String::new(),
             selection: MultiSelectState::default(),
+            pending_scroll_row: None,
             confirm_permanent_ids: None,
         }
     }
@@ -75,9 +77,138 @@ pub fn render_ai_detect_tab(
 
     let visible_track_ids: Vec<i64> = rows.iter().map(|r| r.track_id).collect();
     state.selection.retain_visible(&visible_track_ids);
-    if !ui.ctx().wants_keyboard_input() {
+    if !ui.ctx().wants_keyboard_input() && state.confirm_permanent_ids.is_none() {
+        let (shift, ctrl) =
+            ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
+
+        let nav_step: Option<(usize, i64)> = if ui.input(|i| {
+            i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::S)
+        }) {
+            state.selection.step_focus(&visible_track_ids, 1, shift)
+        } else if ui.input(|i| {
+            i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::W)
+        }) {
+            state.selection.step_focus(&visible_track_ids, -1, shift)
+        } else if ui.input(|i| i.key_pressed(egui::Key::PageDown)) {
+            state.selection.step_focus(&visible_track_ids, 12, shift)
+        } else if ui.input(|i| i.key_pressed(egui::Key::PageUp)) {
+            state.selection.step_focus(&visible_track_ids, -12, shift)
+        } else if ui.input(|i| i.key_pressed(egui::Key::Home)) {
+            state.selection.jump_focus(&visible_track_ids, false, shift)
+        } else if ui.input(|i| i.key_pressed(egui::Key::End)) {
+            state.selection.jump_focus(&visible_track_ids, true, shift)
+        } else {
+            None
+        };
+
+        if let Some((idx, tid)) = nav_step {
+            state.pending_scroll_row = Some(idx);
+            if config.auto_play_on_nav && !shift {
+                if let Some(r) = rows.get(idx) {
+                    audio.play_track(
+                        tid,
+                        Path::new(&r.file_path),
+                        r.duration_secs,
+                        config.needle_drop_preview,
+                    );
+                }
+            }
+        }
+
         if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            let target_id = state
+                .selection
+                .focused_id()
+                .or_else(|| visible_track_ids.first().copied());
+            if let Some(tid) = target_id {
+                if audio.current_track_id() == Some(tid) {
+                    audio.toggle_pause();
+                } else if let Some((idx, r)) =
+                    rows.iter().enumerate().find(|(_, row)| row.track_id == tid)
+                {
+                    state.selection.handle_row_click(&visible_track_ids, tid, false, false);
+                    state.pending_scroll_row = Some(idx);
+                    audio.play_track(
+                        tid,
+                        Path::new(&r.file_path),
+                        r.duration_secs,
+                        config.needle_drop_preview,
+                    );
+                }
+            }
+        }
+
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let delta = if shift { -1 } else { 1 };
+            if let Some((idx, tid)) = state.selection.step_focus(&visible_track_ids, delta, false) {
+                state.pending_scroll_row = Some(idx);
+                if let Some(r) = rows.get(idx) {
+                    audio.play_track(
+                        tid,
+                        Path::new(&r.file_path),
+                        r.duration_secs,
+                        config.needle_drop_preview,
+                    );
+                }
+            }
+        }
+
+        let big_jump = if shift { 30.0 } else { 10.0 };
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::D)) {
+            audio.seek_relative(big_jump);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::A)) {
+            audio.seek_relative(-big_jump);
+        }
+        for (key, frac) in [
+            (egui::Key::Num0, 0.0),
+            (egui::Key::Num1, 0.1),
+            (egui::Key::Num2, 0.2),
+            (egui::Key::Num3, 0.3),
+            (egui::Key::Num4, 0.4),
+            (egui::Key::Num5, 0.5),
+            (egui::Key::Num6, 0.6),
+            (egui::Key::Num7, 0.7),
+            (egui::Key::Num8, 0.8),
+            (egui::Key::Num9, 0.9),
+        ] {
+            if ui.input(|i| i.key_pressed(key)) {
+                audio.seek_fraction(frac);
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::M)) {
+            audio.toggle_mute();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::X)) {
             state.selection.toggle_highlighted_checked();
+        }
+        if ctrl && ui.input(|i| i.key_pressed(egui::Key::A)) {
+            state.selection.select_all_checked(&visible_track_ids);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            let targets: Vec<i64> = if !state.selection.checked_ids.is_empty() {
+                state.selection.checked_ids.iter().copied().collect()
+            } else if !state.selection.highlighted_ids.is_empty() {
+                state.selection.highlighted_ids.iter().copied().collect()
+            } else if let Some(fid) = state.selection.focused_id() {
+                vec![fid]
+            } else {
+                Vec::new()
+            };
+            if !targets.is_empty() {
+                if let Some(playing_id) = audio.current_track_id() {
+                    if targets.contains(&playing_id) {
+                        audio.stop();
+                    }
+                }
+                engine.send(EngineCommand::DeleteTracks {
+                    ids: targets.clone(),
+                    permanent: false,
+                });
+                for id in &targets {
+                    state.selection.checked_ids.remove(id);
+                }
+            }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.selection.clear_highlight();
@@ -362,7 +493,7 @@ pub fn render_ai_detect_tab(
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
     card_frame().show(ui, |ui| {
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
             .sense(egui::Sense::click())
@@ -373,7 +504,11 @@ pub fn render_ai_detect_tab(
             .column(Column::initial(95.0).at_least(80.0))
             .column(Column::initial(110.0).at_least(90.0))
             .column(Column::initial(260.0).at_least(150.0))
-            .column(Column::initial(135.0).at_least(115.0))
+            .column(Column::initial(135.0).at_least(115.0));
+        if let Some(scroll_idx) = state.pending_scroll_row.take() {
+            table = table.scroll_to_row(scroll_idx, None);
+        }
+        table
             .header(24.0, |mut header| {
                 header.col(|ui| {
                     let mut hdr_checked = all_selected;
@@ -457,14 +592,37 @@ pub fn render_ai_detect_tab(
                                         ctrl,
                                     );
                                 } else {
-                                    audio.toggle_track(
+                                    if audio.current_track_id() == Some(r.track_id) {
+                                        audio.stop();
+                                    } else {
+                                        audio.play_track(
+                                            r.track_id,
+                                            Path::new(&r.file_path),
+                                            r.duration_secs,
+                                            config.needle_drop_preview,
+                                        );
+                                    }
+                                    state.selection.handle_row_click(
+                                        &visible_track_ids,
                                         r.track_id,
-                                        Path::new(&r.file_path),
-                                        r.duration_secs,
+                                        false,
+                                        false,
                                     );
                                 }
                                 row_click_handled = true;
                             }
+                            resp.context_menu(|ui| {
+                                render_ai_row_context_menu(
+                                    ui,
+                                    r,
+                                    has_output_dir,
+                                    config.needle_drop_preview,
+                                    &visible_track_ids,
+                                    state,
+                                    audio,
+                                    engine,
+                                );
+                            });
 
                             if is_playing_row {
                                 ui.add_space(6.0);
@@ -570,7 +728,8 @@ pub fn render_ai_detect_tab(
                         }
                     });
 
-                    if !row_click_handled && row.response().clicked() {
+                    let row_resp = row.response();
+                    if !row_click_handled && row_resp.clicked() {
                         state.selection.handle_row_click(
                             &visible_track_ids,
                             r.track_id,
@@ -578,6 +737,18 @@ pub fn render_ai_detect_tab(
                             ctrl,
                         );
                     }
+                    row_resp.context_menu(|ui| {
+                        render_ai_row_context_menu(
+                            ui,
+                            r,
+                            has_output_dir,
+                            config.needle_drop_preview,
+                            &visible_track_ids,
+                            state,
+                            audio,
+                            engine,
+                        );
+                    });
                 });
             });
     });
@@ -674,4 +845,107 @@ fn format_mm_ss(secs: f64) -> String {
     let m = total / 60;
     let s = total % 60;
     format!("{m:02}:{s:02}")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ai_row_context_menu(
+    ui: &mut Ui,
+    r: &AiDetectionRow,
+    has_output_dir: bool,
+    needle_drop_25: bool,
+    visible_track_ids: &[i64],
+    state: &mut AiDetectViewState,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+) {
+    let target_ids: Vec<i64> =
+        if state.selection.is_checked(r.track_id) && state.selection.checked_ids.len() > 1 {
+            state.selection.checked_ids.iter().copied().collect()
+        } else if state.selection.is_highlighted(r.track_id)
+            && state.selection.highlighted_ids.len() > 1
+        {
+            state.selection.highlighted_ids.iter().copied().collect()
+        } else {
+            state
+                .selection
+                .handle_row_click(visible_track_ids, r.track_id, false, false);
+            vec![r.track_id]
+        };
+
+    let is_playing = audio.current_track_id() == Some(r.track_id);
+    if ui
+        .button(if is_playing {
+            "⏹ Stop Preview"
+        } else {
+            "▶ Play Preview"
+        })
+        .clicked()
+    {
+        if is_playing {
+            audio.stop();
+        } else {
+            audio.play_track(
+                r.track_id,
+                Path::new(&r.file_path),
+                r.duration_secs,
+                needle_drop_25,
+            );
+        }
+        ui.close_menu();
+    }
+
+    if has_output_dir
+        && !r.genre.eq_ignore_ascii_case("AI_GENERATED")
+        && ui.button("🤖 Move to AI_GENERATED").clicked()
+    {
+        if let Some(playing_id) = audio.current_track_id() {
+            if target_ids.contains(&playing_id) {
+                audio.stop();
+            }
+        }
+        engine.send(EngineCommand::MoveTracksToAiFolder {
+            track_ids: target_ids.clone(),
+        });
+        for id in &target_ids {
+            state.selection.checked_ids.remove(id);
+        }
+        ui.close_menu();
+    }
+
+    if let Some(parent) = Path::new(&r.file_path).parent() {
+        if ui.button("📁 Show in Explorer").clicked() {
+            open_in_explorer(parent);
+            ui.close_menu();
+        }
+    }
+    if ui.button("📋 Copy File Path").clicked() {
+        ui.ctx().copy_text(r.file_path.clone());
+        ui.close_menu();
+    }
+    ui.separator();
+    if ui
+        .button(RichText::new("🗑 Move to Recycle Bin").color(ACCENT_AMBER))
+        .clicked()
+    {
+        if let Some(playing_id) = audio.current_track_id() {
+            if target_ids.contains(&playing_id) {
+                audio.stop();
+            }
+        }
+        engine.send(EngineCommand::DeleteTracks {
+            ids: target_ids.clone(),
+            permanent: false,
+        });
+        for id in &target_ids {
+            state.selection.checked_ids.remove(id);
+        }
+        ui.close_menu();
+    }
+    if ui
+        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+        .clicked()
+    {
+        state.confirm_permanent_ids = Some(target_ids);
+        ui.close_menu();
+    }
 }
