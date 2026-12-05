@@ -69,7 +69,7 @@ pub fn render_active_tasks_drawer(
                 let frac = task.fraction();
                 ui.add(
                     ProgressBar::new(frac)
-                        .text(format!("{:.0}% — {}", frac * 100.0, task.detail))
+                        .text(format!("{:.0}% - {}", frac * 100.0, task.detail))
                         .desired_height(14.0),
                 );
             } else {

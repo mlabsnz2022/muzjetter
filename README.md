@@ -2,32 +2,32 @@
   <img src="docs/logo.png" alt="MuzJetter Logo" width="480" />
 </p>
 
-# MuzJetter2
+# MuzJetter
 
 Native pure-Rust Windows desktop app for automatically watching, extracting, deduplicating, and genre-sorting MP3 and WAV music downloads.
 
 > [!WARNING]
-> **Important — Read Before Using:** MuzJetter2 is **NOT** a replacement for Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music.
+> **Important - Read Before Using:** MuzJetter is **NOT** a replacement for Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music.
 > It is built strictly as an **incoming Downloads staging & classification tool**. By default, loose audio tracks in your Watch Folder are **moved** into genre subfolders inside the Output Folder. **Do NOT point the Watch Folder at an existing indexed music library** unless you enable **Copy Mode** (Settings → Copy loose audio files), use **Dry Run**, or are comfortable relocating/re-finding all moved tracks inside your DJ software afterward. **Use at your own risk and always back up important libraries.**
 
 ## Website & Download
 
 - **Project Website:** https://mlabsnz2022.github.io/muzjetter/
-- **Direct Download:** Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package from the [Releases page](https://github.com/mlabsnz2022/muzjetter/releases/latest) — single binary, zero Python or external runtime dependencies required.
+- **Direct Download:** Grab the standalone Windows x64 executable (`muzjetter.exe`) or ZIP package from the [Releases page](https://github.com/mlabsnz2022/muzjetter/releases/latest). Single binary, zero Python or external runtime dependencies required.
 
 ## Screenshots
 
 ### ZIP Cleanup & Overview
-![MuzJetter2 ZIP Cleanup](docs/screenshot.jpg)
+![MuzJetter ZIP Cleanup](docs/screenshot.jpg)
 
 ### Library View (`LIBRARY`, Inline Player, Bulk Genre & DB Rescan)
-![MuzJetter2 Library](docs/screenshot-library.jpg)
+![MuzJetter Library](docs/screenshot-library.jpg)
 
 ### Phase 2: Re-genre Lab (Local ONNX AI Genre Analysis)
-![MuzJetter2 Re-genre Lab](docs/screenshot-regene.jpg)
+![MuzJetter Re-genre Lab](docs/screenshot-regene.jpg)
 
 ### AI-Generated Music Detector (Local ONNX Fakeprint Analysis)
-![MuzJetter2 AI Detector](docs/screenshot-ai-detector.jpg)
+![MuzJetter AI Detector](docs/screenshot-ai-detector.jpg)
 
 ## Features
 
@@ -44,7 +44,7 @@ Native pure-Rust Windows desktop app for automatically watching, extracting, ded
 - **Persistent Per-Source-Folder Scan History:** Remembers previously scanned files and ZIPs per watch folder in SQLite so repeat scans and auto-scans ignore already-processed items and only handle newly added or modified files (with a reset option in Settings).
 - **Active Download Safety Gate & DJ Library Safety Guard:**
   - Skips partial download extensions (`.crdownload`, `.part`, `.tmp`, `.!ut`, `.!qB`, etc.), checks Windows file locks (`share_mode(0)`), and waits for a configurable settle delay before processing.
-  - **4-Layer Existing Library Detector:** Automatically inspects selected Watch Folders for Rekordbox/Serato/Traktor/Engine DJ/VirtualDJ/Mixxx/Apple Music databases, folder markers, embedded Serato/Traktor cue & beatgrid tags, and organized genre subfolders — blocking accidental live moves behind an interactive warning modal with options to pick another folder, switch to **Copy Mode**, or preview in **Dry Run**.
+  - **4-Layer Existing Library Detector:** Automatically inspects selected Watch Folders for Rekordbox/Serato/Traktor/Engine DJ/VirtualDJ/Mixxx/Apple Music databases, folder markers, embedded Serato/Traktor cue & beatgrid tags, and organized genre subfolders, blocking accidental live moves behind an interactive warning modal with options to pick another folder, switch to **Copy Mode**, or preview in **Dry Run**.
   - **Non-Destructive Copy Mode:** Optional toggle in Settings (and the First-Run Safety Agreement) to **copy** loose audio tracks instead of moving them, keeping source files completely untouched.
 - **Hybrid Auto-Watch & Periodic Rescan:** Combines instant filesystem watching with a configurable rescan timer (default 5 minutes).
 - **Interactive `LIBRARY` & Built-In Audio Preview:** Sortable columns (`Name`, `Genre`, `Source`, `Size`, `Status`), multi-select Recycle Bin / permanent deletion across all subtabs (`All`, `Sorted`, `UNKNOWN`, `DUPES`), single- or multi-track **Bulk Genre Assignment** with live type-to-autocomplete, optional **Hide `LOOPS` folder** display toggle in Settings, and click-to-play MP3/WAV preview with an inline play/pause + scrub transport bar and selectable Windows audio output device in Settings.
@@ -52,17 +52,17 @@ Native pure-Rust Windows desktop app for automatically watching, extracting, ded
 - **Native Studio GUI (`eframe` / `egui`):** Live multi-stage progress meters, pulsing new-file detection indicator, drive free-space health gauges with critical auto-pause, Dry Run preview mode, Activity Log, and Undo Last Batch.
 - **Phase 2: Re-genre Lab (Local AI Audio Genre Analysis):**
   - 100% pure-Rust local ONNX audio genre inference (`symphonia` + `rustfft` + `tract-onnx`) using `discogs-effnet-bsdynamic-1.onnx` (400 Discogs music styles mapped cleanly to genre folders).
-  - 1-click ~18 MB model download directly into `%APPDATA%\MuzJetter2\models\`.
+  - 1-click ~18 MB model download directly into `%APPDATA%\MuzJetter\config\models\`.
   - Human-in-the-loop review tab with scope filtering (`UNKNOWN` / `Sorted` / `All`), confidence threshold control, inline audio preview + scrub bar, `Approve` / `Override` / `Keep` decisions, and safe ID3v2 / RIFF INFO tag rewriting + folder relocation.
 - **AI-Generated Music Detector (`AI Detector` tab + `LIBRARY` badges):**
-  - 100% pure-Rust local ONNX spectral fakeprint analysis (`lofcz/ai-music-detector`, ISMIR 2025, targeting Suno ≤ v5 & Udio ≤ v1.5) with Hann-windowed sinc resampling (`torchaudio` parity) and 1-click ~15 KB model download into `%APPDATA%\MuzJetter2\models\`.
+  - 100% pure-Rust local ONNX spectral fakeprint analysis (`lofcz/ai-music-detector`, ISMIR 2025, targeting Suno ≤ v5 & Udio ≤ v1.5) with Hann-windowed sinc resampling (`torchaudio` parity) and 1-click ~15 KB model download into `%APPDATA%\MuzJetter\config\models\`.
   - Combines audio spectrum peak evidence with word-boundary metadata tag-hint inspection (matching generator names like `Suno` / `Udio` without false positives on words like `Studio`).
   - Filterable results (`Likely AI` / `Uncertain` / `Likely Human`), compact `AI XX%` status badges in `LIBRARY`, inline click-to-play preview + scrub bar, and bulk actions (**Move to `AI_GENERATED`**, **Windows Recycle Bin**, or **Permanent Delete**).
 
 ## Workspace Layout
 
 ```text
-MuzJetter2/
+MuzJetter/
 ├── Cargo.toml
 ├── crates/
 │   ├── muz-core/   # Headless engine: scanning, metadata, genre rules, dedupe, ZIP verification, ONNX Re-genre & AI Detection, SQLite catalog, watcher
@@ -81,5 +81,5 @@ cargo test --workspace
 cargo build --release
 
 # Launch GUI
-.\target\release\muzjetter2.exe
+.\target\release\muzjetter.exe
 ```

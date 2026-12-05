@@ -111,7 +111,7 @@ pub fn is_ai_detector_model_installed() -> bool {
             .unwrap_or(false)
 }
 
-/// Downloads `ai_music_detector.onnx` (~15 KB) into `%APPDATA%\MuzJetter2\models\`.
+/// Downloads `ai_music_detector.onnx` (~15 KB) into `%APPDATA%\MuzJetter\config\models\`.
 pub fn download_ai_detector_model<F>(cancel: &AtomicBool, mut on_progress: F) -> Result<()>
 where
     F: FnMut(u64, u64, &str),

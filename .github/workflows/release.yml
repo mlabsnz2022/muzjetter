@@ -35,31 +35,32 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.0.3"
+            "v1.0.4"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\release\muzjetter2.exe" "dist\muzjetter2.exe" -Force
+          Copy-Item "target\release\muzjetter.exe" "dist\muzjetter.exe" -Force
 
-          $zipName = "MuzJetter2-$tag-windows-x64.zip"
-          Compress-Archive -Path "dist\muzjetter2.exe", "README.md" -DestinationPath "dist\$zipName" -Force
+          $zipName = "MuzJetter-$tag-windows-x64.zip"
+          Compress-Archive -Path "dist\muzjetter.exe", "README.md" -DestinationPath "dist\$zipName" -Force
 
-          $exeHash = (Get-FileHash "dist\muzjetter2.exe" -Algorithm SHA256).Hash.ToLower()
+          $exeHash = (Get-FileHash "dist\muzjetter.exe" -Algorithm SHA256).Hash.ToLower()
           $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLower()
           @(
-            "$exeHash  muzjetter2.exe"
+            "$exeHash  muzjetter.exe"
             "$zipHash  $zipName"
           ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
 
           @"
-          Standalone native Windows x64 build (`muzjetter2.exe`) with zero Python or external DLL dependencies.
+          Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies.
 
           ### What's New in $tag
-          - **4-Layer DJ Library Safety Guard** — automatically detects Rekordbox, Serato (`_Serato_`, `Serato Markers_`/`BeatGrid` tags), Traktor (`collection.nml`, `TRAKTOR4` tags), Engine DJ, VirtualDJ, Mixxx, Apple Music / iTunes, and already-organized genre folder structures before scanning or moving any tracks.
-          - **Mandatory First-Run Safety Agreement & Safer Defaults** — new installs start with `Auto-Scan` and `Instant Watch` disabled until you review and accept the risk disclaimer (`Use at your own risk — not a replacement for Rekordbox/Serato`).
-          - **Non-Destructive Copy Mode** — optional toggle in Settings (and on the first-run / warning modals) to **copy** loose audio files into your genre output folder while keeping originals untouched in your Watch Folder.
-          - **Public Safety Warnings** — added clear DJ software compatibility warnings in the README and GitHub Pages site.
+          - **Renamed to MuzJetter**: Simplified app branding and binary name (`muzjetter.exe`) across the GUI, docs, and website, with automatic one-time migration of your settings, SQLite catalog, and ONNX models from `MuzJetter2`.
+          - **4-Layer DJ Library Safety Guard**: Automatically detects Rekordbox, Serato (`_Serato_`, `Serato Markers_`/`BeatGrid` tags), Traktor (`collection.nml`, `TRAKTOR4` tags), Engine DJ, VirtualDJ, Mixxx, Apple Music / iTunes, and already-organized genre folder structures before scanning or moving any tracks.
+          - **Mandatory First-Run Safety Agreement & Safer Defaults**: New installs start with `Auto-Scan` and `Instant Watch` disabled until you review and accept the risk disclaimer (`Use at your own risk; not a replacement for Rekordbox/Serato`).
+          - **Non-Destructive Copy Mode**: Optional toggle in Settings (and on the first-run / warning modals) to **copy** loose audio files into your genre output folder while keeping originals untouched in your Watch Folder.
+          - **Public Safety Warnings & Polish**: Clear DJ software compatibility warnings in the README and GitHub Pages site, clean social preview metadata, and punctuation cleanup across the UI.
 
           *Also includes everything from `v1.0.2`: pure-Rust AI-Generated Music Detector (`lofcz/ai-music-detector` ONNX), `LIBRARY` AI status badges, Re-genre Lab (Discogs-EffNet400), bulk genre assignment, DB rescan (`↻ Rescan DB`), and clean exit shutdown.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
@@ -70,26 +71,26 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
-          $zipPath = "dist/MuzJetter2-$tag-windows-x64.zip"
+          $zipPath = "dist/MuzJetter-$tag-windows-x64.zip"
           $exists = $false
           gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
 
           if ($exists) {
             gh release upload "$tag" `
-              "dist/muzjetter2.exe" `
+              "dist/muzjetter.exe" `
               "$zipPath" `
               "dist/SHA256SUMS.txt" `
               --clobber
             gh release edit "$tag" `
-              --title "MuzJetter2 $tag" `
+              --title "MuzJetter $tag" `
               --notes-file "dist/RELEASE_NOTES.md"
           } else {
             gh release create "$tag" `
-              "dist/muzjetter2.exe" `
+              "dist/muzjetter.exe" `
               "$zipPath" `
               "dist/SHA256SUMS.txt" `
-              --title "MuzJetter2 $tag" `
+              --title "MuzJetter $tag" `
               --notes-file "dist/RELEASE_NOTES.md" `
               --generate-notes
           }

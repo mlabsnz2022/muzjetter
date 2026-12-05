@@ -1,8 +1,8 @@
 [package]
 name = "muz-core"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
-description = "Core audio library scanner, metadata extractor, ZIP verifier, and organizer for MuzJetter2"
+description = "Core audio library scanner, metadata extractor, ZIP verifier, and organizer for MuzJetter"
 
 [dependencies]
 anyhow = "1"

@@ -315,7 +315,7 @@ where
                     )
                 {
                     let msg = format!(
-                        "Skipped ZIP {} — insufficient disk space (needs {:.1} MB + reserve)",
+                        "Skipped ZIP {}: insufficient disk space (needs {:.1} MB + reserve)",
                         zip_display,
                         total_uncompressed_bytes as f64 / (1024.0 * 1024.0)
                     );

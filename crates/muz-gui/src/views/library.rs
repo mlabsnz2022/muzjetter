@@ -552,7 +552,7 @@ pub fn render_library(
                         if filtered.is_empty() {
                             ui.label(
                                 RichText::new(format!(
-                                    "No known genre matches '{}' — will create new folder",
+                                    "No known genre matches '{}' - will create new folder",
                                     state.assign_genre_input.trim()
                                 ))
                                 .size(11.5)

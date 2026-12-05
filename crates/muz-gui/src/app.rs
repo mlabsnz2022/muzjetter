@@ -260,7 +260,7 @@ impl MuzJetterApp {
                     critical_gb,
                 } => {
                     self.low_disk_pause_msg = Some(format!(
-                        "LOW DISK SPACE on {drive}: {available_gb:.2} GB free (critical threshold {critical_gb:.2} GB) — processing paused!"
+                        "LOW DISK SPACE on {drive}: {available_gb:.2} GB free (critical threshold {critical_gb:.2} GB) - processing paused!"
                     ));
                 }
                 EngineEvent::ZipReadyForCleanup { .. } => {
@@ -390,7 +390,7 @@ impl MuzJetterApp {
             // Row 1: App title + primary controls
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("MuzJetter2")
+                    RichText::new("MuzJetter")
                         .size(18.0)
                         .strong()
                         .color(ACCENT_CYAN),
@@ -642,7 +642,7 @@ impl MuzJetterApp {
                         if ui
                             .button(
                                 RichText::new(format!(
-                                    "📦 {} ZIP(s) verified — Review & Delete",
+                                    "📦 {} ZIP(s) verified - Review & Delete",
                                     self.pending_zips.len()
                                 ))
                                 .strong()
@@ -717,14 +717,14 @@ impl MuzJetterApp {
             return;
         }
 
-        egui::Window::new("⚠ Important: Read Before Using MuzJetter2")
+        egui::Window::new("⚠ Important: Read Before Using MuzJetter")
             .collapsible(false)
             .resizable(false)
             .fixed_size([560.0, 0.0])
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("MuzJetter2 is NOT a replacement for Rekordbox, Serato, Traktor, Engine DJ, or Apple Music.")
+                    RichText::new("MuzJetter is NOT a replacement for Rekordbox, Serato, Traktor, Engine DJ, or Apple Music.")
                         .strong()
                         .size(14.0)
                         .color(ACCENT_AMBER),
@@ -738,7 +738,7 @@ impl MuzJetterApp {
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("• Designed strictly as an incoming Downloads staging & genre-sorting tool — not for managing an already-indexed DJ library.")
+                            RichText::new("• Designed strictly as an incoming Downloads staging & genre-sorting tool, not for managing an already-indexed DJ library.")
                                 .size(12.5)
                                 .color(TEXT_PRIMARY),
                         );
@@ -763,7 +763,7 @@ impl MuzJetterApp {
                 );
                 ui.checkbox(
                     &mut self.disclaimer_checked,
-                    "I understand that MuzJetter2 moves files out of the Watch Folder by default, can break existing DJ software links if pointed at an indexed library, and I use this app at my own risk.",
+                    "I understand that MuzJetter moves files out of the Watch Folder by default, can break existing DJ software links if pointed at an indexed library, and I use this app at my own risk.",
                 );
 
                 ui.add_space(8.0);
@@ -771,7 +771,7 @@ impl MuzJetterApp {
                     ui.add_enabled_ui(self.disclaimer_checked, |ui| {
                         if ui
                             .button(
-                                RichText::new("I Understand — Accept & Continue")
+                                RichText::new("I Understand - Accept & Continue")
                                     .strong()
                                     .color(ACCENT_EMERALD),
                             )

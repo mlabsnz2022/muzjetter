@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
@@ -27,7 +28,7 @@ impl DedupeMode {
     }
 }
 
-/// Persistent user configuration stored in `%APPDATA%\MuzJetter2\config.toml`.
+/// Persistent user configuration stored in `%APPDATA%\MuzJetter\config\config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -127,10 +128,18 @@ pub fn default_genre_aliases() -> BTreeMap<String, String> {
 }
 
 impl AppConfig {
-    /// Returns the base data directory for MuzJetter2 (`%APPDATA%\MuzJetter2` on Windows).
+    /// Returns the base data directory for MuzJetter (`%APPDATA%\MuzJetter\config` on Windows),
+    /// migrating existing state from legacy `MuzJetter2` once if the new directory is empty.
     pub fn data_dir() -> PathBuf {
-        if let Some(proj) = ProjectDirs::from("", "", "MuzJetter2") {
-            proj.config_dir().to_path_buf()
+        static MIGRATE_ONCE: Once = Once::new();
+        if let Some(proj) = ProjectDirs::from("", "", "MuzJetter") {
+            let new_dir = proj.config_dir().to_path_buf();
+            MIGRATE_ONCE.call_once(|| {
+                if let Some(legacy_proj) = ProjectDirs::from("", "", "MuzJetter2") {
+                    let _ = migrate_dir_if_empty(legacy_proj.config_dir(), &new_dir);
+                }
+            });
+            new_dir
         } else {
             PathBuf::from(".")
         }
@@ -171,7 +180,7 @@ impl AppConfig {
         Ok(cfg)
     }
 
-    /// Saves config to `%APPDATA%\MuzJetter2\config.toml`.
+    /// Saves config to `%APPDATA%\MuzJetter\config\config.toml`.
     pub fn save(&self) -> Result<()> {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
@@ -182,5 +191,90 @@ impl AppConfig {
         fs::write(&path, serialized)
             .with_context(|| format!("Failed to write config to {}", path.display()))?;
         Ok(())
+    }
+}
+
+/// Copies files and subdirectories from `legacy_dir` into `new_dir` once if `legacy_dir` exists
+/// and `new_dir` does not already contain `config.toml` or `catalog.db`.
+/// Never overwrites existing files in `new_dir` and never deletes `legacy_dir`.
+fn migrate_dir_if_empty(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
+    if !legacy_dir.is_dir() || legacy_dir == new_dir {
+        return Ok(false);
+    }
+    if new_dir.join("config.toml").exists() || new_dir.join("catalog.db").exists() {
+        return Ok(false);
+    }
+    copy_dir_non_destructive(legacy_dir, new_dir)?;
+    Ok(true)
+}
+
+fn copy_dir_non_destructive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_non_destructive(&src_path, &dst_path)?;
+        } else if file_type.is_file() && !dst_path.exists() {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_dir_copies_legacy_files_and_models_when_dest_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("MuzJetter2").join("config");
+        let new_dir = tmp.path().join("MuzJetter").join("config");
+
+        fs::create_dir_all(legacy.join("models")).unwrap();
+        fs::write(legacy.join("config.toml"), "dry_run = true\n").unwrap();
+        fs::write(legacy.join("catalog.db"), b"sqlite-bytes").unwrap();
+        fs::write(legacy.join("models").join("model.onnx"), b"onnx-bytes").unwrap();
+
+        let migrated = migrate_dir_if_empty(&legacy, &new_dir).unwrap();
+        assert!(migrated);
+        assert_eq!(
+            fs::read_to_string(new_dir.join("config.toml")).unwrap(),
+            "dry_run = true\n"
+        );
+        assert_eq!(
+            fs::read(new_dir.join("catalog.db")).unwrap(),
+            b"sqlite-bytes"
+        );
+        assert_eq!(
+            fs::read(new_dir.join("models").join("model.onnx")).unwrap(),
+            b"onnx-bytes"
+        );
+        // Legacy files stay intact
+        assert!(legacy.join("config.toml").exists());
+    }
+
+    #[test]
+    fn migrate_dir_skips_when_dest_already_initialized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("MuzJetter2").join("config");
+        let new_dir = tmp.path().join("MuzJetter").join("config");
+
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(legacy.join("config.toml"), "dry_run = true\n").unwrap();
+        fs::write(legacy.join("catalog.db"), b"legacy-db").unwrap();
+        fs::write(new_dir.join("config.toml"), "dry_run = false\n").unwrap();
+
+        let migrated = migrate_dir_if_empty(&legacy, &new_dir).unwrap();
+        assert!(!migrated);
+        assert_eq!(
+            fs::read_to_string(new_dir.join("config.toml")).unwrap(),
+            "dry_run = false\n"
+        );
+        assert!(!new_dir.join("catalog.db").exists());
     }
 }

@@ -218,7 +218,7 @@ pub fn scan_watch_directory(
             match inspect_zip_archive(&path, size, mtime_epoch) {
                 Ok(Some(item)) => result.items.push(item),
                 Ok(None) => {
-                    // Non-music ZIP (0 audio files inside) — leave untouched and remember it.
+                    // Non-music ZIP (0 audio files inside) - leave untouched and remember it.
                     if record_empty_zips {
                         if let Some(catalog) = db {
                             let _ = catalog.record_scanned_source_file(

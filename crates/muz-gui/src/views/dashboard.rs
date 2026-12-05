@@ -34,7 +34,7 @@ pub fn render_dashboard(
     if config.watch_dir.is_none() || config.output_dir.is_none() {
         card_frame().show(ui, |ui| {
             ui.label(
-                RichText::new("Welcome to MuzJetter2")
+                RichText::new("Welcome to MuzJetter")
                     .size(16.0)
                     .strong()
                     .color(ACCENT_CYAN),

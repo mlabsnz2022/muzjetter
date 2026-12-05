@@ -158,7 +158,7 @@ pub fn is_model_installed() -> bool {
 }
 
 /// Downloads the Essentia Discogs-EffNet ONNX model (~18 MB) and 400-class JSON schema
-/// into `%APPDATA%\MuzJetter2\models\`.
+/// into `%APPDATA%\MuzJetter\config\models\`.
 pub fn download_effnet_model<F>(cancel: &AtomicBool, mut on_progress: F) -> Result<()>
 where
     F: FnMut(u64, u64, &str),
@@ -419,7 +419,7 @@ impl GenreAnalyzer for DiscogsEffNetAnalyzer {
             return Err(anyhow!("ONNX model produced no valid class scores"));
         }
 
-        // Map 400 Discogs labels onto canonical MuzJetter2 genres, keeping max score per canonical genre
+        // Map 400 Discogs labels onto canonical MuzJetter genres, keeping max score per canonical genre
         let mut by_genre: HashMap<String, f32> = HashMap::new();
         for (idx, sum) in accum.into_iter().enumerate() {
             let avg = (sum / ran_patches as f64) as f32;
@@ -450,7 +450,7 @@ impl GenreAnalyzer for DiscogsEffNetAnalyzer {
 }
 
 /// Maps a Discogs taxonomy label like `"Electronic---Drum n Bass"` or `"Hip Hop---Boom Bap"`
-/// onto a clean canonical MuzJetter2 genre folder name.
+/// onto a clean canonical MuzJetter genre folder name.
 pub fn map_discogs_label(discogs_label: &str, genre_engine: &GenreEngine) -> Option<String> {
     let trimmed = discogs_label.trim();
     if trimmed.is_empty() || trimmed.starts_with("Non-Music---") {

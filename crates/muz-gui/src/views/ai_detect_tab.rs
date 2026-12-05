@@ -135,7 +135,7 @@ pub fn render_ai_detect_tab(
         if !model_installed {
             ui.label(
                 RichText::new(
-                    "Analyzes 1–8 kHz spectral deconvolution fakeprints locally in pure Rust (Suno ≤ v5 & Udio ≤ v1.5) plus metadata hints. Download the ~15 KB ONNX model once to scan your library.",
+                    "Analyzes 1-8 kHz spectral deconvolution fakeprints locally in pure Rust (Suno ≤ v5 & Udio ≤ v1.5) plus metadata hints. Download the ~15 KB ONNX model once to scan your library.",
                 )
                 .size(12.0)
                 .color(TEXT_MUTED),

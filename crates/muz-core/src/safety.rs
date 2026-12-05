@@ -101,7 +101,7 @@ fn check_path_heuristics(
         report.push_finding(
             "Drive Root Selected",
             format!(
-                "{} is a drive root — scanning an entire drive will move every MP3/WAV across all folders.",
+                "{} is a drive root: scanning an entire drive will move every MP3/WAV across all folders.",
                 watch_dir.display()
             ),
             RiskLevel::High,
@@ -472,7 +472,7 @@ fn check_audio_tags_and_structure(
         report.push_finding(
             "Existing Genre Folders Detected",
             format!(
-                "Found {} genre-named subfolders directly inside this folder — it looks like an already-sorted music library.",
+                "Found {} genre-named subfolders directly inside this folder: it looks like an already-sorted music library.",
                 report.genre_subfolder_count
             ),
             RiskLevel::High,

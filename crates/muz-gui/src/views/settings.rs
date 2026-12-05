@@ -151,14 +151,14 @@ pub fn render_settings(
                 .radio_value(
                     &mut config.copy_instead_of_move,
                     false,
-                    "Move loose audio files into Output Folder (Default — keeps Downloads inbox clean)",
+                    "Move loose audio files into Output Folder (Default: keeps Downloads inbox clean)",
                 )
                 .changed();
             changed |= ui
                 .radio_value(
                     &mut config.copy_instead_of_move,
                     true,
-                    "Copy loose audio files (Copy Mode — keeps originals untouched in Watch Folder)",
+                    "Copy loose audio files (Copy Mode: keeps originals untouched in Watch Folder)",
                 )
                 .changed();
 
@@ -198,7 +198,7 @@ pub fn render_settings(
                 .radio_value(
                     &mut config.dedupe_mode,
                     DedupeMode::SizeAndBlake3,
-                    "Size + BLAKE3 Verified (Recommended — avoids false positives on identical-length WAVs)",
+                    "Size + BLAKE3 Verified (Recommended: avoids false positives on identical-length WAVs)",
                 )
                 .changed();
             changed |= ui
@@ -285,7 +285,7 @@ pub fn render_settings(
             ui.separator();
             ui.label(
                 RichText::new(
-                    "MuzJetter2 automatically verifies all track references in the database at startup, removes entries for files deleted outside the app, and indexes any audio files added directly to the output folder.",
+                    "MuzJetter automatically verifies all track references in the database at startup, removes entries for files deleted outside the app, and indexes any audio files added directly to the output folder.",
                 )
                 .size(12.0)
                 .color(TEXT_MUTED),
@@ -299,7 +299,7 @@ pub fn render_settings(
                     );
                 } else {
                     ui.label(
-                        RichText::new("Output folder not selected — rescan will still prune missing files from the database.")
+                        RichText::new("Output folder not selected; rescan will still prune missing files from the database.")
                             .size(12.0)
                             .color(TEXT_MUTED),
                     );
