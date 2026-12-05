@@ -1884,6 +1884,23 @@ pub fn rescan_library_database(
         0
     };
 
+    if let Ok(missing) = db.list_tracks_missing_bpm_or_duration() {
+        for (id, file_path, existing_bpm, existing_dur) in missing {
+            let p = Path::new(&file_path);
+            if !p.is_file() {
+                continue;
+            }
+            let meta = extract_metadata(p, genre_engine, MetadataHints::default());
+            let new_bpm = existing_bpm.or(meta.bpm);
+            let new_dur = existing_dur.or(meta.duration_secs);
+            let gained_bpm = existing_bpm.is_none() && new_bpm.is_some();
+            let gained_dur = existing_dur.is_none() && new_dur.is_some();
+            if gained_bpm || gained_dur {
+                let _ = db.update_track_bpm_and_duration(id, new_bpm, new_dur);
+            }
+        }
+    }
+
     let summary = DbRescanSummary {
         checked_tracks,
         removed_tracks,

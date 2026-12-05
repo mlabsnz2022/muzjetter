@@ -72,6 +72,77 @@ pub enum DedupeMode {
     StrictSizeOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LibraryColumn {
+    Genre,
+    Bpm,
+    Duration,
+    Format,
+    Album,
+    Source,
+    Size,
+    DateAdded,
+    Status,
+    Actions,
+}
+
+impl LibraryColumn {
+    pub const ALL: &'static [LibraryColumn] = &[
+        Self::Genre,
+        Self::Bpm,
+        Self::Duration,
+        Self::Format,
+        Self::Album,
+        Self::Source,
+        Self::Size,
+        Self::DateAdded,
+        Self::Status,
+        Self::Actions,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Genre => "Genre",
+            Self::Bpm => "BPM",
+            Self::Duration => "Duration",
+            Self::Format => "Format",
+            Self::Album => "Album",
+            Self::Source => "Source",
+            Self::Size => "Size",
+            Self::DateAdded => "Date Added",
+            Self::Status => "Status",
+            Self::Actions => "Actions",
+        }
+    }
+
+    pub fn bit(self) -> u32 {
+        match self {
+            Self::Genre => 1 << 0,
+            Self::Bpm => 1 << 1,
+            Self::Duration => 1 << 2,
+            Self::Format => 1 << 3,
+            Self::Album => 1 << 4,
+            Self::Source => 1 << 5,
+            Self::Size => 1 << 6,
+            Self::DateAdded => 1 << 7,
+            Self::Status => 1 << 8,
+            Self::Actions => 1 << 9,
+        }
+    }
+}
+
+pub fn default_library_visible_columns() -> Vec<LibraryColumn> {
+    vec![
+        LibraryColumn::Genre,
+        LibraryColumn::Bpm,
+        LibraryColumn::Duration,
+        LibraryColumn::Source,
+        LibraryColumn::Size,
+        LibraryColumn::Status,
+        LibraryColumn::Actions,
+    ]
+}
+
 impl DedupeMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -116,6 +187,8 @@ pub struct AppConfig {
     pub auto_play_on_nav: bool,
     pub needle_drop_preview: bool,
     pub recent_assigned_genres: Vec<String>,
+    #[serde(default = "default_library_visible_columns")]
+    pub library_visible_columns: Vec<LibraryColumn>,
     pub genre_aliases: BTreeMap<String, String>,
 }
 
@@ -152,6 +225,7 @@ impl Default for AppConfig {
             auto_play_on_nav: false,
             needle_drop_preview: false,
             recent_assigned_genres: Vec::new(),
+            library_visible_columns: default_library_visible_columns(),
             genre_aliases: default_genre_aliases(),
         }
     }
@@ -367,6 +441,33 @@ impl AppConfig {
             .retain(|g| !g.eq_ignore_ascii_case(trimmed));
         self.recent_assigned_genres.insert(0, trimmed.to_string());
         self.recent_assigned_genres.truncate(6);
+    }
+
+    pub fn is_library_column_visible(&self, col: LibraryColumn) -> bool {
+        self.library_visible_columns.contains(&col)
+    }
+
+    pub fn set_library_column_visible(&mut self, col: LibraryColumn, visible: bool) {
+        if visible {
+            if !self.library_visible_columns.contains(&col) {
+                self.library_visible_columns.push(col);
+            }
+        } else {
+            self.library_visible_columns.retain(|&c| c != col);
+        }
+        self.library_visible_columns = self.visible_library_columns();
+    }
+
+    pub fn visible_library_columns(&self) -> Vec<LibraryColumn> {
+        LibraryColumn::ALL
+            .iter()
+            .copied()
+            .filter(|c| self.library_visible_columns.contains(c))
+            .collect()
+    }
+
+    pub fn reset_library_columns_to_default(&mut self) {
+        self.library_visible_columns = default_library_visible_columns();
     }
 
     /// Loads config from disk or writes and returns defaults if missing.

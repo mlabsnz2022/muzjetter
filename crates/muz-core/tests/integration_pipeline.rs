@@ -1995,3 +1995,56 @@ fn multi_genre_filter_and_exclude_mode() {
         .skip(1)
         .any(|g| g.eq_ignore_ascii_case("Techno")));
 }
+
+#[test]
+fn rescan_db_backfills_missing_bpm_from_filename_and_duration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("out");
+    let genre_dir = out.join("Techno");
+    fs::create_dir_all(&genre_dir).unwrap();
+
+    let track_path = genre_dir.join("club_track_128bpm.mp3");
+    write_synthetic_mp3(
+        &track_path,
+        Some("Techno"),
+        Some("DJ Test"),
+        Some("Club Cut"),
+        0x9A,
+    );
+    let file_size = fs::metadata(&track_path).unwrap().len();
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    db.insert_track(&muz_core::db::NewTrack {
+        file_path: track_path.to_string_lossy().to_string(),
+        original_path: track_path.to_string_lossy().to_string(),
+        source_zip: None,
+        file_name: "club_track_128bpm.mp3".to_string(),
+        extension: "mp3".to_string(),
+        file_size,
+        blake3_hash: None,
+        genre: "Techno".to_string(),
+        genre_source: "ID3 Tag".to_string(),
+        raw_tag_genre: Some("Techno".to_string()),
+        artist: Some("DJ Test".to_string()),
+        title: Some("Club Cut".to_string()),
+        album: None,
+        bpm: None,
+        duration_secs: None,
+        status: muz_core::db::TrackStatus::Sorted,
+        duplicate_of_path: None,
+        batch_id: "legacy_row".to_string(),
+    })
+    .unwrap();
+
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+
+    let tracks = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].bpm, Some(128.0));
+    assert!(
+        tracks[0].duration_secs.is_some_and(|d| d > 0.0),
+        "expected duration_secs to be backfilled, got {:?}",
+        tracks[0].duration_secs
+    );
+}

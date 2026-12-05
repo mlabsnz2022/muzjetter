@@ -10,6 +10,8 @@ use crate::regene::{GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreSc
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+pub type MissingTrackTiming = (i64, String, Option<f64>, Option<f64>);
+
 const EXCLUDE_LOOPS_SQL: &str =
     " AND LOWER(genre) != 'loops' AND LOWER(REPLACE(file_path, '/', '\\')) NOT LIKE '%\\loops\\%'";
 
@@ -1696,6 +1698,40 @@ impl CatalogDb {
             WHERE id = ?6
             "#,
             params![path_str, file_name, new_genre, new_size as i64, new_hash, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_tracks_missing_bpm_or_duration(&self) -> Result<Vec<MissingTrackTiming>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, file_path, bpm, duration_secs FROM tracks WHERE bpm IS NULL OR duration_secs IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<f64>>(2)?,
+                r.get::<_, Option<f64>>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_track_bpm_and_duration(
+        &self,
+        id: i64,
+        bpm: Option<f64>,
+        duration_secs: Option<f64>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tracks SET bpm = ?1, duration_secs = ?2 WHERE id = ?3",
+            params![bpm, duration_secs, id],
         )?;
         Ok(())
     }

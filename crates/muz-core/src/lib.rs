@@ -21,8 +21,8 @@ pub use ai_detect::{
     FakeprintOnnxAnalyzer, LIKELY_AI_THRESHOLD, UNCERTAIN_THRESHOLD,
 };
 pub use config::{
-    AmbiguousZipPolicy, AppConfig, DedupeMode, LibraryProfile, OutputSwitchBehavior,
-    CURRENT_DISCLAIMER_VERSION,
+    default_library_visible_columns, AmbiguousZipPolicy, AppConfig, DedupeMode, LibraryColumn,
+    LibraryProfile, OutputSwitchBehavior, CURRENT_DISCLAIMER_VERSION,
 };
 pub use db::{
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AmbiguousZipRecord,
@@ -32,7 +32,10 @@ pub use db::{
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
 pub use genre::{sanitize_windows_folder_name, GenreEngine};
-pub use metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
+pub use metadata::{
+    extract_bpm_from_filename, extract_metadata, parse_bpm_tag, GenreSource, MetadataHints,
+    TrackMetadata,
+};
 pub use organizer::{
     delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
     reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,

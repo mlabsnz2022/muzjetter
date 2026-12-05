@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::sync::OnceLock;
 
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, TagType};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::genre::GenreEngine;
@@ -112,10 +114,8 @@ pub fn extract_metadata(
                         .get_string(&ItemKey::Bpm)
                         .or_else(|| tag.get_string(&ItemKey::IntegerBpm))
                     {
-                        if let Ok(bpm) = bpm_str.trim().parse::<f64>() {
-                            if bpm > 0.0 {
-                                meta.bpm = Some(bpm);
-                            }
+                        if let Some(bpm) = parse_bpm_tag(bpm_str) {
+                            meta.bpm = Some(bpm);
                         }
                     }
                 }
@@ -147,6 +147,18 @@ pub fn extract_metadata(
                     }
                 }
             }
+        }
+    }
+
+    // Fallback before early genre returns: parse explicit `<num>bpm` hint from filename if tag BPM is absent
+    if meta.bpm.is_none() {
+        let filename_stem = hints
+            .display_filename
+            .and_then(|name| Path::new(name).file_stem())
+            .or_else(|| path.file_stem())
+            .and_then(|s| s.to_str());
+        if let Some(stem) = filename_stem {
+            meta.bpm = extract_bpm_from_filename(stem);
         }
     }
 
@@ -218,4 +230,87 @@ fn clean_opt(s: Option<&str>) -> Option<String> {
     s.map(str::trim)
         .filter(|v| !v.is_empty())
         .map(ToString::to_string)
+}
+
+/// Parses BPM values stored in audio tags, handling units (`"128 BPM"`),
+/// European decimal commas (`"128,5"`), trailing nulls, or extra tokens (`"128 BPM / 4"`).
+pub fn parse_bpm_tag(raw: &str) -> Option<f64> {
+    static BPM_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = BPM_TAG_RE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:bpm[\s:\-]*)?(\d+(?:[.,]\d+)?)").expect("valid BPM tag regex")
+    });
+
+    let cleaned = raw.replace('\0', "");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let caps = re.captures(trimmed)?;
+    let num_str = caps.get(1)?.as_str().replace(',', ".");
+    let bpm = num_str.parse::<f64>().ok()?;
+    if bpm.is_finite() && (30.0..=300.0).contains(&bpm) {
+        Some(bpm)
+    } else {
+        None
+    }
+}
+
+/// Extracts an explicit BPM hint from a filename stem when written with a `bpm` suffix
+/// (e.g., `Track (128 BPM)`, `128bpm - Track`, `Artist_124.5bpm`).
+pub fn extract_bpm_from_filename(stem: &str) -> Option<f64> {
+    static FILENAME_BPM_RE: OnceLock<Regex> = OnceLock::new();
+    let re = FILENAME_BPM_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^a-z0-9])(\d{2,3}(?:[.,]\d{1,2})?)\s*bpm(?:$|[^a-z0-9])")
+            .expect("valid filename BPM regex")
+    });
+
+    let caps = re.captures(stem)?;
+    let num_str = caps.get(1)?.as_str().replace(',', ".");
+    let bpm = num_str.parse::<f64>().ok()?;
+    if bpm.is_finite() && (30.0..=300.0).contains(&bpm) {
+        Some(bpm)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bpm_tag_handles_units_commas_nulls_and_rejects_out_of_range() {
+        assert_eq!(parse_bpm_tag("128"), Some(128.0));
+        assert_eq!(parse_bpm_tag("128.5"), Some(128.5));
+        assert_eq!(parse_bpm_tag("128,5"), Some(128.5));
+        assert_eq!(parse_bpm_tag("128 BPM"), Some(128.0));
+        assert_eq!(parse_bpm_tag("124.00\0"), Some(124.0));
+        assert_eq!(parse_bpm_tag("BPM: 174"), Some(174.0));
+        assert_eq!(parse_bpm_tag("128 BPM / 4"), Some(128.0));
+        assert_eq!(parse_bpm_tag("0"), None);
+        assert_eq!(parse_bpm_tag("999"), None);
+        assert_eq!(parse_bpm_tag("not a bpm"), None);
+    }
+
+    #[test]
+    fn extract_bpm_from_filename_requires_bpm_token_and_valid_range() {
+        assert_eq!(
+            extract_bpm_from_filename("Artist - Track (128 BPM)"),
+            Some(128.0)
+        );
+        assert_eq!(extract_bpm_from_filename("128bpm - Track"), Some(128.0));
+        assert_eq!(
+            extract_bpm_from_filename("Artist_Track_124.5bpm"),
+            Some(124.5)
+        );
+        assert_eq!(
+            extract_bpm_from_filename("Roller_128,25bpm"),
+            Some(128.25)
+        );
+        assert_eq!(extract_bpm_from_filename("Roller_128,25_bpm"), None);
+        assert_eq!(extract_bpm_from_filename("Track 2024"), None);
+        assert_eq!(extract_bpm_from_filename("01 Track 320kbps"), None);
+        assert_eq!(extract_bpm_from_filename("Track 1280bpm"), None);
+    }
 }
