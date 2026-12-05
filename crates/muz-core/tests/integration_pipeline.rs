@@ -17,12 +17,14 @@ use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
     apply_approved_regene_proposals, delete_pending_zips, delete_tracks,
     download_ai_detector_model, download_effnet_model, inspect_ai_tag_hint_from_text,
-    is_ai_detector_model_installed, is_model_installed, keep_pending_zips, map_discogs_label,
-    move_tracks_to_ai_folder, reassign_track_genre, reassign_tracks_genre,
-    rescan_library_database, run_ai_detection_scan, run_processing_pass, run_regene_analysis,
-    sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
-    AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer, FakeprintOnnxAnalyzer, GenreAnalyzer,
-    GenreEngine, GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope, TrackFilter,
+    inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
+    is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label, move_tracks_to_ai_folder,
+    normalize_db_path, reassign_track_genre, reassign_tracks_genre, rescan_library_database,
+    run_ai_detection_scan, run_processing_pass, run_regene_analysis, sanitize_windows_folder_name,
+    undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict, AppConfig, CatalogDb, DedupeMode,
+    DiscogsEffNetAnalyzer, FakeprintOnnxAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction,
+    ReGenreDecision, ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter,
+    CURRENT_DISCLAIMER_VERSION,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -1407,4 +1409,120 @@ fn live_ai_detector_onnx_download_and_infer_smoke() {
     println!("Live AI Detector ONNX analysis: {analysis:?}");
     assert!(analysis.ai_probability.is_finite());
     assert!((0.0..=1.0).contains(&analysis.ai_probability));
+}
+
+#[test]
+fn default_config_starts_safe_with_auto_scan_off_and_disclaimer_unaccepted() {
+    let cfg = AppConfig::default();
+    assert!(!cfg.auto_scan_enabled);
+    assert!(!cfg.instant_watch_enabled);
+    assert!(!cfg.copy_instead_of_move);
+    assert_eq!(cfg.disclaimer_accepted_version, 0);
+    const {
+        assert!(CURRENT_DISCLAIMER_VERSION >= 1);
+    }
+    assert!(cfg.acknowledged_watch_dirs.is_empty());
+}
+
+#[test]
+fn watch_folder_safety_detects_serato_traktor_markers_tags_and_genre_subfolders() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Clean fresh Downloads staging folder should be Safe
+    let clean_downloads = tmp.path().join("IncomingDrops");
+    fs::create_dir_all(&clean_downloads).unwrap();
+    write_synthetic_mp3(
+        &clean_downloads.join("new_promo.mp3"),
+        Some("House"),
+        Some("Artist"),
+        Some("Promo"),
+        0x11,
+    );
+    let clean_report = inspect_watch_folder_safety(&clean_downloads, None);
+    assert_eq!(clean_report.risk_level, RiskLevel::Safe);
+    assert!(!clean_report.is_risky());
+
+    // 2. Folder containing _Serato_ marker + already-sorted genre subfolders -> High risk
+    let dj_lib = tmp.path().join("MyDJCrates");
+    fs::create_dir_all(dj_lib.join("_Serato_")).unwrap();
+    for g in ["House", "Techno", "Minimal", "Drum & Bass"] {
+        fs::create_dir_all(dj_lib.join(g)).unwrap();
+    }
+    let dj_report = inspect_watch_folder_safety(&dj_lib, None);
+    assert_eq!(dj_report.risk_level, RiskLevel::High);
+    assert!(dj_report.genre_subfolder_count >= 4);
+    assert!(dj_report.findings.iter().any(|f| f.category.contains("Serato")));
+    assert!(dj_report
+        .findings
+        .iter()
+        .any(|f| f.category.contains("Genre Folders")));
+
+    // 3. Embedded Serato/Traktor binary chunk marker inside an audio file -> High risk
+    let tagged_dir = tmp.path().join("TaggedCrates");
+    fs::create_dir_all(&tagged_dir).unwrap();
+    let serato_mp3 = tagged_dir.join("analyzed_track.mp3");
+    write_synthetic_mp3(&serato_mp3, Some("Techno"), Some("DJ"), Some("Cue"), 0x22);
+    let mut bytes = fs::read(&serato_mp3).unwrap();
+    bytes.splice(0..0, b"Serato BeatGrid\0\0".iter().copied());
+    fs::write(&serato_mp3, &bytes).unwrap();
+
+    let tag_report = inspect_watch_folder_safety(&tagged_dir, None);
+    assert_eq!(tag_report.risk_level, RiskLevel::High);
+    assert_eq!(tag_report.serato_tagged_tracks, 1);
+
+    // 4. Acknowledgment check matches canonical paths
+    let mut cfg = AppConfig::default();
+    assert!(!is_watch_dir_acknowledged(&cfg, &tagged_dir));
+    cfg.acknowledged_watch_dirs
+        .push(normalize_db_path(&tagged_dir));
+    assert!(is_watch_dir_acknowledged(&cfg, &tagged_dir));
+}
+
+#[test]
+fn copy_mode_copies_loose_tracks_without_deleting_originals_and_skips_on_rescan() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    let src1 = watch_dir.join("deep_groove.mp3");
+    write_synthetic_mp3(&src1, Some("Deep House"), Some("DJ"), Some("Groove"), 0x51);
+    let src2 = watch_dir.join("mystery_cut.mp3");
+    write_synthetic_mp3(&src2, None, None, None, 0x52);
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        copy_instead_of_move: true,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let pass1 =
+        run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(pass1.sorted_count, 1);
+    assert_eq!(pass1.unknown_count, 1);
+
+    // Originals stay untouched in Watch Folder AND verified copies exist in Output Folder
+    assert!(src1.is_file());
+    assert!(src2.is_file());
+    assert!(output_dir
+        .join("Deep House")
+        .join("deep_groove.mp3")
+        .is_file());
+    assert!(output_dir
+        .join("UNKNOWN")
+        .join("mystery_cut.mp3")
+        .is_file());
+
+    // Subsequent scan must ignore already-copied originals in Watch Folder (zero dupes created)
+    let pass2 =
+        run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(pass2.sorted_count, 0);
+    assert_eq!(pass2.dupe_count, 0);
+    assert_eq!(pass2.skipped_already_scanned, 2);
 }

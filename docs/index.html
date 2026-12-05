@@ -215,6 +215,38 @@
       flex-wrap: wrap;
     }
 
+    /* Safety Warning Banner */
+    .warning-banner {
+      margin: 6px 0 26px;
+      background:
+        linear-gradient(135deg, rgba(248, 113, 113, 0.11), rgba(251, 191, 36, 0.08)),
+        var(--bg-surface);
+      border: 1.5px solid rgba(251, 191, 36, 0.50);
+      border-radius: 14px;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+    }
+    .warning-banner h3 {
+      margin: 0;
+      font-size: 1.08rem;
+      color: var(--amber);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .warning-banner p {
+      margin: 0;
+      color: var(--text-primary);
+      font-size: 0.94rem;
+    }
+    .warning-banner .warn-note {
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+
     /* Feature Showcase Sections */
     .features-stack {
       display: flex;
@@ -480,7 +512,7 @@
       </div>
       <div class="nav-cta">
         <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v1.0.2</span></a>
+        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v1.0.3</span></a>
       </div>
     </nav>
   </div>
@@ -489,16 +521,16 @@
     <!-- Hero -->
     <section class="hero">
       <img class="hero-logo" src="logo.png" alt="MuzJetter2 Logo" />
-      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v1.0.2</span></span>
+      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v1.0.3</span></span>
       <h1>From chaotic <span class="accent">Downloads folder</span> to crate-ready DJ library - automatically.</h1>
       <p class="hero-sub">
         Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Auto-watch downloads, verify ZIP packs, eliminate duplicate promos, fix genres with local ONNX audio AI, and catch AI-generated tracks - with zero cloud uploads.
       </p>
       <div class="hero-actions">
-        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/muzjetter2.exe">
-          ⬇ Download Windows .exe (<span data-latest-tag>v1.0.2</span>)
+        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.3/muzjetter2.exe">
+          ⬇ Download Windows .exe (<span data-latest-tag>v1.0.3</span>)
         </a>
-        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/MuzJetter2-v1.0.2-windows-x64.zip">
+        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.3/MuzJetter2-v1.0.3-windows-x64.zip">
           📦 Download ZIP Package
         </a>
         <a class="btn btn-ghost" href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">
@@ -511,6 +543,20 @@
         <span class="pill purple">Local ONNX Audio AI</span>
         <span class="pill amber">Music Stays on Your Machine</span>
       </div>
+    </section>
+
+    <!-- DJ Safety Disclaimer -->
+    <section class="warning-banner" aria-label="Important safety warning">
+      <h3>⚠ Important: Read Before Using MuzJetter2</h3>
+      <p>
+        MuzJetter2 is <strong>NOT</strong> a replacement for <strong>Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music</strong>. It is designed strictly to classify and organize <strong>incoming downloaded tracks</strong> before you import them into your DJ software.
+      </p>
+      <p>
+        By default, MuzJetter2 <strong>moves all loose audio tracks out of the Watch Folder</strong> you select into genre subfolders in a new Output Folder. <strong>Do NOT point it at your existing DJ/music library</strong> unless you enable <strong>Copy Mode</strong> (keep originals untouched), use <strong>Dry Run</strong>, or are comfortable re-finding moved tracks inside Rekordbox/Serato/etc. afterward.
+      </p>
+      <p class="warn-note">
+        Built-in safety guards automatically check for Serato, Rekordbox, Traktor, Engine DJ, VirtualDJ, Mixxx &amp; iTunes/Apple Music folders and tags before scanning — always keep backups and use MuzJetter2 at your own risk.
+      </p>
     </section>
 
     <!-- Feature Stack -->
@@ -654,7 +700,10 @@
             No Python, no subscriptions, no cloud uploads. Your music stays on your machine.
           </p>
           <p>
-            <strong>Grab MuzJetter2 <span data-latest-tag>v1.0.2</span> free!</strong> Feedback &amp; feature ideas welcome!
+            <strong>Grab MuzJetter2 <span data-latest-tag>v1.0.3</span> free!</strong> Feedback &amp; feature ideas welcome!
+          </p>
+          <p class="warn-note" style="font-size:0.86rem; color: var(--amber);">
+            ⚠ Reminder: Point MuzJetter2 at an incoming Downloads staging folder (or turn on Copy Mode / Dry Run) — never an already-indexed DJ library. Use at your own risk.
           </p>
           <div class="trust-row" style="justify-content:flex-start; margin-top:14px;">
             <span class="pill">#DJ</span>
@@ -666,23 +715,23 @@
 
         <div class="release-card">
           <div class="release-header">
-            <span class="release-ver" id="release-title">MuzJetter2 v1.0.2</span>
+            <span class="release-ver" id="release-title">MuzJetter2 v1.0.3</span>
             <span class="pill emerald" id="release-status">Latest Release</span>
           </div>
           <div class="release-meta" id="release-meta">
             Windows 10/11 (x64) • Standalone binary (~39 MB) + ZIP bundle
           </div>
           <div class="release-links">
-            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/muzjetter2.exe">
+            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.3/muzjetter2.exe">
               ⬇ Download muzjetter2.exe
             </a>
-            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/MuzJetter2-v1.0.2-windows-x64.zip">
+            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.3/MuzJetter2-v1.0.3-windows-x64.zip">
               📦 Download Windows ZIP Bundle
             </a>
           </div>
           <div class="release-sublinks">
-            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.2/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
-            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/muzjetter/releases/tag/v1.0.2" target="_blank" rel="noopener">Release Notes</a>
+            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.3/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
+            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/muzjetter/releases/tag/v1.0.3" target="_blank" rel="noopener">Release Notes</a>
             <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">All Versions</a>
           </div>
         </div>

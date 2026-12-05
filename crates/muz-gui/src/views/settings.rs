@@ -2,7 +2,7 @@ use egui::{RichText, ScrollArea, Ui};
 use muz_core::{config::default_genre_aliases, AppConfig, DedupeMode, EngineCommand, EngineHandle};
 
 use crate::audio::AudioPlayer;
-use crate::theme::{card_frame, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{card_frame, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY};
 
 #[derive(Default)]
 pub struct SettingsViewState {
@@ -10,6 +10,7 @@ pub struct SettingsViewState {
     pub new_alias_target: String,
     pub available_audio_devices: Vec<String>,
     pub audio_devices_loaded: bool,
+    pub open_safety_modal_requested: bool,
 }
 
 pub fn render_settings(
@@ -140,6 +141,42 @@ pub fn render_settings(
                     .changed()
                 {
                     config.stability_delay_secs = delay;
+                    changed = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("Loose file handling (Watch Folder -> Output Folder):").strong());
+            changed |= ui
+                .radio_value(
+                    &mut config.copy_instead_of_move,
+                    false,
+                    "Move loose audio files into Output Folder (Default — keeps Downloads inbox clean)",
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.copy_instead_of_move,
+                    true,
+                    "Copy loose audio files (Copy Mode — keeps originals untouched in Watch Folder)",
+                )
+                .changed();
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(RichText::new("⚠ Review Safety Agreement").color(ACCENT_AMBER))
+                    .clicked()
+                {
+                    state.open_safety_modal_requested = true;
+                }
+                if !config.acknowledged_watch_dirs.is_empty()
+                    && ui
+                        .small_button("Reset Watch Folder Warnings")
+                        .on_hover_text("Re-enable DJ library safety prompts for previously acknowledged folders")
+                        .clicked()
+                {
+                    config.acknowledged_watch_dirs.clear();
                     changed = true;
                 }
             });

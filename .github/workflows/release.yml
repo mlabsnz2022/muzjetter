@@ -35,7 +35,7 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.0.2"
+            "v1.0.3"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -56,13 +56,12 @@ jobs:
           Standalone native Windows x64 build (`muzjetter2.exe`) with zero Python or external DLL dependencies.
 
           ### What's New in $tag
-          - **Pure-Rust AI-Generated Music Detector (`AI Detector` tab)** — scans tracks locally using ISMIR 2025 spectral deconvolution fakeprint analysis (`lofcz/ai-music-detector` ONNX, targeting Suno ≤ v5 & Udio ≤ v1.5) with 1-click ~15 KB model download, Hann-windowed sinc resampling, and word-boundary metadata tag hints (no false positives on `"Studio"`).
-          - **Interactive Review & Bulk Cleanup** — filter by verdict (`Likely AI` / `Uncertain` / `Likely Human`), inspect peak frequency evidence and `< 10s` caveats, preview tracks inline with a scrub bar, move selected tracks to `<Output>\AI_GENERATED\`, send to Windows Recycle Bin, or permanently delete.
-          - **`LIBRARY` AI Status Badges** — compact `AI XX%`, `AI? XX%`, and `Human` badges appear directly alongside each scanned track in `LIBRARY`.
-          - **SQLite Scan Cache (`ai_detections`)** — caches AI scan results with automatic cascade cleanup when tracks are deleted and an optional `Re-scan already checked` toggle.
-          - **Clean Process Shutdown** — ensures closing the window cleanly stops audio playback and background engine/watcher threads without leaving a lingering `muzjetter2.exe` process.
+          - **4-Layer DJ Library Safety Guard** — automatically detects Rekordbox, Serato (`_Serato_`, `Serato Markers_`/`BeatGrid` tags), Traktor (`collection.nml`, `TRAKTOR4` tags), Engine DJ, VirtualDJ, Mixxx, Apple Music / iTunes, and already-organized genre folder structures before scanning or moving any tracks.
+          - **Mandatory First-Run Safety Agreement & Safer Defaults** — new installs start with `Auto-Scan` and `Instant Watch` disabled until you review and accept the risk disclaimer (`Use at your own risk — not a replacement for Rekordbox/Serato`).
+          - **Non-Destructive Copy Mode** — optional toggle in Settings (and on the first-run / warning modals) to **copy** loose audio files into your genre output folder while keeping originals untouched in your Watch Folder.
+          - **Public Safety Warnings** — added clear DJ software compatibility warnings in the README and GitHub Pages site.
 
-          *Also includes everything from `v1.0.1`: Phase 2 Re-genre Lab (local Discogs-EffNet400 ONNX), bulk multi-track genre assignment, startup & on-demand DB rescan (`↻ Rescan DB`), and the `Hide LOOPS folder` Settings toggle.*
+          *Also includes everything from `v1.0.2`: pure-Rust AI-Generated Music Detector (`lofcz/ai-music-detector` ONNX), `LIBRARY` AI status badges, Re-genre Lab (Discogs-EffNet400), bulk genre assignment, DB rescan (`↻ Rescan DB`), and clean exit shutdown.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release

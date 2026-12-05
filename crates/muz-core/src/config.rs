@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+pub const CURRENT_DISCLAIMER_VERSION: u32 = 1;
+
 /// Duplicate detection strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DedupeMode {
@@ -39,6 +41,9 @@ pub struct AppConfig {
     pub dedupe_mode: DedupeMode,
     pub delete_to_recycle_bin: bool,
     pub hide_loops_in_library: bool,
+    pub copy_instead_of_move: bool,
+    pub disclaimer_accepted_version: u32,
+    pub acknowledged_watch_dirs: Vec<String>,
     pub low_disk_warn_gb: f64,
     pub low_disk_critical_gb: f64,
     pub audio_output_device: Option<String>,
@@ -51,14 +56,17 @@ impl Default for AppConfig {
         Self {
             watch_dir: None,
             output_dir: None,
-            auto_scan_enabled: true,
+            auto_scan_enabled: false,
             scan_interval_secs: 300,
-            instant_watch_enabled: true,
+            instant_watch_enabled: false,
             stability_delay_secs: 5,
             dry_run: false,
             dedupe_mode: DedupeMode::SizeAndBlake3,
             delete_to_recycle_bin: true,
             hide_loops_in_library: false,
+            copy_instead_of_move: false,
+            disclaimer_accepted_version: 0,
+            acknowledged_watch_dirs: Vec::new(),
             low_disk_warn_gb: 10.0,
             low_disk_critical_gb: 2.0,
             audio_output_device: None,

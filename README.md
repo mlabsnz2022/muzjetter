@@ -6,6 +6,10 @@
 
 Native pure-Rust Windows desktop app for automatically watching, extracting, deduplicating, and genre-sorting MP3 and WAV music downloads.
 
+> [!WARNING]
+> **Important — Read Before Using:** MuzJetter2 is **NOT** a replacement for Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music.
+> It is built strictly as an **incoming Downloads staging & classification tool**. By default, loose audio tracks in your Watch Folder are **moved** into genre subfolders inside the Output Folder. **Do NOT point the Watch Folder at an existing indexed music library** unless you enable **Copy Mode** (Settings → Copy loose audio files), use **Dry Run**, or are comfortable relocating/re-finding all moved tracks inside your DJ software afterward. **Use at your own risk and always back up important libraries.**
+
 ## Website & Download
 
 - **Project Website:** https://mlabsnz2022.github.io/muzjetter/
@@ -38,7 +42,10 @@ Native pure-Rust Windows desktop app for automatically watching, extracting, ded
   - Application/audio-plugin ZIPs (`.exe`, `.msi`, `.vst3`, `.vst`, `.clap`, `.dll`, etc.) automatically extract into `<Output>\APPS\<AppName>\`.
   - All verified ZIPs are queued in **ZIP Cleanup** for user confirmation (multi-select checkboxes with **Windows Recycle Bin** deletion by default, plus optional permanent deletion).
 - **Persistent Per-Source-Folder Scan History:** Remembers previously scanned files and ZIPs per watch folder in SQLite so repeat scans and auto-scans ignore already-processed items and only handle newly added or modified files (with a reset option in Settings).
-- **Active Download Safety Gate:** Skips partial download extensions (`.crdownload`, `.part`, `.tmp`, `.!ut`, `.!qB`, etc.), checks Windows file locks (`share_mode(0)`), and waits for a configurable settle delay before processing.
+- **Active Download Safety Gate & DJ Library Safety Guard:**
+  - Skips partial download extensions (`.crdownload`, `.part`, `.tmp`, `.!ut`, `.!qB`, etc.), checks Windows file locks (`share_mode(0)`), and waits for a configurable settle delay before processing.
+  - **4-Layer Existing Library Detector:** Automatically inspects selected Watch Folders for Rekordbox/Serato/Traktor/Engine DJ/VirtualDJ/Mixxx/Apple Music databases, folder markers, embedded Serato/Traktor cue & beatgrid tags, and organized genre subfolders — blocking accidental live moves behind an interactive warning modal with options to pick another folder, switch to **Copy Mode**, or preview in **Dry Run**.
+  - **Non-Destructive Copy Mode:** Optional toggle in Settings (and the First-Run Safety Agreement) to **copy** loose audio tracks instead of moving them, keeping source files completely untouched.
 - **Hybrid Auto-Watch & Periodic Rescan:** Combines instant filesystem watching with a configurable rescan timer (default 5 minutes).
 - **Interactive `LIBRARY` & Built-In Audio Preview:** Sortable columns (`Name`, `Genre`, `Source`, `Size`, `Status`), multi-select Recycle Bin / permanent deletion across all subtabs (`All`, `Sorted`, `UNKNOWN`, `DUPES`), single- or multi-track **Bulk Genre Assignment** with live type-to-autocomplete, optional **Hide `LOOPS` folder** display toggle in Settings, and click-to-play MP3/WAV preview with an inline play/pause + scrub transport bar and selectable Windows audio output device in Settings.
 - **Startup & On-Demand Database Rescan:** Automatically verifies track and pending ZIP references on disk at startup (and via the `↻ Rescan DB` button in `LIBRARY` & Settings) to prune externally deleted files and index tracks added directly to the output folder.

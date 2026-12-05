@@ -233,6 +233,8 @@ where
                     current_item: file_name.clone(),
                     detail: if dry_run {
                         "Previewing genre & destination (Dry Run)".to_string()
+                    } else if config.copy_instead_of_move {
+                        "Inspecting tags & copying to genre folder (Copy Mode)".to_string()
                     } else {
                         "Inspecting tags & moving to genre folder".to_string()
                     },
@@ -553,9 +555,22 @@ fn process_loose_audio(
     let dest_path = if dry_run {
         target_dir.join(&file_name)
     } else {
+        if config.copy_instead_of_move
+            && !has_enough_space(output_dir, size, config.low_disk_critical_gb)
+        {
+            return Err(anyhow!(
+                "Insufficient disk space in {} to copy {}",
+                output_dir.display(),
+                file_name
+            ));
+        }
         fs::create_dir_all(&target_dir)?;
         let candidate = unique_destination_path(&target_dir, &file_name, status == TrackStatus::Dupe);
-        safe_move_file(source_path, &candidate, size, computed_hash.as_deref())?;
+        if config.copy_instead_of_move {
+            safe_copy_file(source_path, &candidate, size, computed_hash.as_deref())?;
+        } else {
+            safe_move_file(source_path, &candidate, size, computed_hash.as_deref())?;
+        }
         candidate
     };
 
@@ -594,9 +609,14 @@ fn process_loose_audio(
             TrackStatus::Unknown => "unknown",
             TrackStatus::Dupe => "dupe",
         };
+        let verb = if config.copy_instead_of_move {
+            "Copied"
+        } else {
+            "Moved"
+        };
         let msg = match matched_dupe {
-            Some(ref orig) => format!("Duplicate {} -> DUPES (matched {})", file_name, orig),
-            None => format!("Moved {} -> {}\\", file_name, folder_name),
+            Some(ref orig) => format!("Duplicate {} -> DUPES ({verb}; matched {})", file_name, orig),
+            None => format!("{verb} {} -> {}\\", file_name, folder_name),
         };
         let _ = db.log_activity(
             "info",
@@ -1224,6 +1244,17 @@ fn insert_track_record(
     Ok(())
 }
 
+/// Copies a file safely to `.muzpart`, verifies size & BLAKE3 hash, and renames atomically,
+/// leaving `src` untouched.
+pub fn safe_copy_file(
+    src: &Path,
+    dest: &Path,
+    expected_size: u64,
+    expected_blake3: Option<&str>,
+) -> Result<()> {
+    copy_verified_part(src, dest, expected_size, expected_blake3)
+}
+
 /// Moves a file safely. Uses atomic `rename` on the same volume, or copies to `.muzpart`,
 /// verifies size & BLAKE3 hash, renames atomically, and deletes the source across volumes.
 pub fn safe_move_file(
@@ -1239,7 +1270,23 @@ pub fn safe_move_file(
         return Ok(());
     }
 
-    // Cross-volume fallback
+    copy_verified_part(src, dest, expected_size, expected_blake3)?;
+
+    fs::remove_file(src)
+        .with_context(|| format!("Copied to {} but failed to remove source {}", dest.display(), src.display()))?;
+    Ok(())
+}
+
+fn copy_verified_part(
+    src: &Path,
+    dest: &Path,
+    expected_size: u64,
+    expected_blake3: Option<&str>,
+) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
     let tmp_name = format!(
         "{}.{}.muzpart",
         dest.file_name()
@@ -1272,7 +1319,7 @@ pub fn safe_move_file(
 
         if total != expected_size {
             return Err(anyhow!(
-                "Cross-drive copy size mismatch: expected {}, copied {}",
+                "Verified copy size mismatch: expected {}, copied {}",
                 expected_size,
                 total
             ));
@@ -1281,12 +1328,12 @@ pub fn safe_move_file(
         let copied_hash = hasher.finalize().to_hex().to_string();
         if let Some(expected_h) = expected_blake3 {
             if copied_hash != expected_h {
-                return Err(anyhow!("Cross-drive copy BLAKE3 hash mismatch"));
+                return Err(anyhow!("Verified copy BLAKE3 hash mismatch"));
             }
         } else {
             let src_hash = compute_blake3(src)?;
             if copied_hash != src_hash {
-                return Err(anyhow!("Cross-drive copy BLAKE3 hash verification failed"));
+                return Err(anyhow!("Verified copy BLAKE3 hash verification failed"));
             }
         }
 
@@ -1299,8 +1346,6 @@ pub fn safe_move_file(
         return Err(err);
     }
 
-    fs::remove_file(src)
-        .with_context(|| format!("Copied to {} but failed to remove source {}", dest.display(), src.display()))?;
     Ok(())
 }
 

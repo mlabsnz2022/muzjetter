@@ -13,7 +13,7 @@ use crate::ai_detect::{
     download_ai_detector_model, is_ai_detector_model_installed, move_tracks_to_ai_folder,
     run_ai_detection_scan, FakeprintOnnxAnalyzer,
 };
-use crate::config::AppConfig;
+use crate::config::{AppConfig, CURRENT_DISCLAIMER_VERSION};
 use crate::db::CatalogDb;
 use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
@@ -175,7 +175,9 @@ async fn run_engine_loop(
                     }
                     EngineCommand::UpdateConfig(new_cfg) => {
                         let watch_changed = new_cfg.watch_dir != config.watch_dir
-                            || new_cfg.instant_watch_enabled != config.instant_watch_enabled;
+                            || new_cfg.instant_watch_enabled != config.instant_watch_enabled
+                            || new_cfg.disclaimer_accepted_version
+                                != config.disclaimer_accepted_version;
                         let output_changed = new_cfg.output_dir != config.output_dir;
                         let interval_changed = new_cfg.scan_interval_secs != config.scan_interval_secs;
                         config = new_cfg;
@@ -206,6 +208,13 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::ScanNow { dry_run_override } => {
+                        if config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION {
+                            emit(EngineEvent::Error(
+                                "Please accept the First-Run Safety Agreement before scanning."
+                                    .to_string(),
+                            ));
+                            continue;
+                        }
                         cancel_flag.store(false, Ordering::Relaxed);
                         run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, dry_run_override, &event_tx, &repaint).await;
                         emit_disk_status(&config, &emit);
@@ -639,7 +648,9 @@ async fn run_engine_loop(
             }
 
             Some(paths) = fs_rx.recv() => {
-                if !config.instant_watch_enabled {
+                if !config.instant_watch_enabled
+                    || config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION
+                {
                     continue;
                 }
                 let mut added_any = false;
@@ -722,14 +733,20 @@ async fn run_engine_loop(
                     });
 
                     if ready_count > 0 {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
-                        emit_disk_status(&config, &emit);
+                        if config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION {
+                            cancel_flag.store(false, Ordering::Relaxed);
+                            run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                            emit_disk_status(&config, &emit);
+                        }
                         seconds_until_scan = config.scan_interval_secs.max(10);
                     }
                 }
 
-                if config.auto_scan_enabled && config.watch_dir.is_some() && config.output_dir.is_some() {
+                if config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
+                    && config.auto_scan_enabled
+                    && config.watch_dir.is_some()
+                    && config.output_dir.is_some()
+                {
                     seconds_until_scan = seconds_until_scan.saturating_sub(1);
                     emit(EngineEvent::CountdownTick {
                         seconds_remaining: seconds_until_scan,
@@ -864,7 +881,9 @@ fn setup_watcher(
     config: &AppConfig,
     fs_tx: UnboundedSender<Vec<PathBuf>>,
 ) -> Option<ActiveWatcher> {
-    if !config.instant_watch_enabled {
+    if !config.instant_watch_enabled
+        || config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION
+    {
         return None;
     }
     let watch_dir = config.watch_dir.as_ref()?;

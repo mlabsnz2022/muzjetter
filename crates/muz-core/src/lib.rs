@@ -9,6 +9,7 @@ pub mod genre;
 pub mod metadata;
 pub mod organizer;
 pub mod regene;
+pub mod safety;
 pub mod scanner;
 pub mod stability;
 pub mod watcher;
@@ -19,7 +20,7 @@ pub use ai_detect::{
     run_ai_detection_scan, AiAudioAnalyzer, AiScanSummary, AiTrackAnalysis, AiVerdict,
     FakeprintOnnxAnalyzer, LIKELY_AI_THRESHOLD, UNCERTAIN_THRESHOLD,
 };
-pub use config::{AppConfig, DedupeMode};
+pub use config::{AppConfig, DedupeMode, CURRENT_DISCLAIMER_VERSION};
 pub use db::{
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, CatalogDb, DashboardStats,
     DbRescanSummary, GenreCount, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, TrackFilter,
@@ -39,6 +40,10 @@ pub use regene::{
     model_paths, rewrite_audio_genre_tag, run_regene_analysis, DiscogsEffNetAnalyzer,
     GenreAnalyzer, GenrePrediction, ReGenreAnalysisSummary, ReGenreApplyResult, ReGenreDecision,
     ReGenreProposal, ReGenreScope,
+};
+pub use safety::{
+    inspect_watch_folder_safety, is_watch_dir_acknowledged, RiskLevel, SafetyFinding,
+    WatchFolderSafetyReport,
 };
 pub use scanner::ZipKind;
 pub use watcher::EngineHandle;

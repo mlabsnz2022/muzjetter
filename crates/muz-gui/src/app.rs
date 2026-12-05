@@ -4,16 +4,19 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, ProgressBar, RichText, Ui};
 use muz_core::{
-    is_ai_detector_model_installed, is_model_installed, ActivityRecord, AiDetectionCounts,
+    inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
+    is_watch_dir_acknowledged, normalize_db_path, ActivityRecord, AiDetectionCounts,
     AiDetectionRow, AiVerdict, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
     EngineCommand, EngineEvent, EngineHandle, GenreCount, PendingZipRecord, ReGenreCounts,
-    ReGenreProposalRow, TaskKind, TaskProgress, TrackRecord,
+    ReGenreProposalRow, RiskLevel, TaskKind, TaskProgress, TrackRecord, WatchFolderSafetyReport,
+    CURRENT_DISCLAIMER_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
     apply_studio_theme, card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
@@ -76,6 +79,19 @@ pub struct MuzJetterApp {
     ai_state: AiDetectViewState,
     audio: AudioPlayer,
     theme_applied: bool,
+
+    // First-run disclaimer & DJ library safety guard
+    disclaimer_checked: bool,
+    disclaimer_start_copy_mode: bool,
+    force_show_disclaimer: bool,
+    pending_watch_safety: Option<PendingWatchSafety>,
+}
+
+struct PendingWatchSafety {
+    report: WatchFolderSafetyReport,
+    target_watch_dir: PathBuf,
+    start_scan_after: bool,
+    confirmed_risk: bool,
 }
 
 impl MuzJetterApp {
@@ -85,6 +101,7 @@ impl MuzJetterApp {
             ctx.request_repaint();
         });
         let audio = AudioPlayer::new(config.audio_output_device.clone(), config.audio_volume);
+        let disclaimer_start_copy_mode = config.copy_instead_of_move;
 
         let mut app = Self {
             seconds_until_scan: config.scan_interval_secs,
@@ -123,6 +140,10 @@ impl MuzJetterApp {
             ai_state: AiDetectViewState::default(),
             audio,
             theme_applied: false,
+            disclaimer_checked: false,
+            disclaimer_start_copy_mode,
+            force_show_disclaimer: false,
+            pending_watch_safety: None,
         };
         app.refresh_catalog_views();
         app
@@ -377,17 +398,43 @@ impl MuzJetterApp {
 
                 ui.separator();
 
-                let can_scan =
-                    self.config.watch_dir.is_some() && self.config.output_dir.is_some() && !self.is_scanning;
+                let disclaimer_ok =
+                    self.config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION;
+                let can_scan = disclaimer_ok
+                    && self.config.watch_dir.is_some()
+                    && self.config.output_dir.is_some()
+                    && !self.is_scanning;
 
                 ui.add_enabled_ui(can_scan, |ui| {
                     if ui
                         .button(RichText::new("▶ Scan Now").strong().color(ACCENT_EMERALD))
                         .clicked()
                     {
-                        self.engine.send(EngineCommand::ScanNow {
-                            dry_run_override: None,
-                        });
+                        let mut blocked_for_safety = false;
+                        if !self.config.dry_run && !self.config.copy_instead_of_move {
+                            if let Some(ref wdir) = self.config.watch_dir {
+                                if !is_watch_dir_acknowledged(&self.config, wdir) {
+                                    let report = inspect_watch_folder_safety(
+                                        wdir,
+                                        self.config.output_dir.as_deref(),
+                                    );
+                                    if report.is_risky() {
+                                        self.pending_watch_safety = Some(PendingWatchSafety {
+                                            report,
+                                            target_watch_dir: wdir.clone(),
+                                            start_scan_after: true,
+                                            confirmed_risk: false,
+                                        });
+                                        blocked_for_safety = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !blocked_for_safety {
+                            self.engine.send(EngineCommand::ScanNow {
+                                dry_run_override: None,
+                            });
+                        }
                     }
                 });
 
@@ -399,14 +446,20 @@ impl MuzJetterApp {
                     config_changed = true;
                 }
 
+                if self.config.copy_instead_of_move {
+                    status_pill(ui, "COPY MODE", ACCENT_EMERALD);
+                }
+
                 ui.separator();
 
-                if ui
-                    .checkbox(&mut self.config.auto_scan_enabled, "Auto-Scan")
-                    .changed()
-                {
-                    config_changed = true;
-                }
+                ui.add_enabled_ui(disclaimer_ok, |ui| {
+                    if ui
+                        .checkbox(&mut self.config.auto_scan_enabled, "Auto-Scan")
+                        .changed()
+                    {
+                        config_changed = true;
+                    }
+                });
 
                 egui::ComboBox::from_id_salt("scan_interval_combo")
                     .selected_text(format_interval(self.config.scan_interval_secs))
@@ -460,11 +513,34 @@ impl MuzJetterApp {
 
             // Row 2: Folder Pickers
             ui.columns(2, |cols| {
-                config_changed |= folder_picker_row(
-                    &mut cols[0],
-                    "Watch Folder (Downloads):",
-                    &mut self.config.watch_dir,
-                );
+                let mut picked_watch = self.config.watch_dir.clone();
+                if folder_picker_row(&mut cols[0], "Watch Folder (Downloads):", &mut picked_watch) {
+                    if let Some(new_watch) = picked_watch {
+                        if !self.config.dry_run
+                            && !self.config.copy_instead_of_move
+                            && !is_watch_dir_acknowledged(&self.config, &new_watch)
+                        {
+                            let report = inspect_watch_folder_safety(
+                                &new_watch,
+                                self.config.output_dir.as_deref(),
+                            );
+                            if report.is_risky() {
+                                self.pending_watch_safety = Some(PendingWatchSafety {
+                                    report,
+                                    target_watch_dir: new_watch,
+                                    start_scan_after: false,
+                                    confirmed_risk: false,
+                                });
+                            } else {
+                                self.config.watch_dir = Some(new_watch);
+                                config_changed = true;
+                            }
+                        } else {
+                            self.config.watch_dir = Some(new_watch);
+                            config_changed = true;
+                        }
+                    }
+                }
                 config_changed |= folder_picker_row(
                     &mut cols[1],
                     "Output Folder (Sorted Library):",
@@ -634,6 +710,240 @@ impl MuzJetterApp {
             });
         ui.add_space(8.0);
     }
+
+    fn render_first_run_disclaimer_modal(&mut self, ctx: &egui::Context) {
+        let needs_accept = self.config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION;
+        if !needs_accept && !self.force_show_disclaimer {
+            return;
+        }
+
+        egui::Window::new("⚠ Important: Read Before Using MuzJetter2")
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([560.0, 0.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("MuzJetter2 is NOT a replacement for Rekordbox, Serato, Traktor, Engine DJ, or Apple Music.")
+                        .strong()
+                        .size(14.0)
+                        .color(ACCENT_AMBER),
+                );
+                ui.add_space(6.0);
+
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("• Designed strictly as an incoming Downloads staging & genre-sorting tool — not for managing an already-indexed DJ library.")
+                                .size(12.5)
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new("• By default, loose audio tracks are MOVED out of your Watch Folder into <Output Folder>\\<Genre>\\. Pointing it at an existing music library will relocate your files and require re-finding/relocating missing tracks in Rekordbox, Serato, Traktor, etc.")
+                                .size(12.5)
+                                .color(ACCENT_RED),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new("• Want zero changes to your source files? Enable Copy Mode below (keeps originals untouched) or use Dry Run to preview safely first. Always keep backups of important libraries.")
+                                .size(12.5)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut self.disclaimer_start_copy_mode,
+                    "Enable Copy Mode (non-destructive: copy loose tracks instead of moving originals)",
+                );
+                ui.checkbox(
+                    &mut self.disclaimer_checked,
+                    "I understand that MuzJetter2 moves files out of the Watch Folder by default, can break existing DJ software links if pointed at an indexed library, and I use this app at my own risk.",
+                );
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(self.disclaimer_checked, |ui| {
+                        if ui
+                            .button(
+                                RichText::new("I Understand — Accept & Continue")
+                                    .strong()
+                                    .color(ACCENT_EMERALD),
+                            )
+                            .clicked()
+                        {
+                            self.config.disclaimer_accepted_version = CURRENT_DISCLAIMER_VERSION;
+                            self.config.copy_instead_of_move = self.disclaimer_start_copy_mode;
+                            self.force_show_disclaimer = false;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                    });
+                    if !needs_accept && ui.button("Close").clicked() {
+                        self.force_show_disclaimer = false;
+                    }
+                });
+            });
+    }
+
+    fn render_watch_safety_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut pending) = self.pending_watch_safety.take() else {
+            return;
+        };
+
+        let mut keep_open = true;
+        let is_high = pending.report.risk_level == RiskLevel::High;
+        let title_col = if is_high { ACCENT_RED } else { ACCENT_AMBER };
+
+        egui::Window::new("⚠ Existing DJ / Music Library Warning")
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([600.0, 0.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Watch Folder: {}",
+                        pending.target_watch_dir.display()
+                    ))
+                    .strong()
+                    .color(ACCENT_CYAN),
+                );
+                ui.label(
+                    RichText::new(
+                        "This folder looks like an existing DJ or music library. Moving files out of it may break playlists, cue points, and file paths in Rekordbox / Serato / Traktor / Apple Music.",
+                    )
+                    .size(12.5)
+                    .color(title_col),
+                );
+                ui.add_space(6.0);
+
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Detected signals ({} audio files, {} ZIPs found):",
+                                pending.report.audio_file_count, pending.report.zip_file_count
+                            ))
+                            .strong()
+                            .size(12.0),
+                        );
+                        ui.add_space(4.0);
+                        for f in &pending.report.findings {
+                            ui.horizontal_wrapped(|ui| {
+                                let (sev_lbl, sev_col) = match f.severity {
+                                    RiskLevel::High => ("HIGH RISK", ACCENT_RED),
+                                    RiskLevel::Caution => ("CAUTION", ACCENT_AMBER),
+                                    RiskLevel::Safe => ("INFO", ACCENT_CYAN),
+                                };
+                                status_pill(ui, sev_lbl, sev_col);
+                                ui.label(
+                                    RichText::new(format!("{}: {}", f.category, f.detail))
+                                        .size(12.0)
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut pending.confirmed_risk,
+                    "I understand that Move Mode relocates files and may require re-linking tracks in my DJ software",
+                );
+                ui.add_space(8.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(
+                            RichText::new("Cancel & Pick Another Folder (Recommended)")
+                                .strong()
+                                .color(ACCENT_EMERALD),
+                        )
+                        .clicked()
+                    {
+                        keep_open = false;
+                    }
+
+                    if ui
+                        .button(
+                            RichText::new("Use Copy Mode (Keep Originals Safe)")
+                                .strong()
+                                .color(ACCENT_CYAN),
+                        )
+                        .clicked()
+                    {
+                        self.config.copy_instead_of_move = true;
+                        self.config.watch_dir = Some(pending.target_watch_dir.clone());
+                        let norm = normalize_db_path(&pending.target_watch_dir);
+                        if !self.config.acknowledged_watch_dirs.contains(&norm) {
+                            self.config.acknowledged_watch_dirs.push(norm);
+                        }
+                        self.refresh_scanned_history_count();
+                        self.engine
+                            .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        if pending.start_scan_after {
+                            self.engine.send(EngineCommand::ScanNow {
+                                dry_run_override: None,
+                            });
+                        }
+                        keep_open = false;
+                    }
+
+                    if ui
+                        .button(RichText::new("Switch to Dry Run Preview").color(ACCENT_AMBER))
+                        .clicked()
+                    {
+                        self.config.dry_run = true;
+                        self.config.watch_dir = Some(pending.target_watch_dir.clone());
+                        self.refresh_scanned_history_count();
+                        self.engine
+                            .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        if pending.start_scan_after {
+                            self.engine.send(EngineCommand::ScanNow {
+                                dry_run_override: Some(true),
+                            });
+                        }
+                        keep_open = false;
+                    }
+
+                    ui.add_enabled_ui(pending.confirmed_risk, |ui| {
+                        if ui
+                            .button(RichText::new("Proceed in Move Mode Anyway").color(ACCENT_RED))
+                            .clicked()
+                        {
+                            self.config.watch_dir = Some(pending.target_watch_dir.clone());
+                            let norm = normalize_db_path(&pending.target_watch_dir);
+                            if !self.config.acknowledged_watch_dirs.contains(&norm) {
+                                self.config.acknowledged_watch_dirs.push(norm);
+                            }
+                            self.refresh_scanned_history_count();
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                            if pending.start_scan_after {
+                                self.engine.send(EngineCommand::ScanNow {
+                                    dry_run_override: None,
+                                });
+                            }
+                            keep_open = false;
+                        }
+                    });
+                });
+            });
+
+        if keep_open {
+            self.pending_watch_safety = Some(pending);
+        }
+    }
 }
 
 impl eframe::App for MuzJetterApp {
@@ -728,6 +1038,13 @@ impl eframe::App for MuzJetterApp {
                     ) {
                         self.refresh_catalog_views();
                     }
+                    if self.settings_state.open_safety_modal_requested {
+                        self.settings_state.open_safety_modal_requested = false;
+                        self.disclaimer_checked =
+                            self.config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION;
+                        self.disclaimer_start_copy_mode = self.config.copy_instead_of_move;
+                        self.force_show_disclaimer = true;
+                    }
                 }
                 ActiveTab::ReGenre => {
                     if render_regene_tab(
@@ -763,6 +1080,9 @@ impl eframe::App for MuzJetterApp {
                 }
             }
         });
+
+        self.render_first_run_disclaimer_modal(ctx);
+        self.render_watch_safety_modal(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
