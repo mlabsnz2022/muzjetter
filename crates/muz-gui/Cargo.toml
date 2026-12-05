@@ -2,6 +2,7 @@
 name = "muz-gui"
 version = "1.0.4"
 edition = "2021"
+license = "GPL-3.0-only"
 description = "Native Windows GUI for MuzJetter music download manager"
 
 [[bin]]

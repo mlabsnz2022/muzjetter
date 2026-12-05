@@ -83,3 +83,14 @@ cargo build --release
 # Launch GUI
 .\target\release\muzjetter.exe
 ```
+
+## License
+
+MuzJetter is free and open-source software licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE) for the full license text.
+
+### Optional Third-Party ONNX Models
+
+Neither ONNX model is bundled in this repository or in `muzjetter.exe`. Both are optional features downloaded on demand at runtime from their upstream sources:
+
+- **Re-genre Lab (`discogs-effnet-bsdynamic-1.onnx` & taxonomy JSON):** Pretrained [Essentia Discogs-EffNet](https://essentia.upf.edu/models.html) weights published by MTG-UPF under **CC BY-NC-SA 4.0** (non-commercial model weights).
+- **AI-Generated Music Detector (`ai_music_detector.onnx`):** Published by [lofcz/ai-music-detector](https://github.com/lofcz/ai-music-detector) under the **MIT License**.

@@ -43,7 +43,7 @@ jobs:
           Copy-Item "target\release\muzjetter.exe" "dist\muzjetter.exe" -Force
 
           $zipName = "MuzJetter-$tag-windows-x64.zip"
-          Compress-Archive -Path "dist\muzjetter.exe", "README.md" -DestinationPath "dist\$zipName" -Force
+          Compress-Archive -Path "dist\muzjetter.exe", "README.md", "LICENSE" -DestinationPath "dist\$zipName" -Force
 
           $exeHash = (Get-FileHash "dist\muzjetter.exe" -Algorithm SHA256).Hash.ToLower()
           $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLower()
