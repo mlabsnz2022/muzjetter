@@ -8,18 +8,21 @@ use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, Tag, TagExt, TagType};
 use muz_core::audio_dsp::{
-    decode_audio_to_mono_16khz, extract_effnet_mel_patches, NUM_MEL_BANDS, PATCH_FRAMES,
+    decode_audio_to_mono_16khz, extract_effnet_mel_patches, extract_fakeprint_features,
+    sinc_resample_hann, FAKEPRINT_FEATURES, NUM_MEL_BANDS, PATCH_FRAMES,
 };
 use muz_core::config::default_genre_aliases;
 use muz_core::db::ZipCleanupStatus;
 use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
-    apply_approved_regene_proposals, delete_pending_zips, delete_tracks, download_effnet_model,
-    is_model_installed, keep_pending_zips, map_discogs_label, reassign_track_genre,
-    reassign_tracks_genre, rescan_library_database, run_processing_pass, run_regene_analysis,
-    sanitize_windows_folder_name, undo_last_batch, AppConfig, CatalogDb, DedupeMode,
-    DiscogsEffNetAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction, ReGenreDecision,
-    ReGenreProposal, ReGenreScope, TrackFilter,
+    apply_approved_regene_proposals, delete_pending_zips, delete_tracks,
+    download_ai_detector_model, download_effnet_model, inspect_ai_tag_hint_from_text,
+    is_ai_detector_model_installed, is_model_installed, keep_pending_zips, map_discogs_label,
+    move_tracks_to_ai_folder, reassign_track_genre, reassign_tracks_genre,
+    rescan_library_database, run_ai_detection_scan, run_processing_pass, run_regene_analysis,
+    sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
+    AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer, FakeprintOnnxAnalyzer, GenreAnalyzer,
+    GenreEngine, GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope, TrackFilter,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -1202,4 +1205,206 @@ fn hide_loops_setting_filters_loops_folder_tracks_without_deleting_them() {
             .len(),
         4
     );
+}
+
+#[test]
+fn sinc_resampler_and_fakeprint_extractor_produce_3585_normalized_features() {
+    // Generate 1.5s of 44.1 kHz audio with harmonic peaks inside 1–8 kHz
+    let sr = 44_100u32;
+    let total = (sr as f32 * 1.5) as usize;
+    let samples: Vec<f32> = (0..total)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            0.35 * (2.0 * std::f32::consts::PI * 2200.0 * t).sin()
+                + 0.25 * (2.0 * std::f32::consts::PI * 5100.0 * t).sin()
+        })
+        .collect();
+
+    let resampled = sinc_resample_hann(&samples, sr, 16_000);
+    let expected_len = (total * 16_000) / sr as usize;
+    assert!((resampled.len() as isize - expected_len as isize).abs() <= 4);
+
+    let fp = extract_fakeprint_features(&resampled).unwrap();
+    assert_eq!(fp.features.len(), FAKEPRINT_FEATURES);
+    assert!(fp
+        .features
+        .iter()
+        .all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    assert!(fp.features.iter().copied().fold(0.0f32, f32::max) > 0.9);
+    assert!(
+        fp.peak_freqs_hz
+            .iter()
+            .any(|&hz| (hz - 2200.0).abs() < 40.0),
+        "Expected peak near 2200 Hz, got {:?}",
+        fp.peak_freqs_hz
+    );
+}
+
+#[test]
+fn ai_tag_hint_matches_suno_udio_without_false_positive_on_studio() {
+    assert_eq!(
+        inspect_ai_tag_hint_from_text(&["Created with Suno AI v4"]),
+        Some("Suno".to_string())
+    );
+    assert_eq!(
+        inspect_ai_tag_hint_from_text(&["Encoded by Udio"]),
+        Some("Udio".to_string())
+    );
+    assert_eq!(
+        inspect_ai_tag_hint_from_text(&["Studio Recording - Berlin Studio"]),
+        None
+    );
+    assert_eq!(
+        inspect_ai_tag_hint_from_text(&["Audio Mastering Suite"]),
+        None
+    );
+}
+
+struct MockAiAnalyzer;
+
+impl AiAudioAnalyzer for MockAiAnalyzer {
+    fn model_name(&self) -> &str {
+        "mock-fakeprint"
+    }
+
+    fn analyze_audio(&self, audio_path: &Path) -> anyhow::Result<AiTrackAnalysis> {
+        let name = audio_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        let (prob, hint) = if name.contains("suno") {
+            (0.94, Some("Suno".to_string()))
+        } else {
+            (0.08, None)
+        };
+        Ok(AiTrackAnalysis {
+            ai_probability: prob,
+            peak_freqs_hz: if prob > 0.5 { vec![3100.0] } else { Vec::new() },
+            max_residue_db: if prob > 0.5 { 4.2 } else { 0.7 },
+            duration_secs: 120.0,
+            tag_hint: hint,
+            evidence: format!("Score {:.1}%", prob * 100.0),
+        })
+    }
+}
+
+#[test]
+fn ai_detection_scan_db_persistence_cascade_and_move_to_ai_folder() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    let ai_track = watch_dir.join("suno_house_banger.mp3");
+    write_synthetic_mp3(&ai_track, Some("House"), Some("SynthAI"), Some("Banger"), 0x11);
+    let human_track = watch_dir.join("real_techno.mp3");
+    write_synthetic_mp3(&human_track, Some("Techno"), Some("HumanDJ"), Some("Club"), 0x22);
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let scan = run_ai_detection_scan(
+        &db,
+        &MockAiAnalyzer,
+        &ReGenreScope::AllLibrary,
+        false,
+        false,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(scan.analyzed_count, 2);
+    assert_eq!(scan.likely_ai_count, 1);
+    assert_eq!(scan.likely_human_count, 1);
+
+    let counts = db.ai_detection_counts().unwrap();
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.likely_ai, 1);
+    assert_eq!(counts.likely_human, 1);
+
+    let ai_rows = db.list_ai_detections(Some("LikelyAi"), "").unwrap();
+    assert_eq!(ai_rows.len(), 1);
+    assert_eq!(ai_rows[0].verdict, AiVerdict::LikelyAi);
+    let ai_track_id = ai_rows[0].track_id;
+
+    // Move flagged track to <Output>/AI_GENERATED
+    let move_res = move_tracks_to_ai_folder(&db, &output_dir, &[ai_track_id]);
+    assert_eq!(move_res.len(), 1);
+    assert!(move_res[0].success);
+    assert!(output_dir
+        .join("AI_GENERATED")
+        .join("suno_house_banger.mp3")
+        .exists());
+    assert!(!output_dir
+        .join("House")
+        .join("suno_house_banger.mp3")
+        .exists());
+
+    // Delete human track and confirm cascading delete removes its ai_detections row
+    let human_rows = db.list_ai_detections(Some("LikelyHuman"), "").unwrap();
+    assert_eq!(human_rows.len(), 1);
+    let del_res = delete_tracks(&db, &[human_rows[0].track_id], true);
+    assert!(del_res[0].success);
+    assert_eq!(db.ai_detection_counts().unwrap().total, 1);
+}
+
+#[test]
+#[ignore = "Requires internet on first run to download ~15 KB lofcz/ai-music-detector ONNX model"]
+fn live_ai_detector_onnx_download_and_infer_smoke() {
+    let cancel = AtomicBool::new(false);
+    if !is_ai_detector_model_installed() {
+        download_ai_detector_model(&cancel, |_, _, _| {}).unwrap();
+    }
+    assert!(is_ai_detector_model_installed());
+
+    let analyzer = FakeprintOnnxAnalyzer::load_default().unwrap();
+
+    // Synthesize a 12s 44.1 kHz WAV clip and verify ONNX inference returns a clean bounded probability
+    let tmp = TempDir::new().unwrap();
+    let wav_path = tmp.path().join("smoke_ai_test.wav");
+    let sample_rate = 44_100u32;
+    let total_frames = sample_rate as usize * 12;
+    let mut pcm_bytes = Vec::with_capacity(total_frames * 4);
+    for i in 0..total_frames {
+        let t = i as f32 / sample_rate as f32;
+        let sample = (0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+            + 0.2 * (2.0 * std::f32::consts::PI * 2200.0 * t).sin())
+            .clamp(-1.0, 1.0);
+        let s16 = (sample * 32767.0) as i16;
+        pcm_bytes.extend_from_slice(&s16.to_le_bytes());
+        pcm_bytes.extend_from_slice(&s16.to_le_bytes());
+    }
+    let data_len = pcm_bytes.len() as u32;
+    let riff_size = 36 + data_len;
+    let mut wav = Vec::with_capacity(44 + pcm_bytes.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm_bytes);
+    fs::write(&wav_path, &wav).unwrap();
+
+    let analysis = analyzer.analyze_audio(&wav_path).unwrap();
+    println!("Live AI Detector ONNX analysis: {analysis:?}");
+    assert!(analysis.ai_probability.is_finite());
+    assert!((0.0..=1.0).contains(&analysis.ai_probability));
 }

@@ -21,6 +21,9 @@ Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package fro
 ### Phase 2: Re-genre Lab (Local ONNX AI Genre Analysis)
 ![MuzJetter2 Re-genre Lab](docs/screenshot-regene.jpg)
 
+### AI-Generated Music Detector (Local ONNX Fakeprint Analysis)
+![MuzJetter2 AI Detector](docs/screenshot-ai-detector.jpg)
+
 ## Features
 
 - **Recursive Audio & ZIP Discovery:** Scans a user-selected watch folder, all subfolders, and `.zip` archives for `.mp3` and `.wav` files (with Zip-Slip protection and automatic recursion exclusion).
@@ -43,6 +46,10 @@ Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package fro
   - 100% pure-Rust local ONNX audio genre inference (`symphonia` + `rustfft` + `tract-onnx`) using `discogs-effnet-bsdynamic-1.onnx` (400 Discogs music styles mapped cleanly to genre folders).
   - 1-click ~18 MB model download directly into `%APPDATA%\MuzJetter2\models\`.
   - Human-in-the-loop review tab with scope filtering (`UNKNOWN` / `Sorted` / `All`), confidence threshold control, inline audio preview + scrub bar, `Approve` / `Override` / `Keep` decisions, and safe ID3v2 / RIFF INFO tag rewriting + folder relocation.
+- **AI-Generated Music Detector (`AI Detector` tab + `LIBRARY` badges):**
+  - 100% pure-Rust local ONNX spectral fakeprint analysis (`lofcz/ai-music-detector`, ISMIR 2025, targeting Suno ≤ v5 & Udio ≤ v1.5) with Hann-windowed sinc resampling (`torchaudio` parity) and 1-click ~15 KB model download into `%APPDATA%\MuzJetter2\models\`.
+  - Combines audio spectrum peak evidence with word-boundary metadata tag-hint inspection (matching generator names like `Suno` / `Udio` without false positives on words like `Studio`).
+  - Filterable results (`Likely AI` / `Uncertain` / `Likely Human`), compact `AI XX%` status badges in `LIBRARY`, inline click-to-play preview + scrub bar, and bulk actions (**Move to `AI_GENERATED`**, **Windows Recycle Bin**, or **Permanent Delete**).
 
 ## Workspace Layout
 
@@ -50,7 +57,7 @@ Grab the standalone Windows x64 executable (`muzjetter2.exe`) or ZIP package fro
 MuzJetter2/
 ├── Cargo.toml
 ├── crates/
-│   ├── muz-core/   # Headless engine: scanning, metadata, genre rules, dedupe, ZIP verification, ONNX audio DSP & Re-genre Lab, SQLite catalog, watcher
+│   ├── muz-core/   # Headless engine: scanning, metadata, genre rules, dedupe, ZIP verification, ONNX Re-genre & AI Detection, SQLite catalog, watcher
 │   └── muz-gui/    # Pure-Rust native Windows GUI (eframe/egui)
 ```
 

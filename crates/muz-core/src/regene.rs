@@ -187,7 +187,7 @@ where
     Ok(())
 }
 
-fn download_with_fallback<F>(
+pub(crate) fn download_with_fallback<F>(
     urls: &[&str],
     dest: &Path,
     label: &str,

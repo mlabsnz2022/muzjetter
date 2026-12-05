@@ -35,7 +35,7 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.0.1"
+            "v1.0.2"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -55,11 +55,13 @@ jobs:
           @"
           Standalone native Windows x64 build (`muzjetter2.exe`) with zero Python or external DLL dependencies.
 
-          ### Highlights in $tag
-          - **Phase 2: Re-genre Lab** — 100% pure-Rust local ONNX (`discogs-effnet-bsdynamic-1`) audio genre analysis with 1-click ~18 MB model download, inline audio preview + scrub, Approve / Override / Keep workflow, and safe ID3v2 / RIFF INFO re-tagging + folder relocation.
-          - **Bulk Multi-Track Genre Assignment** — select multiple tracks in `LIBRARY` and assign or move them to any genre folder at once with live autocomplete.
-          - **Startup & On-Demand Database Rescan** — automatically verifies library track references on startup (with `↻ Rescan DB` button in `LIBRARY` & Settings) to prune externally deleted files and index new tracks.
-          - **Hide `LOOPS` Folder Option** — toggle in Settings to hide files inside any `LOOPS` folder from the Library and Dashboard genre counts without deleting them.
+          ### What's New in $tag
+          - **Pure-Rust AI-Generated Music Detector (`AI Detector` tab)** — scans tracks locally using ISMIR 2025 spectral deconvolution fakeprint analysis (`lofcz/ai-music-detector` ONNX, targeting Suno ≤ v5 & Udio ≤ v1.5) with 1-click ~15 KB model download, Hann-windowed sinc resampling, and word-boundary metadata tag hints (no false positives on `"Studio"`).
+          - **Interactive Review & Bulk Cleanup** — filter by verdict (`Likely AI` / `Uncertain` / `Likely Human`), inspect peak frequency evidence and `< 10s` caveats, preview tracks inline with a scrub bar, move selected tracks to `<Output>\AI_GENERATED\`, send to Windows Recycle Bin, or permanently delete.
+          - **`LIBRARY` AI Status Badges** — compact `AI XX%`, `AI? XX%`, and `Human` badges appear directly alongside each scanned track in `LIBRARY`.
+          - **SQLite Scan Cache (`ai_detections`)** — caches AI scan results with automatic cascade cleanup when tracks are deleted and an optional `Re-scan already checked` toggle.
+
+          *Also includes everything from `v1.0.1`: Phase 2 Re-genre Lab (local Discogs-EffNet400 ONNX), bulk multi-track genre assignment, startup & on-demand DB rescan (`↻ Rescan DB`), and the `Hide LOOPS folder` Settings toggle.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create GitHub Release

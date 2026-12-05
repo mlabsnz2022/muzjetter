@@ -1,12 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
 use egui::{RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
 use muz_core::{
-    AppConfig, EngineCommand, EngineHandle, GenreCount, GenreEngine, TrackFilter, TrackRecord,
-    TrackStatus,
+    AiVerdict, AppConfig, EngineCommand, EngineHandle, GenreCount, GenreEngine, TrackFilter,
+    TrackRecord, TrackStatus,
 };
 
 use crate::audio::AudioPlayer;
@@ -46,6 +46,7 @@ pub fn render_library(
     config: &AppConfig,
     tracks: &[TrackRecord],
     library_genres: &[GenreCount],
+    ai_badges: &HashMap<i64, (AiVerdict, f32)>,
     is_rescanning_db: bool,
     state: &mut LibraryViewState,
     audio: &mut AudioPlayer,
@@ -252,7 +253,7 @@ pub fn render_library(
             .column(Column::initial(115.0).at_least(80.0))
             .column(Column::initial(90.0).at_least(70.0))
             .column(Column::initial(75.0).at_least(60.0))
-            .column(Column::initial(85.0).at_least(65.0))
+            .column(Column::initial(145.0).at_least(95.0))
             .column(Column::initial(135.0).at_least(120.0))
             .header(24.0, |mut header| {
                 header.col(|ui| {
@@ -391,6 +392,19 @@ pub fn render_library(
                             TrackStatus::Dupe => ("DUPES", ACCENT_PURPLE),
                         };
                         status_pill(ui, lbl, col);
+                        if let Some(&(verdict, prob)) = ai_badges.get(&t.id) {
+                            let (ai_lbl, ai_col) = match verdict {
+                                AiVerdict::LikelyAi => {
+                                    (format!("AI {:.0}%", prob * 100.0), ACCENT_RED)
+                                }
+                                AiVerdict::Uncertain => {
+                                    (format!("AI? {:.0}%", prob * 100.0), ACCENT_AMBER)
+                                }
+                                AiVerdict::LikelyHuman => ("Human".to_string(), TEXT_MUTED),
+                            };
+                            ui.add_space(4.0);
+                            status_pill(ui, &ai_lbl, ai_col);
+                        }
                     });
                     row.col(|ui| {
                         if t.status != TrackStatus::Dupe

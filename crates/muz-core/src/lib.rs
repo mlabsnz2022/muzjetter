@@ -1,3 +1,4 @@
+pub mod ai_detect;
 pub mod audio_dsp;
 pub mod config;
 pub mod db;
@@ -12,11 +13,17 @@ pub mod scanner;
 pub mod stability;
 pub mod watcher;
 
+pub use ai_detect::{
+    ai_detector_model_path, download_ai_detector_model, inspect_ai_tag_hint,
+    inspect_ai_tag_hint_from_text, is_ai_detector_model_installed, move_tracks_to_ai_folder,
+    run_ai_detection_scan, AiAudioAnalyzer, AiScanSummary, AiTrackAnalysis, AiVerdict,
+    FakeprintOnnxAnalyzer, LIKELY_AI_THRESHOLD, UNCERTAIN_THRESHOLD,
+};
 pub use config::{AppConfig, DedupeMode};
 pub use db::{
-    normalize_db_path, ActivityRecord, CatalogDb, DashboardStats, DbRescanSummary, GenreCount,
-    PendingZipRecord, ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus,
-    ZipCleanupStatus,
+    normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, CatalogDb, DashboardStats,
+    DbRescanSummary, GenreCount, PendingZipRecord, ReGenreCounts, ReGenreProposalRow, TrackFilter,
+    TrackRecord, TrackStatus, ZipCleanupStatus,
 };
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};

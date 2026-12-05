@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
+use crate::ai_detect::{AiTrackAnalysis, AiVerdict};
 use crate::regene::{GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -248,6 +249,34 @@ pub struct ReGenreProposalRow {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiDetectionCounts {
+    pub total: usize,
+    pub likely_ai: usize,
+    pub uncertain: usize,
+    pub likely_human: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiDetectionRow {
+    pub id: i64,
+    pub track_id: i64,
+    pub file_path: String,
+    pub file_name: String,
+    pub artist: Option<String>,
+    pub title: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub file_size: u64,
+    pub genre: String,
+    pub status: TrackStatus,
+    pub ai_probability: f32,
+    pub verdict: AiVerdict,
+    pub evidence: String,
+    pub tag_hint: Option<String>,
+    pub analyzer_model: String,
+    pub analyzed_at: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrackFilter {
     #[default]
@@ -396,6 +425,22 @@ impl CatalogDb {
                 ON regene_proposals(track_id);
             CREATE INDEX IF NOT EXISTS idx_regene_proposals_decision
                 ON regene_proposals(decision);
+
+            CREATE TABLE IF NOT EXISTS ai_detections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL UNIQUE,
+                ai_probability REAL NOT NULL,
+                verdict TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                tag_hint TEXT,
+                analyzer_model TEXT NOT NULL,
+                analyzed_at TEXT NOT NULL,
+                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_detections_verdict
+                ON ai_detections(verdict);
+            CREATE INDEX IF NOT EXISTS idx_ai_detections_prob
+                ON ai_detections(ai_probability DESC);
             "#,
         )?;
         Ok(())
@@ -1412,6 +1457,185 @@ impl CatalogDb {
             params![path_str, file_name, new_genre, new_size as i64, new_hash, id],
         )?;
         Ok(())
+    }
+
+    pub fn list_tracks_for_ai_scan(
+        &self,
+        scope: &ReGenreScope,
+        force_rescan: bool,
+        hide_loops: bool,
+    ) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from("SELECT t.* FROM tracks t WHERE t.status != 'Dupe'");
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        match scope {
+            ReGenreScope::AllLibrary => {}
+            ReGenreScope::SortedOnly => sql.push_str(" AND t.status = 'Sorted'"),
+            ReGenreScope::UnknownOnly => sql.push_str(" AND t.status = 'Unknown'"),
+            ReGenreScope::Genre(g) => {
+                sql.push_str(" AND t.genre = ?");
+                bind_vals.push(rusqlite::types::Value::Text(g.clone()));
+            }
+        }
+
+        if hide_loops {
+            sql.push_str(EXCLUDE_LOOPS_SQL);
+        }
+
+        if !force_rescan {
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM ai_detections d WHERE d.track_id = t.id)");
+        }
+
+        sql.push_str(" ORDER BY t.id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_ai_detection(
+        &self,
+        track_id: i64,
+        analysis: &AiTrackAnalysis,
+        verdict: AiVerdict,
+        model_name: &str,
+    ) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO ai_detections (
+                track_id, ai_probability, verdict, evidence, tag_hint, analyzer_model, analyzed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(track_id) DO UPDATE SET
+                ai_probability = excluded.ai_probability,
+                verdict = excluded.verdict,
+                evidence = excluded.evidence,
+                tag_hint = excluded.tag_hint,
+                analyzer_model = excluded.analyzer_model,
+                analyzed_at = excluded.analyzed_at
+            "#,
+            params![
+                track_id,
+                analysis.ai_probability,
+                verdict.as_db_str(),
+                analysis.evidence,
+                analysis.tag_hint,
+                model_name,
+                now,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn list_ai_detections(
+        &self,
+        verdict_filter: Option<&str>,
+        search: &str,
+    ) -> Result<Vec<AiDetectionRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from(
+            r#"
+            SELECT
+                d.id, d.track_id, t.file_path, t.file_name, t.artist, t.title,
+                t.duration_secs, t.file_size, t.genre, t.status,
+                d.ai_probability, d.verdict, d.evidence, d.tag_hint, d.analyzer_model, d.analyzed_at
+            FROM ai_detections d
+            INNER JOIN tracks t ON t.id = d.track_id
+            WHERE 1=1
+            "#,
+        );
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(vf) = verdict_filter.filter(|s| !s.is_empty() && *s != "All") {
+            sql.push_str(" AND d.verdict = ?");
+            bind_vals.push(rusqlite::types::Value::Text(vf.to_string()));
+        }
+
+        let trimmed_search = search.trim();
+        if !trimmed_search.is_empty() {
+            let pattern = format!("%{}%", trimmed_search.to_lowercase());
+            sql.push_str(
+                " AND (LOWER(t.file_name) LIKE ? OR LOWER(t.genre) LIKE ? OR LOWER(COALESCE(t.artist,'')) LIKE ? OR LOWER(COALESCE(t.title,'')) LIKE ? OR LOWER(d.evidence) LIKE ?)",
+            );
+            for _ in 0..5 {
+                bind_vals.push(rusqlite::types::Value::Text(pattern.clone()));
+            }
+        }
+
+        sql.push_str(" ORDER BY d.ai_probability DESC, d.id DESC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
+            let status_str: String = r.get(9)?;
+            let verdict_str: String = r.get(11)?;
+            Ok(AiDetectionRow {
+                id: r.get(0)?,
+                track_id: r.get(1)?,
+                file_path: r.get(2)?,
+                file_name: r.get(3)?,
+                artist: r.get(4)?,
+                title: r.get(5)?,
+                duration_secs: r.get(6)?,
+                file_size: r.get::<_, i64>(7)? as u64,
+                genre: r.get(8)?,
+                status: TrackStatus::from_db_str(&status_str),
+                ai_probability: r.get(10)?,
+                verdict: AiVerdict::from_db_str(&verdict_str),
+                evidence: r.get(12)?,
+                tag_hint: r.get(13)?,
+                analyzer_model: r.get(14)?,
+                analyzed_at: r.get(15)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn ai_detection_counts(&self) -> Result<AiDetectionCounts> {
+        let conn = self.conn.lock().unwrap();
+        let mut counts = AiDetectionCounts::default();
+        let mut stmt = conn.prepare(
+            "SELECT verdict, COUNT(*) FROM ai_detections GROUP BY verdict",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
+        for row in rows {
+            let (v, cnt) = row?;
+            counts.total += cnt;
+            match AiVerdict::from_db_str(&v) {
+                AiVerdict::LikelyAi => counts.likely_ai += cnt,
+                AiVerdict::Uncertain => counts.uncertain += cnt,
+                AiVerdict::LikelyHuman => counts.likely_human += cnt,
+            }
+        }
+        Ok(counts)
+    }
+
+    pub fn ai_verdict_map(&self) -> Result<HashMap<i64, (AiVerdict, f32)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT track_id, verdict, ai_probability FROM ai_detections")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f32>(2)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (track_id, verdict_str, prob) = row?;
+            out.insert(track_id, (AiVerdict::from_db_str(&verdict_str), prob));
+        }
+        Ok(out)
     }
 }
 

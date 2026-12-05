@@ -9,6 +9,10 @@ use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tracing::{error, info, warn};
 
+use crate::ai_detect::{
+    download_ai_detector_model, is_ai_detector_model_installed, move_tracks_to_ai_folder,
+    run_ai_detection_scan, FakeprintOnnxAnalyzer,
+};
 use crate::config::AppConfig;
 use crate::db::CatalogDb;
 use crate::disk::check_disk_status;
@@ -394,6 +398,150 @@ async fn run_engine_loop(
                                 error!("Re-genre analysis task panicked: {err}");
                             }
                         });
+                    }
+                    EngineCommand::DownloadAiDetectorModel => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        let db_log = db.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let mut last_pct = 0u64;
+                                let out = download_ai_detector_model(&cancel, |done, total, label| {
+                                    let pct = (done * 100).checked_div(total).unwrap_or(0);
+                                    if pct != last_pct || done == total {
+                                        last_pct = pct;
+                                        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                            kind: TaskKind::DownloadingAiModel,
+                                            completed: done,
+                                            total,
+                                            current_item: label.to_string(),
+                                            detail: if total > 0 {
+                                                format!(
+                                                    "{:.1} / {:.1} KB",
+                                                    done as f64 / 1024.0,
+                                                    total as f64 / 1024.0
+                                                )
+                                            } else {
+                                                format!("{:.1} KB downloaded", done as f64 / 1024.0)
+                                            },
+                                        }));
+                                        (rp)();
+                                    }
+                                });
+                                let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingAiModel));
+                                let _ = tx.send(EngineEvent::AiDetectorModelStatusChanged {
+                                    installed: is_ai_detector_model_installed(),
+                                });
+                                match out {
+                                    Ok(()) => {
+                                        let _ = db_log.log_activity(
+                                            "info",
+                                            "ai_model_downloaded",
+                                            "Downloaded AI Music Detector ONNX model (lofcz/ai-music-detector)",
+                                            None,
+                                            None,
+                                            None,
+                                        );
+                                        let _ = tx.send(EngineEvent::CatalogChanged);
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(EngineEvent::Error(format!(
+                                            "AI Detector model download failed: {err}"
+                                        )));
+                                    }
+                                }
+                                (rp)();
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("AI Detector model download task failed: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::RunAiDetection { scope, force_rescan } => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        let db_clone = db.clone();
+                        let hide_loops = config.hide_loops_in_library;
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                    kind: TaskKind::DetectingAi,
+                                    completed: 0,
+                                    total: 0,
+                                    current_item: "Loading AI Detector ONNX model…".to_string(),
+                                    detail: "Initializing pure-Rust fakeprint detector".to_string(),
+                                }));
+                                (rp)();
+
+                                match FakeprintOnnxAnalyzer::load_default() {
+                                    Ok(analyzer) => {
+                                        match run_ai_detection_scan(
+                                            &db_clone,
+                                            &analyzer,
+                                            &scope,
+                                            force_rescan,
+                                            hide_loops,
+                                            &cancel,
+                                            |evt| {
+                                                let _ = tx.send(evt);
+                                                (rp)();
+                                            },
+                                        ) {
+                                            Ok(summary) => {
+                                                let _ = tx.send(EngineEvent::CatalogChanged);
+                                                let _ = tx.send(EngineEvent::AiDetectionFinished(summary));
+                                                (rp)();
+                                            }
+                                            Err(err) => {
+                                                let _ = tx.send(EngineEvent::TaskCleared(
+                                                    TaskKind::DetectingAi,
+                                                ));
+                                                let _ = tx.send(EngineEvent::Error(format!(
+                                                    "AI detection scan failed: {err}"
+                                                )));
+                                                (rp)();
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(EngineEvent::TaskCleared(
+                                            TaskKind::DetectingAi,
+                                        ));
+                                        let _ = tx.send(EngineEvent::Error(format!(
+                                            "Could not load AI Detector model: {err}"
+                                        )));
+                                        (rp)();
+                                    }
+                                }
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("AI detection task panicked: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::MoveTracksToAiFolder { track_ids } => {
+                        if let Some(ref out_dir) = config.output_dir {
+                            let results = move_tracks_to_ai_folder(&db, out_dir, &track_ids);
+                            for r in results {
+                                if !r.success {
+                                    if let Some(err) = r.error {
+                                        emit(EngineEvent::Error(format!(
+                                            "Move to AI_GENERATED failed (track #{}): {err}",
+                                            r.id
+                                        )));
+                                    }
+                                }
+                            }
+                            emit(EngineEvent::CatalogChanged);
+                        } else {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        }
                     }
                     EngineCommand::SetReGenreDecision {
                         proposal_id,

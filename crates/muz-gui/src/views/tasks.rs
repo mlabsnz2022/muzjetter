@@ -91,5 +91,7 @@ pub fn task_kind_key(kind: TaskKind) -> u8 {
         TaskKind::DownloadingModel => 5,
         TaskKind::AnalyzingAudio => 6,
         TaskKind::RescanningDb => 7,
+        TaskKind::DownloadingAiModel => 8,
+        TaskKind::DetectingAi => 9,
     }
 }

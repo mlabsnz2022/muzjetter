@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ProgressBar, RichText, Ui};
 use muz_core::{
-    is_model_installed, ActivityRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth,
-    DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, PendingZipRecord,
-    ReGenreCounts, ReGenreProposalRow, TaskKind, TaskProgress, TrackRecord,
+    is_ai_detector_model_installed, is_model_installed, ActivityRecord, AiDetectionCounts,
+    AiDetectionRow, AiVerdict, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
+    EngineCommand, EngineEvent, EngineHandle, GenreCount, PendingZipRecord, ReGenreCounts,
+    ReGenreProposalRow, TaskKind, TaskProgress, TrackRecord,
 };
 
 use crate::audio::AudioPlayer;
@@ -14,6 +15,7 @@ use crate::theme::{
     apply_studio_theme, card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
     ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
 };
+use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
 use crate::views::library::{render_library, LibraryViewState};
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
@@ -28,6 +30,7 @@ pub enum ActiveTab {
     Library,
     Settings,
     ReGenre,
+    AiDetector,
 }
 
 pub struct MuzJetterApp {
@@ -59,6 +62,10 @@ pub struct MuzJetterApp {
     regene_model_installed: bool,
     regene_counts: ReGenreCounts,
     regene_proposals: Vec<ReGenreProposalRow>,
+    ai_model_installed: bool,
+    ai_counts: AiDetectionCounts,
+    ai_rows: Vec<AiDetectionRow>,
+    ai_badges: HashMap<i64, (AiVerdict, f32)>,
 
     // View states
     activity_filter: String,
@@ -66,6 +73,7 @@ pub struct MuzJetterApp {
     library_state: LibraryViewState,
     settings_state: SettingsViewState,
     regene_state: ReGenreViewState,
+    ai_state: AiDetectViewState,
     audio: AudioPlayer,
     theme_applied: bool,
 }
@@ -103,11 +111,16 @@ impl MuzJetterApp {
             regene_model_installed: is_model_installed(),
             regene_counts: ReGenreCounts::default(),
             regene_proposals: Vec::new(),
+            ai_model_installed: is_ai_detector_model_installed(),
+            ai_counts: AiDetectionCounts::default(),
+            ai_rows: Vec::new(),
+            ai_badges: HashMap::new(),
             activity_filter: String::new(),
             zip_state: ZipCleanupState::default(),
             library_state: LibraryViewState::default(),
             settings_state: SettingsViewState::default(),
             regene_state: ReGenreViewState::default(),
+            ai_state: AiDetectViewState::default(),
             audio,
             theme_applied: false,
         };
@@ -124,6 +137,7 @@ impl MuzJetterApp {
         self.refresh_scanned_history_count();
         self.refresh_tracks_only();
         self.refresh_regene_only();
+        self.refresh_ai_only();
     }
 
     fn refresh_regene_only(&mut self) {
@@ -132,6 +146,15 @@ impl MuzJetterApp {
             .db
             .list_regene_proposals(Some(self.regene_state.filter.as_db_filter()))
             .unwrap_or_default();
+    }
+
+    fn refresh_ai_only(&mut self) {
+        self.ai_counts = self.db.ai_detection_counts().unwrap_or_default();
+        self.ai_rows = self
+            .db
+            .list_ai_detections(self.ai_state.filter.as_db_filter(), &self.ai_state.search)
+            .unwrap_or_default();
+        self.ai_badges = self.db.ai_verdict_map().unwrap_or_default();
     }
 
     fn refresh_scanned_history_count(&mut self) {
@@ -310,6 +333,20 @@ impl MuzJetterApp {
                         } else {
                             String::new()
                         }
+                    ));
+                    need_refresh = true;
+                }
+                EngineEvent::AiDetectorModelStatusChanged { installed } => {
+                    self.ai_model_installed = installed;
+                    need_refresh = true;
+                }
+                EngineEvent::AiDetectionFinished(summary) => {
+                    self.last_summary_text = Some(format!(
+                        "AI Detector: {} scanned • {} Likely AI • {} Uncertain • {} Human",
+                        summary.analyzed_count,
+                        summary.likely_ai_count,
+                        summary.uncertain_count,
+                        summary.likely_human_count
                     ));
                     need_refresh = true;
                 }
@@ -586,6 +623,13 @@ impl MuzJetterApp {
                         "Re-genre Lab".to_string()
                     };
                     tab_btn(ui, &mut self.active_tab, ActiveTab::ReGenre, &regene_label);
+
+                    let ai_label = if self.ai_counts.likely_ai > 0 {
+                        format!("AI Detector ({})", self.ai_counts.likely_ai)
+                    } else {
+                        "AI Detector".to_string()
+                    };
+                    tab_btn(ui, &mut self.active_tab, ActiveTab::AiDetector, &ai_label);
                 });
             });
         ui.add_space(8.0);
@@ -660,6 +704,7 @@ impl eframe::App for MuzJetterApp {
                         &self.config,
                         &self.tracks,
                         &self.genres,
+                        &self.ai_badges,
                         is_rescanning_db,
                         &mut self.library_state,
                         &mut self.audio,
@@ -698,6 +743,22 @@ impl eframe::App for MuzJetterApp {
                         &self.engine,
                     ) {
                         self.refresh_regene_only();
+                    }
+                }
+                ActiveTab::AiDetector => {
+                    if render_ai_detect_tab(
+                        ui,
+                        &self.config,
+                        self.ai_model_installed,
+                        self.is_scanning || !self.tasks.is_empty(),
+                        &self.ai_counts,
+                        &self.ai_rows,
+                        &self.genres,
+                        &mut self.ai_state,
+                        &mut self.audio,
+                        &self.engine,
+                    ) {
+                        self.refresh_ai_only();
                     }
                 }
             }

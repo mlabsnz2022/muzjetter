@@ -1,0 +1,625 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+use egui::{ProgressBar, RichText, Ui};
+use egui_extras::{Column, TableBuilder};
+use muz_core::{
+    AiDetectionCounts, AiDetectionRow, AiVerdict, AppConfig, EngineCommand, EngineHandle,
+    GenreCount, ReGenreScope, TrackStatus,
+};
+
+use crate::audio::AudioPlayer;
+use crate::theme::{
+    card_frame, format_bytes, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
+    ACCENT_EMERALD, ACCENT_RED, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::views::dashboard::open_in_explorer;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiVerdictFilter {
+    #[default]
+    All,
+    LikelyAi,
+    Uncertain,
+    LikelyHuman,
+}
+
+impl AiVerdictFilter {
+    pub fn as_db_filter(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::LikelyAi => Some("LikelyAi"),
+            Self::Uncertain => Some("Uncertain"),
+            Self::LikelyHuman => Some("LikelyHuman"),
+        }
+    }
+}
+
+pub struct AiDetectViewState {
+    pub scope: ReGenreScope,
+    pub force_rescan: bool,
+    pub filter: AiVerdictFilter,
+    pub search: String,
+    pub selected_track_ids: BTreeSet<i64>,
+    pub confirm_permanent_ids: Option<Vec<i64>>,
+}
+
+impl Default for AiDetectViewState {
+    fn default() -> Self {
+        Self {
+            scope: ReGenreScope::AllLibrary,
+            force_rescan: false,
+            filter: AiVerdictFilter::All,
+            search: String::new(),
+            selected_track_ids: BTreeSet::new(),
+            confirm_permanent_ids: None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_ai_detect_tab(
+    ui: &mut Ui,
+    config: &AppConfig,
+    model_installed: bool,
+    is_busy: bool,
+    counts: &AiDetectionCounts,
+    rows: &[AiDetectionRow],
+    library_genres: &[GenreCount],
+    state: &mut AiDetectViewState,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+) -> bool {
+    let mut query_changed = false;
+
+    let visible_track_ids: BTreeSet<i64> = rows.iter().map(|r| r.track_id).collect();
+    state
+        .selected_track_ids
+        .retain(|id| visible_track_ids.contains(id));
+
+    // 1. Model & Scan Control Card
+    card_frame().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("AI-Generated Music Detector")
+                    .size(17.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            if model_installed {
+                status_pill(
+                    ui,
+                    "✓ Fakeprint ONNX Ready (Suno/Udio)",
+                    ACCENT_EMERALD,
+                );
+            } else {
+                status_pill(ui, "Model Not Downloaded (~15 KB)", ACCENT_AMBER);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !model_installed {
+                    ui.add_enabled_ui(!is_busy, |ui| {
+                        if ui
+                            .button(
+                                RichText::new("⬇ Download AI Detector Model (~15 KB)")
+                                    .strong()
+                                    .color(ACCENT_CYAN),
+                            )
+                            .clicked()
+                        {
+                            engine.send(EngineCommand::DownloadAiDetectorModel);
+                        }
+                    });
+                } else {
+                    ui.add_enabled_ui(!is_busy, |ui| {
+                        if ui
+                            .button(
+                                RichText::new("▶ Scan Tracks")
+                                    .strong()
+                                    .color(ACCENT_EMERALD),
+                            )
+                            .clicked()
+                        {
+                            engine.send(EngineCommand::RunAiDetection {
+                                scope: state.scope.clone(),
+                                force_rescan: state.force_rescan,
+                            });
+                        }
+                    });
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        if !model_installed {
+            ui.label(
+                RichText::new(
+                    "Analyzes 1–8 kHz spectral deconvolution fakeprints locally in pure Rust (Suno ≤ v5 & Udio ≤ v1.5) plus metadata hints. Download the ~15 KB ONNX model once to scan your library.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Scope:").color(TEXT_MUTED));
+                egui::ComboBox::from_id_salt("ai_detect_scope_combo")
+                    .selected_text(state.scope.label())
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut state.scope,
+                            ReGenreScope::AllLibrary,
+                            "All Library Tracks",
+                        );
+                        ui.selectable_value(
+                            &mut state.scope,
+                            ReGenreScope::SortedOnly,
+                            "Sorted Tracks Only",
+                        );
+                        ui.selectable_value(
+                            &mut state.scope,
+                            ReGenreScope::UnknownOnly,
+                            "UNKNOWN Folder Only",
+                        );
+                        if !library_genres.is_empty() {
+                            ui.separator();
+                            for g in library_genres {
+                                ui.selectable_value(
+                                    &mut state.scope,
+                                    ReGenreScope::Genre(g.genre.clone()),
+                                    format!("{} ({})", g.genre, g.count),
+                                );
+                            }
+                        }
+                    });
+
+                ui.separator();
+                ui.checkbox(&mut state.force_rescan, "Re-scan already checked")
+                    .on_hover_text("Also re-check tracks that already have an AI score in SQLite");
+            });
+
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(
+                    "Note: Spectral fakeprint analysis works best on tracks ≥ 10 seconds and targets AI neural vocoder artifacts (Suno/Udio). Always review before moving or deleting.",
+                )
+                .size(11.5)
+                .color(TEXT_MUTED),
+            );
+        }
+    });
+
+    ui.add_space(6.0);
+
+    // 2. Verdict Subtabs + Search
+    card_frame().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let tabs = [
+                (format!("All ({})", counts.total), AiVerdictFilter::All),
+                (
+                    format!("Likely AI ({})", counts.likely_ai),
+                    AiVerdictFilter::LikelyAi,
+                ),
+                (
+                    format!("Uncertain ({})", counts.uncertain),
+                    AiVerdictFilter::Uncertain,
+                ),
+                (
+                    format!("Likely Human ({})", counts.likely_human),
+                    AiVerdictFilter::LikelyHuman,
+                ),
+            ];
+            for (label, f) in tabs {
+                if styled_tab_button(ui, state.filter == f, &label, TEXT_PRIMARY).clicked() {
+                    state.filter = f;
+                    query_changed = true;
+                }
+            }
+
+            ui.separator();
+            ui.label(RichText::new("Search:").color(TEXT_MUTED));
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut state.search)
+                    .hint_text("Track, genre, peak or tag hint…")
+                    .desired_width(210.0),
+            );
+            if resp.changed() {
+                query_changed = true;
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+
+    if rows.is_empty() {
+        card_frame().show(ui, |ui| {
+            let msg = if counts.total == 0 {
+                if model_installed {
+                    "No AI scan results yet. Pick a Scope above and click '▶ Scan Tracks'."
+                } else {
+                    "Download the ~15 KB AI Detector ONNX model above, then click '▶ Scan Tracks'."
+                }
+            } else {
+                "No tracks match the current AI Detector filter/search."
+            };
+            ui.label(RichText::new(msg).color(TEXT_MUTED));
+        });
+        return query_changed;
+    }
+
+    // 3. Multi-select Bulk Action Bar
+    let selected_bytes: u64 = rows
+        .iter()
+        .filter(|r| state.selected_track_ids.contains(&r.track_id))
+        .map(|r| r.file_size)
+        .sum();
+    let selected_vec: Vec<i64> = state.selected_track_ids.iter().copied().collect();
+    let any_selected = !selected_vec.is_empty();
+    let has_output_dir = config.output_dir.is_some();
+
+    card_frame().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Select All").clicked() {
+                for r in rows {
+                    state.selected_track_ids.insert(r.track_id);
+                }
+            }
+            if ui.button("Select None").clicked() {
+                state.selected_track_ids.clear();
+            }
+
+            ui.separator();
+            ui.label(
+                RichText::new(format!(
+                    "{} selected • {}",
+                    selected_vec.len(),
+                    format_bytes(selected_bytes)
+                ))
+                .strong()
+                .color(if any_selected {
+                    ACCENT_CYAN
+                } else {
+                    TEXT_MUTED
+                }),
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(any_selected, |ui| {
+                    if ui
+                        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+                        .clicked()
+                    {
+                        state.confirm_permanent_ids = Some(selected_vec.clone());
+                    }
+                    if ui
+                        .button(
+                            RichText::new("Move Selected to Recycle Bin").color(ACCENT_AMBER),
+                        )
+                        .clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if selected_vec.contains(&playing_id) {
+                                audio.stop();
+                            }
+                        }
+                        engine.send(EngineCommand::DeleteTracks {
+                            ids: selected_vec.clone(),
+                            permanent: false,
+                        });
+                        state.selected_track_ids.clear();
+                    }
+                });
+
+                ui.add_enabled_ui(any_selected && has_output_dir, |ui| {
+                    if ui
+                        .button(
+                            RichText::new("Move to AI_GENERATED")
+                                .strong()
+                                .color(ACCENT_CYAN),
+                        )
+                        .on_hover_text("Moves selected tracks into <Output Folder>\\AI_GENERATED\\")
+                        .clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if selected_vec.contains(&playing_id) {
+                                audio.stop();
+                            }
+                        }
+                        engine.send(EngineCommand::MoveTracksToAiFolder {
+                            track_ids: selected_vec.clone(),
+                        });
+                        state.selected_track_ids.clear();
+                    }
+                });
+            });
+        });
+    });
+
+    ui.add_space(6.0);
+
+    // 4. Detection Results Table
+    let all_selected = !rows.is_empty() && state.selected_track_ids.len() == rows.len();
+
+    card_frame().show(ui, |ui| {
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::exact(28.0))
+            .column(Column::remainder().at_least(280.0))
+            .column(Column::initial(100.0).at_least(70.0))
+            .column(Column::initial(95.0).at_least(80.0))
+            .column(Column::initial(110.0).at_least(90.0))
+            .column(Column::initial(260.0).at_least(150.0))
+            .column(Column::initial(135.0).at_least(115.0))
+            .header(24.0, |mut header| {
+                header.col(|ui| {
+                    let mut hdr_checked = all_selected;
+                    if ui.checkbox(&mut hdr_checked, "").changed() {
+                        if hdr_checked {
+                            for r in rows {
+                                state.selected_track_ids.insert(r.track_id);
+                            }
+                        } else {
+                            state.selected_track_ids.clear();
+                        }
+                    }
+                });
+                header.col(|ui| {
+                    ui.strong("Track (click to play / stop)");
+                });
+                header.col(|ui| {
+                    ui.strong("Genre");
+                });
+                header.col(|ui| {
+                    ui.strong("Verdict");
+                });
+                header.col(|ui| {
+                    ui.strong("AI Score");
+                });
+                header.col(|ui| {
+                    ui.strong("Evidence & Tag Hints");
+                });
+                header.col(|ui| {
+                    ui.strong("Actions");
+                });
+            })
+            .body(|body| {
+                body.rows(30.0, rows.len(), |mut row| {
+                    let r = &rows[row.index()];
+                    let is_playing_row = audio.current_track_id() == Some(r.track_id);
+
+                    row.col(|ui| {
+                        let mut checked = state.selected_track_ids.contains(&r.track_id);
+                        if ui.checkbox(&mut checked, "").changed() {
+                            if checked {
+                                state.selected_track_ids.insert(r.track_id);
+                            } else {
+                                state.selected_track_ids.remove(&r.track_id);
+                            }
+                        }
+                    });
+
+                    row.col(|ui| {
+                        let label = row_display_label(r);
+                        ui.horizontal(|ui| {
+                            let track_text = if is_playing_row {
+                                RichText::new(format!("🔊 {label}"))
+                                    .strong()
+                                    .color(ACCENT_EMERALD)
+                            } else {
+                                RichText::new(&label).color(TEXT_PRIMARY)
+                            };
+                            let resp = ui
+                                .add(egui::Label::new(track_text).sense(egui::Sense::click()))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(if is_playing_row {
+                                    format!("Click to stop • {}", r.file_path)
+                                } else {
+                                    format!("Click to play • {}", r.file_path)
+                                });
+                            if resp.clicked() {
+                                audio.toggle_track(
+                                    r.track_id,
+                                    Path::new(&r.file_path),
+                                    r.duration_secs,
+                                );
+                            }
+
+                            if is_playing_row {
+                                ui.add_space(6.0);
+                                let pause_icon = if audio.is_paused() { "▶" } else { "||" };
+                                if ui.small_button(pause_icon).clicked() {
+                                    audio.toggle_pause();
+                                }
+                                let total_secs = audio.total_duration().as_secs_f64().max(0.1);
+                                let mut pos_secs =
+                                    audio.position().as_secs_f64().clamp(0.0, total_secs);
+                                ui.push_id(("ai_scrub", r.track_id), |ui| {
+                                    ui.style_mut().spacing.slider_width = 150.0;
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut pos_secs, 0.0..=total_secs)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        audio.seek(Duration::from_secs_f64(pos_secs));
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}/{}",
+                                        format_mm_ss(pos_secs),
+                                        format_mm_ss(total_secs)
+                                    ))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(ACCENT_CYAN),
+                                );
+                                if !audio.is_paused() {
+                                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                                }
+                            }
+                        });
+                    });
+
+                    row.col(|ui| {
+                        let col = if r.genre.eq_ignore_ascii_case("AI_GENERATED") {
+                            ACCENT_RED
+                        } else {
+                            ACCENT_CYAN
+                        };
+                        ui.label(RichText::new(&r.genre).strong().color(col));
+                    });
+
+                    row.col(|ui| {
+                        let (lbl, col) = match r.verdict {
+                            AiVerdict::LikelyAi => ("Likely AI", ACCENT_RED),
+                            AiVerdict::Uncertain => ("Uncertain", ACCENT_AMBER),
+                            AiVerdict::LikelyHuman => ("Likely Human", ACCENT_EMERALD),
+                        };
+                        status_pill(ui, lbl, col);
+                    });
+
+                    row.col(|ui| {
+                        let score_color = match r.verdict {
+                            AiVerdict::LikelyAi => ACCENT_RED,
+                            AiVerdict::Uncertain => ACCENT_AMBER,
+                            AiVerdict::LikelyHuman => ACCENT_EMERALD,
+                        };
+                        ui.add_sized(
+                            [98.0, 16.0],
+                            ProgressBar::new(r.ai_probability)
+                                .fill(score_color)
+                                .text(format!("{:.1}%", r.ai_probability * 100.0)),
+                        );
+                    });
+
+                    row.col(|ui| {
+                        ui.label(RichText::new(&r.evidence).size(11.0).color(TEXT_MUTED))
+                            .on_hover_text(&r.evidence);
+                    });
+
+                    row.col(|ui| {
+                        let already_ai_folder = r.genre.eq_ignore_ascii_case("AI_GENERATED");
+                        if has_output_dir && r.status != TrackStatus::Dupe && !already_ai_folder {
+                            if ui
+                                .small_button("→ AI_GENERATED")
+                                .on_hover_text("Move track to <Output Folder>\\AI_GENERATED\\")
+                                .clicked()
+                            {
+                                if audio.current_track_id() == Some(r.track_id) {
+                                    audio.stop();
+                                }
+                                engine.send(EngineCommand::MoveTracksToAiFolder {
+                                    track_ids: vec![r.track_id],
+                                });
+                            }
+                        } else if already_ai_folder {
+                            status_pill(ui, "In AI_GENERATED", ACCENT_RED);
+                        }
+                        if let Some(parent) = Path::new(&r.file_path).parent() {
+                            if ui.small_button("📁").on_hover_text("Open folder").clicked() {
+                                open_in_explorer(parent);
+                            }
+                        }
+                    });
+                });
+            });
+    });
+
+    // Confirmation modal for Permanent Deletion
+    if let Some(ids) = state.confirm_permanent_ids.clone() {
+        egui::Window::new("Confirm Permanent Track Deletion (AI Detector)")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Are you sure you want to PERMANENTLY delete {} track(s)?",
+                        ids.len()
+                    ))
+                    .strong()
+                    .color(ACCENT_RED),
+                );
+                ui.label(
+                    RichText::new(
+                        "These files will bypass the Windows Recycle Bin and cannot be recovered.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        for r in rows
+                            .iter()
+                            .filter(|row| ids.contains(&row.track_id))
+                            .take(6)
+                        {
+                            ui.label(
+                                RichText::new(format!(
+                                    "• {} ({:.1}%)",
+                                    r.file_name,
+                                    r.ai_probability * 100.0
+                                ))
+                                .size(11.5),
+                            );
+                        }
+                        if ids.len() > 6 {
+                            ui.label(
+                                RichText::new(format!("… and {} more", ids.len() - 6))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(RichText::new("Yes, Delete Permanently").color(ACCENT_RED))
+                        .clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if ids.contains(&playing_id) {
+                                audio.stop();
+                            }
+                        }
+                        engine.send(EngineCommand::DeleteTracks {
+                            ids: ids.clone(),
+                            permanent: true,
+                        });
+                        for id in &ids {
+                            state.selected_track_ids.remove(id);
+                        }
+                        state.confirm_permanent_ids = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.confirm_permanent_ids = None;
+                    }
+                });
+            });
+    }
+
+    query_changed
+}
+
+fn row_display_label(r: &AiDetectionRow) -> String {
+    match (&r.artist, &r.title) {
+        (Some(a), Some(t)) => format!("{a} - {t}"),
+        _ => r.file_name.clone(),
+    }
+}
+
+fn format_mm_ss(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let m = total / 60;
+    let s = total % 60;
+    format!("{m:02}:{s:02}")
+}

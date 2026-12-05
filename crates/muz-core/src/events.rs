@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ai_detect::AiScanSummary;
 use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
@@ -17,6 +18,8 @@ pub enum TaskKind {
     DownloadingModel,
     AnalyzingAudio,
     RescanningDb,
+    DownloadingAiModel,
+    DetectingAi,
 }
 
 impl TaskKind {
@@ -30,6 +33,8 @@ impl TaskKind {
             Self::DownloadingModel => "Downloading AI Genre Model",
             Self::AnalyzingAudio => "Analyzing Audio Genres",
             Self::RescanningDb => "Rescanning Library Database",
+            Self::DownloadingAiModel => "Downloading AI Detector Model",
+            Self::DetectingAi => "Scanning for AI-Generated Audio",
         }
     }
 }
@@ -101,6 +106,8 @@ pub enum EngineEvent {
     ReGenreModelStatusChanged { installed: bool },
     ReGenreAnalysisFinished(ReGenreAnalysisSummary),
     ReGenreApplyFinished { applied: usize, failed: usize },
+    AiDetectorModelStatusChanged { installed: bool },
+    AiDetectionFinished(AiScanSummary),
     CatalogChanged,
     Error(String),
 }
@@ -135,5 +142,13 @@ pub enum EngineCommand {
         decision: ReGenreDecision,
     },
     ApplyApprovedReGenre,
+    DownloadAiDetectorModel,
+    RunAiDetection {
+        scope: ReGenreScope,
+        force_rescan: bool,
+    },
+    MoveTracksToAiFolder {
+        track_ids: Vec<i64>,
+    },
     Shutdown,
 }

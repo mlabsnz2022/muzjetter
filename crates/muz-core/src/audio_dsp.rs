@@ -20,9 +20,28 @@ pub const NUM_MEL_BANDS: usize = 96;
 pub const PATCH_FRAMES: usize = 128;
 pub const PATCH_HOP_FRAMES: usize = 62;
 
-/// Decodes an MP3 or WAV file into mono `f32` samples resampled to 16 kHz,
-/// returning `(samples_16khz, duration_secs)`.
-pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
+pub const FAKEPRINT_FFT_SIZE: usize = 8192;
+pub const FAKEPRINT_HOP_SIZE: usize = 4096;
+pub const FAKEPRINT_FREQ_MIN_BIN: usize = 512; // 1000.0 Hz at 16 kHz / 8192 FFT
+pub const FAKEPRINT_FREQ_MAX_BIN: usize = 4096; // 8000.0 Hz at 16 kHz / 8192 FFT
+pub const FAKEPRINT_FEATURES: usize = FAKEPRINT_FREQ_MAX_BIN - FAKEPRINT_FREQ_MIN_BIN + 1; // 3585
+pub const FAKEPRINT_HULL_AREA: usize = 10;
+pub const FAKEPRINT_MIN_DB: f32 = -45.0;
+pub const FAKEPRINT_MAX_DB: f32 = 5.0;
+
+#[derive(Debug, Clone)]
+pub struct FakeprintExtraction {
+    pub features: Vec<f32>,
+    pub peak_freqs_hz: Vec<f32>,
+    pub max_residue_db: f32,
+}
+
+/// Decodes an MP3 or WAV file into mono `f32` samples at its native sample rate,
+/// returning `(mono_samples, native_sample_rate, total_duration_secs)`.
+pub fn decode_audio_to_mono_native(
+    path: &Path,
+    max_duration_secs: Option<f64>,
+) -> Result<(Vec<f32>, u32, f64)> {
     let file = File::open(path)
         .with_context(|| format!("Failed to open audio file {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -50,6 +69,15 @@ pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
         .codec_params
         .sample_rate
         .ok_or_else(|| anyhow!("Unknown sample rate in {}", path.display()))?;
+    let header_duration_secs = track
+        .codec_params
+        .n_frames
+        .filter(|&n| n > 0)
+        .map(|n| n as f64 / src_sample_rate as f64);
+
+    let max_native_samples = max_duration_secs
+        .filter(|&s| s > 0.0)
+        .map(|s| (s * src_sample_rate as f64).ceil() as usize);
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
@@ -59,6 +87,10 @@ pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
 
     loop {
+        if max_native_samples.is_some_and(|cap| mono_samples.len() >= cap) {
+            break;
+        }
+
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymphoniaError::IoError(ref e))
@@ -103,6 +135,9 @@ pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
         for frame in interleaved.chunks_exact(channels) {
             let sum: f32 = frame.iter().copied().sum();
             mono_samples.push(sum * inv_ch);
+            if max_native_samples.is_some_and(|cap| mono_samples.len() >= cap) {
+                break;
+            }
         }
     }
 
@@ -110,7 +145,15 @@ pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
         return Err(anyhow!("Decoded 0 audio samples from {}", path.display()));
     }
 
-    let duration_secs = mono_samples.len() as f64 / src_sample_rate as f64;
+    let duration_secs = header_duration_secs
+        .unwrap_or_else(|| mono_samples.len() as f64 / src_sample_rate as f64);
+    Ok((mono_samples, src_sample_rate, duration_secs))
+}
+
+/// Decodes an MP3 or WAV file into mono `f32` samples resampled to 16 kHz,
+/// returning `(samples_16khz, duration_secs)`.
+pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
+    let (mono_samples, src_sample_rate, duration_secs) = decode_audio_to_mono_native(path, None)?;
     let resampled = resample_mono(&mono_samples, src_sample_rate, TARGET_SAMPLE_RATE);
     Ok((resampled, duration_secs))
 }
@@ -316,4 +359,238 @@ fn build_slaney_mel_filterbank(
         }
     }
     bank
+}
+
+/// Resamples audio using Hann-windowed sinc interpolation matching
+/// `torchaudio.functional.resample(..., resampling_method="sinc_interp_hann", lowpass_filter_width=6, rolloff=0.99)`.
+pub fn sinc_resample_hann(input: &[f32], orig_freq: u32, new_freq: u32) -> Vec<f32> {
+    if input.is_empty() || orig_freq == 0 || new_freq == 0 || orig_freq == new_freq {
+        return input.to_vec();
+    }
+
+    const LOWPASS_FILTER_WIDTH: f64 = 6.0;
+    const ROLLOFF: f64 = 0.99;
+
+    let g = gcd_u32(orig_freq, new_freq);
+    let orig_r = (orig_freq / g) as usize;
+    let new_r = (new_freq / g) as usize;
+
+    let base_freq = (orig_r.min(new_r) as f64) * ROLLOFF;
+    let width = ((LOWPASS_FILTER_WIDTH * orig_r as f64) / base_freq).ceil() as usize;
+    let filter_len = 2 * width + orig_r;
+    let scale = base_freq / orig_r as f64;
+
+    let mut kernels = Vec::with_capacity(new_r);
+    let mut active_ranges = Vec::with_capacity(new_r);
+
+    for phase in 0..new_r {
+        let phase_offset = -(phase as f64) / new_r as f64;
+        let mut row = Vec::with_capacity(filter_len);
+        let mut first_nz = filter_len;
+        let mut end_nz = 0usize;
+
+        for k in 0..filter_len {
+            let idx = (k as isize - width as isize) as f64 / orig_r as f64;
+            let t = ((phase_offset + idx) * base_freq).clamp(-LOWPASS_FILTER_WIDTH, LOWPASS_FILTER_WIDTH);
+            let win = (t * std::f64::consts::PI / LOWPASS_FILTER_WIDTH / 2.0).cos();
+            let window = win * win;
+            let t_pi = t * std::f64::consts::PI;
+            let sinc = if t_pi.abs() < 1e-10 {
+                1.0
+            } else {
+                t_pi.sin() / t_pi
+            };
+            let val = sinc * window * scale;
+            if val.abs() > 0.0 {
+                if first_nz == filter_len {
+                    first_nz = k;
+                }
+                end_nz = k + 1;
+            }
+            row.push(val);
+        }
+        if first_nz == filter_len {
+            first_nz = 0;
+            end_nz = 0;
+        }
+        kernels.push(row);
+        active_ranges.push((first_nz, end_nz));
+    }
+
+    let input_len = input.len();
+    let padded_len = input_len + width + width + orig_r;
+    if padded_len < filter_len {
+        return Vec::new();
+    }
+    let num_positions = (padded_len - filter_len) / orig_r + 1;
+    let target_len = (new_r as u64 * input_len as u64).div_ceil(orig_r as u64) as usize;
+    let total_cap = num_positions * new_r;
+    let out_len = target_len.min(total_cap);
+    let mut output = Vec::with_capacity(out_len);
+
+    'outer: for pos in 0..num_positions {
+        let start_idx = pos * orig_r;
+        for phase in 0..new_r {
+            if output.len() >= out_len {
+                break 'outer;
+            }
+            let (k_start, k_end) = active_ranges[phase];
+            let kernel = &kernels[phase];
+            let mut sum = 0.0f64;
+            for (k, &w) in kernel.iter().enumerate().take(k_end).skip(k_start) {
+                let padded_idx = start_idx + k;
+                if padded_idx >= width {
+                    let orig_idx = padded_idx - width;
+                    if orig_idx < input_len {
+                        sum += input[orig_idx] as f64 * w;
+                    }
+                }
+            }
+            output.push(sum as f32);
+        }
+    }
+
+    output
+}
+
+fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+/// Extracts ISMIR 2025 normalized spectral fakeprint features `[3585]` (1–8 kHz at 16 kHz / 8192 FFT)
+/// matching `lofcz/ai-music-detector` (`n_fft=8192`, `hull_area=10`, `min_db=-45`, `max_db=5`).
+pub fn extract_fakeprint_features(samples_16k: &[f32]) -> Result<FakeprintExtraction> {
+    if samples_16k.len() < 2048 {
+        return Err(anyhow!(
+            "Audio is too short for spectral fakeprint analysis ({} samples at 16 kHz)",
+            samples_16k.len()
+        ));
+    }
+
+    // Periodic Hann window matching `torch.hann_window(8192, periodic=True)`
+    let window: Vec<f32> = (0..FAKEPRINT_FFT_SIZE)
+        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FAKEPRINT_FFT_SIZE as f32).cos()))
+        .collect();
+
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(FAKEPRINT_FFT_SIZE);
+
+    let pad = FAKEPRINT_FFT_SIZE / 2; // 4096 (PyTorch center=True, pad_mode='reflect')
+    let padded_len = samples_16k.len() + 2 * pad;
+    let num_frames = (padded_len - FAKEPRINT_FFT_SIZE) / FAKEPRINT_HOP_SIZE + 1;
+    let num_bins = FAKEPRINT_FFT_SIZE / 2 + 1;
+
+    let mut mean_db = vec![0.0f64; num_bins];
+    let mut fft_buf = vec![Complex::new(0.0f32, 0.0f32); FAKEPRINT_FFT_SIZE];
+
+    for frame in 0..num_frames {
+        let start = frame * FAKEPRINT_HOP_SIZE;
+        for i in 0..FAKEPRINT_FFT_SIZE {
+            let s = reflect_sample(samples_16k, start + i, pad);
+            fft_buf[i] = Complex::new(s * window[i], 0.0);
+        }
+        fft.process(&mut fft_buf);
+
+        for (b, c) in fft_buf.iter().take(num_bins).enumerate() {
+            let power = (c.re * c.re + c.im * c.im).clamp(1e-10, 1e6);
+            mean_db[b] += 10.0 * (power as f64).log10();
+        }
+    }
+
+    let inv_frames = 1.0 / (num_frames.max(1) as f64);
+    let freq_spectrum: Vec<f32> = mean_db[FAKEPRINT_FREQ_MIN_BIN..=FAKEPRINT_FREQ_MAX_BIN]
+        .iter()
+        .map(|&v| (v * inv_frames) as f32)
+        .collect();
+
+    // Lower hull matching `scipy.ndimage.minimum_filter1d(size=10, mode='nearest')`
+    // For even size = 10 and SciPy origin = 0, window around index i is [i - 5, i + 4].
+    let n_feat = freq_spectrum.len();
+    let left_off = (FAKEPRINT_HULL_AREA / 2) as isize;
+    let right_off = (FAKEPRINT_HULL_AREA as isize) - 1 - left_off;
+    let last_idx = (n_feat - 1) as isize;
+
+    let mut residue = vec![0.0f32; n_feat];
+    let mut raw_residue = vec![0.0f32; n_feat];
+    let mut max_residue_db = 0.0f32;
+
+    for i in 0..n_feat {
+        let lo = (i as isize - left_off).clamp(0, last_idx) as usize;
+        let hi = (i as isize + right_off).clamp(0, last_idx) as usize;
+        let mut hull_val = f32::INFINITY;
+        for &val in &freq_spectrum[lo..=hi] {
+            if val < hull_val {
+                hull_val = val;
+            }
+        }
+        hull_val = hull_val.max(FAKEPRINT_MIN_DB);
+        let raw_r = (freq_spectrum[i] - hull_val).max(0.0);
+        raw_residue[i] = raw_r;
+        let r = raw_r.min(FAKEPRINT_MAX_DB);
+        residue[i] = r;
+        if r > max_residue_db {
+            max_residue_db = r;
+        }
+    }
+
+    let denom = max_residue_db + 1e-6;
+    let features: Vec<f32> = residue.iter().map(|&r| r / denom).collect();
+
+    // Extract top 3 separated spectral peak frequencies for diagnostic explanations
+    // (rank by unclamped `raw_residue` so dominant peaks do not tie at the 5 dB clamp).
+    let mut peak_candidates: Vec<(f32, usize)> = Vec::new();
+    for i in 1..(n_feat - 1) {
+        if raw_residue[i] >= 1.5
+            && raw_residue[i] >= raw_residue[i - 1]
+            && raw_residue[i] > raw_residue[i + 1]
+        {
+            peak_candidates.push((raw_residue[i], i));
+        }
+    }
+    peak_candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut chosen_bins: Vec<usize> = Vec::new();
+    for &(_, idx) in &peak_candidates {
+        if chosen_bins.iter().all(|&b| b.abs_diff(idx) >= 25) {
+            chosen_bins.push(idx);
+            if chosen_bins.len() >= 3 {
+                break;
+            }
+        }
+    }
+    let bin_hz = TARGET_SAMPLE_RATE as f32 / FAKEPRINT_FFT_SIZE as f32;
+    let peak_freqs_hz = chosen_bins
+        .into_iter()
+        .map(|idx| (FAKEPRINT_FREQ_MIN_BIN + idx) as f32 * bin_hz)
+        .collect();
+
+    Ok(FakeprintExtraction {
+        features,
+        peak_freqs_hz,
+        max_residue_db,
+    })
+}
+
+fn reflect_sample(samples: &[f32], virt_idx: usize, pad: usize) -> f32 {
+    let n = samples.len();
+    if n <= 1 {
+        return samples.first().copied().unwrap_or(0.0);
+    }
+    let max_idx = (n - 1) as isize;
+    let mut idx = virt_idx as isize - pad as isize;
+    // Reflect repeatedly in case audio length < pad
+    loop {
+        if idx < 0 {
+            idx = -idx;
+        } else if idx > max_idx {
+            idx = 2 * max_idx - idx;
+        } else {
+            return samples[idx as usize];
+        }
+    }
 }
