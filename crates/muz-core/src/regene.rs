@@ -89,6 +89,7 @@ pub enum ReGenreScope {
     SortedOnly,
     UnknownOnly,
     Genre(String),
+    TrackIds(Vec<i64>),
 }
 
 impl ReGenreScope {
@@ -98,6 +99,7 @@ impl ReGenreScope {
             Self::SortedOnly => "Sorted Tracks Only".to_string(),
             Self::UnknownOnly => "UNKNOWN Folder Only".to_string(),
             Self::Genre(g) => format!("Genre: {g}"),
+            Self::TrackIds(ids) => format!("{} Selected Track(s)", ids.len()),
         }
     }
 }

@@ -7,7 +7,7 @@ use muz_core::{
     count_files_in_dir, count_legacy_root_genre_folders, inspect_watch_folder_safety,
     is_ai_detector_model_installed, is_model_installed, is_watch_dir_acknowledged,
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AiVerdict,
-    AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
+    AmbiguousZipRecord, AppConfig, AppTheme, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
     EngineCommand, EngineEvent, EngineHandle, GenreCount, LibraryMode, OutputSwitchBehavior,
     PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel,
     TaskKind, TaskProgress, TrackRecord, UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport,
@@ -16,10 +16,10 @@ use muz_core::{
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    apply_studio_theme, card_frame, format_bytes, responsive_split_bar, status_pill,
-    styled_tab_button, toolbar_wrapped, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_LIME,
-    ACCENT_ORANGE, ACCENT_PINK, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE,
-    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    apply_theme, card_frame, format_bytes, responsive_split_bar, status_pill, styled_tab_button,
+    tint_surface, toolbar_wrapped, accent_amber, accent_cyan, accent_emerald, accent_lime,
+    accent_orange, accent_pink, accent_purple, accent_red, bg_elevated, bg_surface, border_subtle,
+    text_muted, text_on_accent, text_primary,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
@@ -86,6 +86,7 @@ pub struct MuzJetterApp {
 
     // View states
     activity_filter: String,
+    activity_focus_search_requested: bool,
     zip_state: ZipCleanupState,
     library_state: LibraryViewState,
     playlist_state: PlaylistViewState,
@@ -95,7 +96,7 @@ pub struct MuzJetterApp {
     help_state: HelpViewState,
     tour_anchors: TourAnchors,
     audio: AudioPlayer,
-    theme_applied: bool,
+    applied_theme: Option<AppTheme>,
 
     // First-run onboarding, firewall ONNX setup, auto-updater & DJ library safety guard
     disclaimer_checked: bool,
@@ -180,6 +181,7 @@ impl MuzJetterApp {
             legacy_root_genre_count: 0,
             errored_zip_count: 0,
             activity_filter: String::new(),
+            activity_focus_search_requested: false,
             zip_state: ZipCleanupState::default(),
             library_state: LibraryViewState::default(),
             playlist_state: PlaylistViewState::default(),
@@ -189,7 +191,7 @@ impl MuzJetterApp {
             help_state: HelpViewState::default(),
             tour_anchors: TourAnchors::default(),
             audio,
-            theme_applied: false,
+            applied_theme: None,
             disclaimer_checked: false,
             disclaimer_start_copy_mode,
             disclaimer_start_tour,
@@ -607,7 +609,7 @@ impl MuzJetterApp {
                         RichText::new("MuzJetter")
                             .size(18.0)
                             .strong()
-                            .color(ACCENT_CYAN),
+                            .color(accent_cyan()),
                     );
 
                     ui.separator();
@@ -625,7 +627,7 @@ impl MuzJetterApp {
                                 "↻ Scan Library"
                             };
                             if ui
-                                .button(RichText::new(scan_lbl).strong().color(ACCENT_EMERALD))
+                                .button(RichText::new(scan_lbl).strong().color(accent_emerald()))
                                 .on_hover_text(
                                     "Read-only scan of your DJ library folder (never moves or renames any files)",
                                 )
@@ -644,7 +646,7 @@ impl MuzJetterApp {
 
                         let scan_resp = ui.add_enabled_ui(can_scan, |ui| {
                             if ui
-                                .button(RichText::new("▶ Scan Now").strong().color(ACCENT_EMERALD))
+                                .button(RichText::new("▶ Scan Now").strong().color(accent_emerald()))
                                 .clicked()
                             {
                                 let mut blocked_for_safety = false;
@@ -683,8 +685,8 @@ impl MuzJetterApp {
                     }
 
                     let mode_resp = egui::Frame::none()
-                        .fill(BG_ELEVATED)
-                        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .fill(bg_elevated())
+                        .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                         .rounding(egui::Rounding::same(8.0))
                         .inner_margin(egui::Margin::same(2.0))
                         .show(ui, |ui| {
@@ -693,12 +695,12 @@ impl MuzJetterApp {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 let is_music = !is_in_place && !self.config.pack_and_app_mode;
                                 let music_btn = egui::Button::new(if is_music {
-                                    RichText::new("🎵 Sort Downloads").strong().color(TEXT_ON_ACCENT)
+                                    RichText::new("🎵 Sort Downloads").strong().color(text_on_accent())
                                 } else {
-                                    RichText::new("🎵 Sort Downloads").color(TEXT_MUTED)
+                                    RichText::new("🎵 Sort Downloads").color(text_muted())
                                 })
                                 .fill(if is_music {
-                                    ACCENT_CYAN
+                                    accent_cyan()
                                 } else {
                                     Color32::TRANSPARENT
                                 })
@@ -732,12 +734,12 @@ impl MuzJetterApp {
 
                                 let is_packs = !is_in_place && self.config.pack_and_app_mode;
                                 let packs_btn = egui::Button::new(if is_packs {
-                                    RichText::new("📦 Packs & Apps").strong().color(TEXT_ON_ACCENT)
+                                    RichText::new("📦 Packs & Apps").strong().color(text_on_accent())
                                 } else {
-                                    RichText::new("📦 Packs & Apps").color(TEXT_MUTED)
+                                    RichText::new("📦 Packs & Apps").color(text_muted())
                                 })
                                 .fill(if is_packs {
-                                    ACCENT_PURPLE
+                                    accent_purple()
                                 } else {
                                     Color32::TRANSPARENT
                                 })
@@ -770,12 +772,12 @@ impl MuzJetterApp {
                                 }
 
                                 let dj_btn = egui::Button::new(if is_in_place {
-                                    RichText::new("🎧 DJ Tag-Only").strong().color(TEXT_ON_ACCENT)
+                                    RichText::new("🎧 DJ Tag-Only").strong().color(text_on_accent())
                                 } else {
-                                    RichText::new("🎧 DJ Tag-Only").color(TEXT_MUTED)
+                                    RichText::new("🎧 DJ Tag-Only").color(text_muted())
                                 })
                                 .fill(if is_in_place {
-                                    ACCENT_EMERALD
+                                    accent_emerald()
                                 } else {
                                     Color32::TRANSPARENT
                                 })
@@ -798,10 +800,10 @@ impl MuzJetterApp {
                         .record(TourAnchor::ModeSwitcher, mode_resp.response.rect);
 
                     if is_in_place {
-                        status_pill(ui, "🔒 Files Never Moved", ACCENT_EMERALD);
+                        status_pill(ui, "🔒 Files Never Moved", accent_emerald());
                     } else {
                         if self.config.pack_and_app_mode {
-                            status_pill(ui, "MP3/WAV ignored", ACCENT_PURPLE);
+                            status_pill(ui, "MP3/WAV ignored", accent_purple());
                         }
 
                         if ui
@@ -815,7 +817,7 @@ impl MuzJetterApp {
                         }
 
                         if self.config.copy_instead_of_move {
-                            status_pill(ui, "COPY MODE", ACCENT_EMERALD);
+                            status_pill(ui, "COPY MODE", accent_emerald());
                         }
 
                         ui.separator();
@@ -825,21 +827,21 @@ impl MuzJetterApp {
                             let watch_btn = egui::Button::new(if is_watching {
                                 RichText::new("👁 Auto-Watch: ON")
                                     .strong()
-                                    .color(TEXT_ON_ACCENT)
+                                    .color(text_on_accent())
                             } else {
-                                RichText::new("👁 Auto-Watch: OFF").color(TEXT_MUTED)
+                                RichText::new("👁 Auto-Watch: OFF").color(text_muted())
                             })
                             .fill(if is_watching {
-                                ACCENT_EMERALD
+                                accent_emerald()
                             } else {
-                                BG_ELEVATED
+                                bg_elevated()
                             })
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
                                 if is_watching {
-                                    ACCENT_EMERALD
+                                    accent_emerald()
                                 } else {
-                                    BORDER_SUBTLE
+                                    border_subtle()
                                 },
                             ))
                             .rounding(egui::Rounding::same(6.0))
@@ -893,16 +895,16 @@ impl MuzJetterApp {
                 },
                 |ui| {
                     if let Some(ref txt) = summary_opt {
-                        ui.label(RichText::new(txt).size(12.0).color(TEXT_MUTED));
+                        ui.label(RichText::new(txt).size(12.0).color(text_muted()));
                     }
                     if let Some(ref ver) = update_badge_ver {
                         let upd_btn = egui::Button::new(
                             RichText::new(format!("⬆ Update v{ver}"))
                                 .size(11.5)
                                 .strong()
-                                .color(TEXT_ON_ACCENT),
+                                .color(text_on_accent()),
                         )
-                        .fill(ACCENT_EMERALD)
+                        .fill(accent_emerald())
                         .rounding(egui::Rounding::same(12.0))
                         .wrap_mode(egui::TextWrapMode::Extend);
                         if ui
@@ -914,14 +916,14 @@ impl MuzJetterApp {
                         }
                     }
                     let h_resp =
-                        styled_tab_button(ui, help_is_open, "❓ Help", ACCENT_CYAN).on_hover_text(
+                        styled_tab_button(ui, help_is_open, "❓ Help", accent_cyan()).on_hover_text(
                             "Open Context-Aware Help, Guided Tours & PDF Manual (F1)",
                         );
                     if h_resp.clicked() {
                         help_clicked = true;
                     }
                     help_rect = Some(h_resp.rect);
-                    if styled_tab_button(ui, is_settings_tab, "⚙ Settings", TEXT_PRIMARY)
+                    if styled_tab_button(ui, is_settings_tab, "⚙ Settings", text_primary())
                         .on_hover_text(
                             "Open Settings (Watch behavior, audio output, genres, libraries)",
                         )
@@ -972,7 +974,7 @@ impl MuzJetterApp {
                 });
                 if self.config.library_profiles.len() >= 2 {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Active Library:").size(11.5).color(TEXT_MUTED));
+                        ui.label(RichText::new("Active Library:").size(11.5).color(text_muted()));
                         let active_name = self
                             .config
                             .library_profiles
@@ -1088,7 +1090,7 @@ impl MuzJetterApp {
 
                     if self.config.library_profiles.len() >= 2 {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Active Library:").size(11.5).color(TEXT_MUTED));
+                            ui.label(RichText::new("Active Library:").size(11.5).color(text_muted()));
                             let active_name = self
                                 .config
                                 .library_profiles
@@ -1187,7 +1189,8 @@ impl MuzJetterApp {
                     let t = ui.input(|i| i.time);
                     let pulse = ((t * 4.0).sin() * 0.5 + 0.5) as f32;
                     let dot_alpha = (120.0 + pulse * 135.0) as u8;
-                    let dot_color = Color32::from_rgba_unmultiplied(52, 211, 153, dot_alpha);
+                    let em = accent_emerald();
+                    let dot_color = Color32::from_rgba_unmultiplied(em.r(), em.g(), em.b(), dot_alpha);
 
                     let msg = if self.waiting_download_names.is_empty() {
                         format!("{} new file(s) detected", self.new_files_count)
@@ -1206,9 +1209,9 @@ impl MuzJetterApp {
                             RichText::new(msg)
                                 .strong()
                                 .color(if self.waiting_download_names.is_empty() {
-                                    ACCENT_EMERALD
+                                    accent_emerald()
                                 } else {
-                                    ACCENT_AMBER
+                                    accent_amber()
                                 }),
                         );
                         if !self.waiting_download_names.is_empty() {
@@ -1253,7 +1256,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("🔇 Muted (M)")
                                     .strong()
-                                    .color(ACCENT_AMBER),
+                                    .color(accent_amber()),
                             )
                             .on_hover_text("Click or press M to unmute preview audio")
                             .clicked()
@@ -1268,7 +1271,7 @@ impl MuzJetterApp {
                                     ambiguous_count
                                 ))
                                 .strong()
-                                .color(ACCENT_RED),
+                                .color(accent_red()),
                             )
                             .clicked()
                     {
@@ -1282,7 +1285,7 @@ impl MuzJetterApp {
                                     pending_count
                                 ))
                                 .strong()
-                                .color(ACCENT_AMBER),
+                                .color(accent_amber()),
                             )
                             .clicked()
                     {
@@ -1302,13 +1305,13 @@ impl MuzJetterApp {
 
             if let Some(ref warn_msg) = self.low_disk_pause_msg {
                 ui.add_space(4.0);
-                ui.label(RichText::new(warn_msg).strong().color(ACCENT_RED));
+                ui.label(RichText::new(warn_msg).strong().color(accent_red()));
             }
 
             if let Some(ref err) = self.last_error.clone() {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Error: {err}")).color(ACCENT_RED));
+                    ui.label(RichText::new(format!("Error: {err}")).color(accent_red()));
                     if ui.small_button("Dismiss").clicked() {
                         self.last_error = None;
                     }
@@ -1323,7 +1326,7 @@ impl MuzJetterApp {
         }
         ui.add_space(6.0);
         let nav_resp = egui::Frame::none()
-            .fill(BG_SURFACE)
+            .fill(bg_surface())
             .inner_margin(egui::Margin::symmetric(10.0, 6.0))
             .rounding(egui::Rounding::same(8.0))
             .show(ui, |ui| {
@@ -1385,13 +1388,13 @@ impl MuzJetterApp {
                         "MuzJetter uses two local ONNX neural models for audio genre classification and AI-generated track detection:",
                     )
                     .size(13.0)
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
                 );
                 ui.add_space(6.0);
 
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .rounding(egui::Rounding::same(8.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
@@ -1399,7 +1402,7 @@ impl MuzJetterApp {
                             ui.label(
                                 RichText::new("• Discogs-EffNet400 Genre Classifier (~18 MB)")
                                     .strong()
-                                    .color(TEXT_PRIMARY),
+                                    .color(text_primary()),
                             );
                             status_pill(
                                 ui,
@@ -1409,9 +1412,9 @@ impl MuzJetterApp {
                                     "Needs Download"
                                 },
                                 if self.regene_model_installed {
-                                    ACCENT_EMERALD
+                                    accent_emerald()
                                 } else {
-                                    ACCENT_AMBER
+                                    accent_amber()
                                 },
                             );
                         });
@@ -1420,7 +1423,7 @@ impl MuzJetterApp {
                             ui.label(
                                 RichText::new("• Fakeprint AI-Music Detector (~15 KB)")
                                     .strong()
-                                    .color(TEXT_PRIMARY),
+                                    .color(text_primary()),
                             );
                             status_pill(
                                 ui,
@@ -1430,9 +1433,9 @@ impl MuzJetterApp {
                                     "Needs Download"
                                 },
                                 if self.ai_model_installed {
-                                    ACCENT_EMERALD
+                                    accent_emerald()
                                 } else {
-                                    ACCENT_AMBER
+                                    accent_amber()
                                 },
                             );
                         });
@@ -1442,8 +1445,8 @@ impl MuzJetterApp {
 
                 // Firewall Notice Card
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, ACCENT_AMBER))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, accent_amber()))
                     .rounding(egui::Rounding::same(8.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
@@ -1451,7 +1454,7 @@ impl MuzJetterApp {
                             RichText::new("🛡 Firewall Notice (One-Time Network Action)")
                                 .strong()
                                 .size(13.0)
-                                .color(ACCENT_AMBER),
+                                .color(accent_amber()),
                         );
                         ui.add_space(2.0);
                         ui.label(
@@ -1459,7 +1462,7 @@ impl MuzJetterApp {
                                 "When you click Download below, MuzJetter needs brief internet access to download these two ONNX files from Essentia / Hugging Face. If Windows Defender Firewall or a third-party firewall prompts you, please allow muzjetter.exe for this one-time download.",
                             )
                             .size(12.2)
-                            .color(TEXT_PRIMARY),
+                            .color(text_primary()),
                         );
                     });
 
@@ -1467,8 +1470,8 @@ impl MuzJetterApp {
 
                 // 100% Offline Guarantee Card
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, ACCENT_EMERALD))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, accent_emerald()))
                     .rounding(egui::Rounding::same(8.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
@@ -1476,7 +1479,7 @@ impl MuzJetterApp {
                             RichText::new("🔒 Runs 100% Offline Forever Afterward")
                                 .strong()
                                 .size(13.0)
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         );
                         ui.add_space(2.0);
                         ui.label(
@@ -1485,7 +1488,7 @@ impl MuzJetterApp {
                                 models_dir.display()
                             ))
                             .size(12.2)
-                            .color(TEXT_PRIMARY),
+                            .color(text_primary()),
                         );
                     });
 
@@ -1495,7 +1498,7 @@ impl MuzJetterApp {
                         ui.label(
                             RichText::new(format!("{}: {}", task.kind.label(), task.current_item))
                                 .size(12.0)
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                         );
                         if task.total > 0 {
                             let frac = task.fraction();
@@ -1507,7 +1510,7 @@ impl MuzJetterApp {
                         } else {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label(RichText::new(&task.detail).size(12.0).color(TEXT_MUTED));
+                                ui.label(RichText::new(&task.detail).size(12.0).color(text_muted()));
                             });
                         }
                     } else {
@@ -1516,7 +1519,7 @@ impl MuzJetterApp {
                             ui.label(
                                 RichText::new("Starting ONNX model download…")
                                     .size(12.0)
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             );
                         });
                     }
@@ -1525,12 +1528,12 @@ impl MuzJetterApp {
                 if let Some(ref err_msg) = self.onnx_setup_error {
                     ui.add_space(6.0);
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(56, 22, 27))
-                        .stroke(egui::Stroke::new(1.0_f32, ACCENT_RED))
+                        .fill(tint_surface(accent_red(), 0.16))
+                        .stroke(egui::Stroke::new(1.0_f32, accent_red()))
                         .rounding(egui::Rounding::same(6.0))
                         .inner_margin(egui::Margin::same(8.0))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(err_msg).size(12.0).color(ACCENT_RED));
+                            ui.label(RichText::new(err_msg).size(12.0).color(accent_red()));
                         });
                 }
 
@@ -1541,7 +1544,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("✓ Continue")
                                     .strong()
-                                    .color(TEXT_ON_ACCENT),
+                                    .color(text_on_accent()),
                             )
                             .clicked()
                         {
@@ -1559,7 +1562,7 @@ impl MuzJetterApp {
                                 .send(EngineCommand::UpdateConfig(self.config.clone()));
                         }
                         if ui
-                            .button(RichText::new("Cancel").color(ACCENT_RED))
+                            .button(RichText::new("Cancel").color(accent_red()))
                             .clicked()
                         {
                             self.engine.send(EngineCommand::CancelCurrentPass);
@@ -1571,7 +1574,7 @@ impl MuzJetterApp {
                             "⬇ Download Both Models Now (~18 MB)"
                         };
                         if ui
-                            .button(RichText::new(dl_lbl).strong().color(ACCENT_EMERALD))
+                            .button(RichText::new(dl_lbl).strong().color(accent_emerald()))
                             .clicked()
                         {
                             self.onnx_setup_error = None;
@@ -1618,15 +1621,15 @@ impl MuzJetterApp {
                     status_pill(
                         ui,
                         &format!("Current: v{}", info.current_version),
-                        TEXT_MUTED,
+                        text_muted(),
                     );
-                    ui.label(RichText::new("->").strong().color(TEXT_MUTED));
-                    status_pill(ui, &format!("Latest: v{}", info.latest_version), ACCENT_EMERALD);
+                    ui.label(RichText::new("->").strong().color(text_muted()));
+                    status_pill(ui, &format!("Latest: v{}", info.latest_version), accent_emerald());
                     if info.exe_size_bytes > 0 {
-                        status_pill(ui, &format_bytes(info.exe_size_bytes), ACCENT_CYAN);
+                        status_pill(ui, &format_bytes(info.exe_size_bytes), accent_cyan());
                     }
                     if info.sha256sums_url.is_some() {
-                        status_pill(ui, "SHA-256 Verified", ACCENT_CYAN);
+                        status_pill(ui, "SHA-256 Verified", accent_cyan());
                     }
                 });
 
@@ -1635,11 +1638,11 @@ impl MuzJetterApp {
                     RichText::new("Release Notes:")
                         .size(12.5)
                         .strong()
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .rounding(egui::Rounding::same(8.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
@@ -1652,7 +1655,7 @@ impl MuzJetterApp {
                                 } else {
                                     &info.release_notes
                                 };
-                                ui.label(RichText::new(notes).size(12.0).color(TEXT_PRIMARY));
+                                ui.label(RichText::new(notes).size(12.0).color(text_primary()));
                             });
                     });
 
@@ -1669,7 +1672,7 @@ impl MuzJetterApp {
                         } else {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label(RichText::new(&task.detail).size(12.0).color(TEXT_MUTED));
+                                ui.label(RichText::new(&task.detail).size(12.0).color(text_muted()));
                             });
                         }
                     } else {
@@ -1678,7 +1681,7 @@ impl MuzJetterApp {
                             ui.label(
                                 RichText::new("Downloading and verifying SHA-256 checksum…")
                                     .size(12.0)
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             );
                         });
                     }
@@ -1687,12 +1690,12 @@ impl MuzJetterApp {
                 if let Some(ref err_msg) = self.update_error_msg {
                     ui.add_space(6.0);
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(56, 22, 27))
-                        .stroke(egui::Stroke::new(1.0_f32, ACCENT_RED))
+                        .fill(tint_surface(accent_red(), 0.16))
+                        .stroke(egui::Stroke::new(1.0_f32, accent_red()))
                         .rounding(egui::Rounding::same(6.0))
                         .inner_margin(egui::Margin::same(8.0))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(err_msg).size(12.0).color(ACCENT_RED));
+                            ui.label(RichText::new(err_msg).size(12.0).color(accent_red()));
                         });
                 }
 
@@ -1703,7 +1706,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("⬇ Download & Install Update (Restarts App)")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(accent_emerald()),
                             )
                             .clicked()
                         {
@@ -1714,7 +1717,7 @@ impl MuzJetterApp {
                     });
                     if self.update_installing
                         && ui
-                            .button(RichText::new("Cancel").color(ACCENT_RED))
+                            .button(RichText::new("Cancel").color(accent_red()))
                             .clicked()
                     {
                         self.engine.send(EngineCommand::CancelCurrentPass);
@@ -1753,32 +1756,32 @@ impl MuzJetterApp {
                     RichText::new("MuzJetter is NOT a replacement for Rekordbox, Serato, Traktor, Engine DJ, or Apple Music.")
                         .strong()
                         .size(14.0)
-                        .color(ACCENT_AMBER),
+                        .color(accent_amber()),
                 );
                 ui.add_space(6.0);
 
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .rounding(egui::Rounding::same(8.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new("• Downloads Organizer Mode (default): sorts incoming downloads from your Watch Folder into <Output>\\MUSIC\\<Genre>\\. Pointing Organizer Mode at an existing DJ library will relocate files.")
                                 .size(12.5)
-                                .color(TEXT_PRIMARY),
+                                .color(text_primary()),
                         );
                         ui.add_space(3.0);
                         ui.label(
                             RichText::new("• DJ Tag-Only Mode (🎧): designed for existing Rekordbox / Serato / Traktor folders. Scans read-only and updates Genre / ID3 tags IN PLACE without ever moving or renaming files.")
                                 .size(12.5)
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         );
                         ui.add_space(3.0);
                         ui.label(
                             RichText::new("• Need non-destructive downloads sorting too? Enable Copy Mode below or use Dry Run to preview safely first.")
                                 .size(12.5)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     });
 
@@ -1803,7 +1806,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("I Understand - Accept & Continue")
                                     .strong()
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             )
                             .clicked()
                         {
@@ -1823,7 +1826,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("🎧 Start in DJ Tag-Only Mode (Never Moves Files)")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(accent_emerald()),
                             )
                             .clicked()
                         {
@@ -1852,7 +1855,7 @@ impl MuzJetterApp {
 
         let mut keep_open = true;
         let is_high = pending.report.risk_level == RiskLevel::High;
-        let title_col = if is_high { ACCENT_RED } else { ACCENT_AMBER };
+        let title_col = if is_high { accent_red() } else { accent_amber() };
 
         egui::Window::new("⚠ Existing DJ / Music Library Warning")
             .collapsible(false)
@@ -1866,7 +1869,7 @@ impl MuzJetterApp {
                         pending.target_watch_dir.display()
                     ))
                     .strong()
-                    .color(ACCENT_CYAN),
+                    .color(accent_cyan()),
                 );
                 ui.label(
                     RichText::new(
@@ -1878,8 +1881,8 @@ impl MuzJetterApp {
                 ui.add_space(6.0);
 
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .rounding(egui::Rounding::same(8.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
@@ -1895,15 +1898,15 @@ impl MuzJetterApp {
                         for f in &pending.report.findings {
                             ui.horizontal_wrapped(|ui| {
                                 let (sev_lbl, sev_col) = match f.severity {
-                                    RiskLevel::High => ("HIGH RISK", ACCENT_RED),
-                                    RiskLevel::Caution => ("CAUTION", ACCENT_AMBER),
-                                    RiskLevel::Safe => ("INFO", ACCENT_CYAN),
+                                    RiskLevel::High => ("HIGH RISK", accent_red()),
+                                    RiskLevel::Caution => ("CAUTION", accent_amber()),
+                                    RiskLevel::Safe => ("INFO", accent_cyan()),
                                 };
                                 status_pill(ui, sev_lbl, sev_col);
                                 ui.label(
                                     RichText::new(format!("{}: {}", f.category, f.detail))
                                         .size(12.0)
-                                        .color(TEXT_PRIMARY),
+                                        .color(text_primary()),
                                 );
                             });
                         }
@@ -1921,7 +1924,7 @@ impl MuzJetterApp {
                         .button(
                             RichText::new("🎧 Open in DJ Tag-Only Mode (Recommended - Never Moves Files)")
                                 .strong()
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .clicked()
                     {
@@ -1936,7 +1939,7 @@ impl MuzJetterApp {
                     }
 
                     if ui
-                        .button(RichText::new("Cancel & Pick Another Folder").color(TEXT_PRIMARY))
+                        .button(RichText::new("Cancel & Pick Another Folder").color(text_primary()))
                         .clicked()
                     {
                         keep_open = false;
@@ -1946,7 +1949,7 @@ impl MuzJetterApp {
                         .button(
                             RichText::new("Use Copy Mode (Keep Originals Safe)")
                                 .strong()
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                         )
                         .clicked()
                     {
@@ -1971,7 +1974,7 @@ impl MuzJetterApp {
                     }
 
                     if ui
-                        .button(RichText::new("Switch to Dry Run Preview").color(ACCENT_AMBER))
+                        .button(RichText::new("Switch to Dry Run Preview").color(accent_amber()))
                         .clicked()
                     {
                         self.config.dry_run = true;
@@ -1992,7 +1995,7 @@ impl MuzJetterApp {
 
                     ui.add_enabled_ui(pending.confirmed_risk, |ui| {
                         if ui
-                            .button(RichText::new("Proceed in Move Mode Anyway").color(ACCENT_RED))
+                            .button(RichText::new("Proceed in Move Mode Anyway").color(accent_red()))
                             .clicked()
                         {
                             self.config.watch_dir = Some(pending.target_watch_dir.clone());
@@ -2144,7 +2147,7 @@ impl MuzJetterApp {
                         pending.target_output_dir.display()
                     ))
                     .strong()
-                    .color(ACCENT_CYAN),
+                    .color(accent_cyan()),
                 );
                 ui.add_space(4.0);
 
@@ -2157,7 +2160,7 @@ impl MuzJetterApp {
                             "MuzJetter already has a remembered library profile \"{pname}\" ({count_str}) for this folder. How would you like to proceed?"
                         ))
                         .size(12.5)
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                     );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
@@ -2165,7 +2168,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("📂 Load Saved Library for This Folder (Recommended)")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(accent_emerald()),
                             )
                             .clicked()
                         {
@@ -2179,7 +2182,7 @@ impl MuzJetterApp {
                         if ui
                             .button(
                                 RichText::new("➕ Keep Current Database & Add to It")
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             )
                             .clicked()
                         {
@@ -2192,7 +2195,7 @@ impl MuzJetterApp {
                         if ui
                             .button(
                                 RichText::new("✨ Start Fresh (Reset This Folder's DB)")
-                                    .color(ACCENT_AMBER),
+                                    .color(accent_amber()),
                             )
                             .clicked()
                         {
@@ -2213,7 +2216,7 @@ impl MuzJetterApp {
                             "Would you like to create a separate clean database for this Output Folder, or keep your currently loaded database and add tracks to it?",
                         )
                         .size(12.5)
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                     );
                     ui.add_space(6.0);
                     ui.checkbox(
@@ -2226,7 +2229,7 @@ impl MuzJetterApp {
                             .button(
                                 RichText::new("✨ Create New Library Database (Recommended)")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(accent_emerald()),
                             )
                             .clicked()
                         {
@@ -2240,7 +2243,7 @@ impl MuzJetterApp {
                         if ui
                             .button(
                                 RichText::new("➕ Keep Current Database & Add to It")
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             )
                             .clicked()
                         {
@@ -2265,9 +2268,9 @@ impl MuzJetterApp {
 
 impl eframe::App for MuzJetterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.theme_applied {
-            apply_studio_theme(ctx);
-            self.theme_applied = true;
+        if self.applied_theme != Some(self.config.theme) {
+            apply_theme(ctx, self.config.theme);
+            self.applied_theme = Some(self.config.theme);
         }
 
         self.tour_anchors.clear();
@@ -2281,6 +2284,19 @@ impl eframe::App for MuzJetterApp {
             && ctx.input(|i| i.key_pressed(egui::Key::F1))
         {
             self.help_state.open = !self.help_state.open;
+        }
+        if !self.onnx_setup_modal_open
+            && !disclaimer_open
+            && !self.update_modal_open
+            && ctx.input(|i| i.key_pressed(egui::Key::F3))
+        {
+            match self.active_tab {
+                ActiveTab::Library => self.library_state.focus_search_requested = true,
+                ActiveTab::AiDetector => self.ai_state.focus_search_requested = true,
+                ActiveTab::ReGenre => self.regene_state.focus_search_requested = true,
+                ActiveTab::Dashboard => self.activity_focus_search_requested = true,
+                _ => {}
+            }
         }
 
         // Sync active tab to the current interactive tour step if specified.
@@ -2351,6 +2367,7 @@ impl eframe::App for MuzJetterApp {
                             self.regene_counts.pending,
                             &self.activity,
                             &mut self.activity_filter,
+                            &mut self.activity_focus_search_requested,
                             &self.engine,
                         )
                     });
@@ -2535,6 +2552,45 @@ impl eframe::App for MuzJetterApp {
                         self.engine
                             .send(EngineCommand::UpdateConfig(self.config.clone()));
                     }
+                    if !outcome.analyze_genre_track_ids.is_empty() {
+                        if self.regene_model_installed {
+                            let count = outcome.analyze_genre_track_ids.len();
+                            self.engine.send(EngineCommand::RunReGenreAnalysis {
+                                scope: ReGenreScope::TrackIds(outcome.analyze_genre_track_ids),
+                                min_confidence: self.regene_state.min_confidence,
+                                force_reanalyze: true,
+                            });
+                            self.last_summary_text = Some(format!(
+                                "Analyzing genre for {count} selected track(s) in Re-genre Lab…"
+                            ));
+                        } else {
+                            self.onnx_setup_error = None;
+                            self.onnx_setup_modal_open = true;
+                            self.last_summary_text = Some(
+                                "Download the Discogs-EffNet400 ONNX model to analyze track genres."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    if !outcome.analyze_ai_track_ids.is_empty() {
+                        if self.ai_model_installed {
+                            let count = outcome.analyze_ai_track_ids.len();
+                            self.engine.send(EngineCommand::RunAiDetection {
+                                scope: ReGenreScope::TrackIds(outcome.analyze_ai_track_ids),
+                                force_rescan: true,
+                            });
+                            self.last_summary_text = Some(format!(
+                                "Scanning {count} selected track(s) in AI Detector…"
+                            ));
+                        } else {
+                            self.onnx_setup_error = None;
+                            self.onnx_setup_modal_open = true;
+                            self.last_summary_text = Some(
+                                "Download the AI Detector ONNX model to scan tracks for AI."
+                                    .to_string(),
+                            );
+                        }
+                    }
                     if outcome.query_changed {
                         self.refresh_tracks_only();
                     }
@@ -2696,9 +2752,9 @@ fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bo
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "Not selected…".to_string());
         let path_color = if slot.is_some() {
-            TEXT_PRIMARY
+            text_primary()
         } else {
-            ACCENT_AMBER
+            accent_amber()
         };
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2721,7 +2777,7 @@ fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bo
             }
 
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(RichText::new(label).size(12.0).color(TEXT_MUTED));
+                ui.label(RichText::new(label).size(12.0).color(text_muted()));
                 ui.add(
                     egui::Label::new(RichText::new(&display).size(12.0).color(path_color))
                         .truncate(),
@@ -2740,9 +2796,9 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
         0.0
     };
     let color = match status.health {
-        DiskHealth::Ok => ACCENT_EMERALD,
-        DiskHealth::Warning => ACCENT_AMBER,
-        DiskHealth::Critical => ACCENT_RED,
+        DiskHealth::Ok => accent_emerald(),
+        DiskHealth::Warning => accent_amber(),
+        DiskHealth::Critical => accent_red(),
     };
     let tag = match status.health {
         DiskHealth::Ok => "",
@@ -2771,11 +2827,11 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
 fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str) {
     let selected = *current == target;
     let inactive_color = match target {
-        ActiveTab::Library => ACCENT_LIME,
-        ActiveTab::ZipCleanup => ACCENT_ORANGE,
-        ActiveTab::ReGenre => ACCENT_PURPLE,
-        ActiveTab::AiDetector => ACCENT_PINK,
-        _ => TEXT_PRIMARY,
+        ActiveTab::Library => accent_lime(),
+        ActiveTab::ZipCleanup => accent_orange(),
+        ActiveTab::ReGenre => accent_purple(),
+        ActiveTab::AiDetector => accent_pink(),
+        _ => text_primary(),
     };
     if styled_tab_button(ui, selected, label, inactive_color).clicked() {
         *current = target;

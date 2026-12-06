@@ -2852,3 +2852,164 @@ fn organizer_manual_genre_reassign_moves_file_and_writes_genre_tag() {
     assert_eq!(meta.artist.as_deref(), Some("Anon"));
     assert_eq!(meta.title.as_deref(), Some("Club Track"));
 }
+
+struct ZeroOrAiMockAnalyzer;
+
+impl AiAudioAnalyzer for ZeroOrAiMockAnalyzer {
+    fn model_name(&self) -> &str {
+        "zero-or-ai-mock"
+    }
+
+    fn analyze_audio(&self, audio_path: &Path) -> anyhow::Result<AiTrackAnalysis> {
+        let name = audio_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        let prob = if name.contains("suno") {
+            0.91
+        } else if name.contains("clean_zero") {
+            0.0
+        } else {
+            0.42
+        };
+        Ok(AiTrackAnalysis {
+            ai_probability: prob,
+            peak_freqs_hz: if prob > 0.5 { vec![3100.0] } else { Vec::new() },
+            max_residue_db: if prob > 0.5 { 4.0 } else { 0.0 },
+            duration_secs: 120.0,
+            tag_hint: None,
+            evidence: format!("Score {:.1}%", prob * 100.0),
+        })
+    }
+}
+
+#[test]
+fn ai_zero_score_hidden_ignore_removes_flag_and_track_ids_scope_targets_selection() {
+    let tmp = TempDir::new().unwrap();
+    let watch_dir = tmp.path().join("Watch");
+    let output_dir = tmp.path().join("Out");
+    fs::create_dir_all(&watch_dir).unwrap();
+
+    write_synthetic_mp3(
+        &watch_dir.join("suno_flagged.mp3"),
+        Some("House"),
+        Some("AIArtist"),
+        Some("SunoTrack"),
+        0x11,
+    );
+    write_synthetic_mp3(
+        &watch_dir.join("clean_zero_track.mp3"),
+        Some("Techno"),
+        Some("ZeroArtist"),
+        Some("CleanZero"),
+        0x22,
+    );
+    write_synthetic_mp3(
+        &watch_dir.join("borderline_uncertain.mp3"),
+        Some("Trance"),
+        Some("BorderArtist"),
+        Some("BorderTrack"),
+        0x33,
+    );
+
+    let config = AppConfig {
+        watch_dir: Some(watch_dir.clone()),
+        output_dir: Some(output_dir.clone()),
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+    let db = CatalogDb::open_in_memory().unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    // Targeted TrackIds scan should analyze ONLY the selected borderline track first
+    let all_tracks = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    assert_eq!(all_tracks.len(), 3);
+    let borderline_id = all_tracks
+        .iter()
+        .find(|t| t.file_name.contains("borderline"))
+        .unwrap()
+        .id;
+    let suno_id = all_tracks
+        .iter()
+        .find(|t| t.file_name.contains("suno"))
+        .unwrap()
+        .id;
+
+    let targeted_ai = run_ai_detection_scan(
+        &db,
+        &ZeroOrAiMockAnalyzer,
+        &ReGenreScope::TrackIds(vec![borderline_id]),
+        true,
+        false,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(targeted_ai.analyzed_count, 1);
+
+    let targeted_regene = run_regene_analysis(
+        &MockAnalyzer,
+        &db,
+        &GenreEngine::new(&default_genre_aliases()),
+        ReGenreScope::TrackIds(vec![borderline_id]),
+        0.30,
+        true,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(targeted_regene.analyzed_count, 1);
+
+    // Scan remaining tracks (incremental skips borderline, scans suno + clean_zero)
+    let rest_ai = run_ai_detection_scan(
+        &db,
+        &ZeroOrAiMockAnalyzer,
+        &ReGenreScope::AllLibrary,
+        false,
+        false,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(rest_ai.analyzed_count, 2);
+
+    // clean_zero (0.0) must be hidden from list_ai_detections, counts, and badge map
+    let visible = db.list_ai_detections(None, "").unwrap();
+    assert_eq!(visible.len(), 2);
+    assert!(visible.iter().all(|r| r.ai_probability >= 0.0005));
+    let counts = db.ai_detection_counts().unwrap();
+    assert_eq!(counts.total, 2);
+    assert_eq!(counts.likely_ai, 1);
+    assert_eq!(counts.uncertain, 1);
+    assert_eq!(counts.likely_human, 0);
+    assert_eq!(db.ai_verdict_map().unwrap().len(), 2);
+
+    // Ignoring suno_id clears LikelyAi, removes it from visible AI Detector & badge map,
+    // and keeps it skipped on incremental rescan.
+    let updated = db.ignore_ai_detections(&[suno_id]).unwrap();
+    assert_eq!(updated, 1);
+
+    let visible_after = db.list_ai_detections(None, "").unwrap();
+    assert_eq!(visible_after.len(), 1);
+    assert_eq!(visible_after[0].track_id, borderline_id);
+    let counts_after = db.ai_detection_counts().unwrap();
+    assert_eq!(counts_after.total, 1);
+    assert_eq!(counts_after.likely_ai, 0);
+    assert!(!db.ai_verdict_map().unwrap().contains_key(&suno_id));
+
+    let incremental = run_ai_detection_scan(
+        &db,
+        &ZeroOrAiMockAnalyzer,
+        &ReGenreScope::AllLibrary,
+        false,
+        false,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(incremental.analyzed_count, 0);
+}

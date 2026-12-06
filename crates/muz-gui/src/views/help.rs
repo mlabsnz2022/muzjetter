@@ -8,9 +8,9 @@ use muz_core::AppConfig;
 
 use crate::app::ActiveTab;
 use crate::theme::{
-    card_frame, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ORANGE,
-    ACCENT_PINK, ACCENT_PURPLE, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT,
-    TEXT_PRIMARY,
+    card_frame, status_pill, accent_amber, accent_cyan, accent_emerald, accent_orange,
+    accent_pink, accent_purple, bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent,
+    text_primary,
 };
 
 pub const ONLINE_MANUAL_URL: &str = "https://mlabsnz2022.github.io/muzjetter/manual.html";
@@ -492,7 +492,7 @@ pub fn render_help_drawer(
                     RichText::new("❓ Context Help (F1)")
                         .size(16.0)
                         .strong()
-                        .color(ACCENT_CYAN),
+                        .color(accent_cyan()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("✕ Close").clicked() {
@@ -514,9 +514,9 @@ pub fn render_help_drawer(
                             "Organizer Mode"
                         },
                         if in_place {
-                            ACCENT_EMERALD
+                            accent_emerald()
                         } else {
-                            ACCENT_CYAN
+                            accent_cyan()
                         },
                     );
                 });
@@ -525,11 +525,11 @@ pub fn render_help_drawer(
                     RichText::new(guide_title)
                         .size(13.5)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 ui.add_space(4.0);
                 for bullet in guide_bullets {
-                    ui.label(RichText::new(format!("• {bullet}")).size(11.8).color(TEXT_MUTED));
+                    ui.label(RichText::new(format!("• {bullet}")).size(11.8).color(text_muted()));
                     ui.add_space(2.0);
                 }
             });
@@ -542,7 +542,7 @@ pub fn render_help_drawer(
                     RichText::new("Guided Tours & Full Manual")
                         .size(12.5)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -551,7 +551,7 @@ pub fn render_help_drawer(
                             RichText::new("▶ Downloads Tour")
                                 .size(11.5)
                                 .strong()
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                         )
                         .clicked()
                     {
@@ -562,7 +562,7 @@ pub fn render_help_drawer(
                             RichText::new("🎧 DJ Tag-Only Tour")
                                 .size(11.5)
                                 .strong()
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .clicked()
                     {
@@ -572,14 +572,14 @@ pub fn render_help_drawer(
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .button(RichText::new("📖 Open PDF Manual").size(11.5).color(ACCENT_ORANGE))
+                        .button(RichText::new("📖 Open PDF Manual").size(11.5).color(accent_orange()))
                         .on_hover_text("Opens MuzJetter-User-Manual.pdf (local or online)")
                         .clicked()
                     {
                         open_pdf_manual();
                     }
                     if ui
-                        .button(RichText::new("🌐 Online Guide").size(11.5).color(ACCENT_PURPLE))
+                        .button(RichText::new("🌐 Online Guide").size(11.5).color(accent_purple()))
                         .on_hover_text(ONLINE_MANUAL_URL)
                         .clicked()
                     {
@@ -592,7 +592,7 @@ pub fn render_help_drawer(
 
             // 3. Searchable Manual Topics
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Search Manual:").size(12.0).color(TEXT_MUTED));
+                ui.label(RichText::new("Search Manual:").size(12.0).color(text_muted()));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.search)
                         .hint_text("rekordbox, serato, errored, e, bpm...")
@@ -612,19 +612,19 @@ pub fn render_help_drawer(
                         ui.label(
                             RichText::new("No matching help topics. Try 'rekordbox', 'tag', 'zip', or 'flac'.")
                                 .size(12.0)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     } else {
                         for topic in matches {
                             egui::CollapsingHeader::new(
-                                RichText::new(topic.title).size(12.2).strong().color(TEXT_PRIMARY),
+                                RichText::new(topic.title).size(12.2).strong().color(text_primary()),
                             )
                             .id_salt(("help_topic", topic.id))
                             .default_open(!state.search.trim().is_empty())
                             .show(ui, |ui| {
-                                status_pill(ui, topic.category, ACCENT_PINK);
+                                status_pill(ui, topic.category, accent_pink());
                                 ui.add_space(3.0);
-                                ui.label(RichText::new(topic.body).size(11.8).color(TEXT_MUTED));
+                                ui.label(RichText::new(topic.body).size(11.8).color(text_muted()));
                             });
                         }
                     }
@@ -730,8 +730,8 @@ pub fn render_tour_overlay(
         let t = ctx.input(|i| i.time);
         let pulse = ((t * 4.5).sin() * 0.5 + 0.5) as f32;
         let accent = match tour.track {
-            TourTrack::DownloadsOrganizer => ACCENT_CYAN,
-            TourTrack::DjTagOnly => ACCENT_EMERALD,
+            TourTrack::DownloadsOrganizer => accent_cyan(),
+            TourTrack::DjTagOnly => accent_emerald(),
         };
         let glow_alpha = (150.0 + pulse * 105.0) as u8;
         let stroke_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), glow_alpha);
@@ -773,11 +773,11 @@ pub fn render_tour_overlay(
         .constrain(true)
         .show(ctx, |ui| {
             let border_accent = match tour.track {
-                TourTrack::DownloadsOrganizer => ACCENT_CYAN,
-                TourTrack::DjTagOnly => ACCENT_EMERALD,
+                TourTrack::DownloadsOrganizer => accent_cyan(),
+                TourTrack::DjTagOnly => accent_emerald(),
             };
             egui::Frame::none()
-                .fill(BG_SURFACE)
+                .fill(bg_surface())
                 .stroke(egui::Stroke::new(2.0_f32, border_accent))
                 .rounding(egui::Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(14.0))
@@ -796,7 +796,7 @@ pub fn render_tour_overlay(
                                 RichText::new(format!("Step {} / {total}", step_idx + 1))
                                     .size(11.5)
                                     .strong()
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         });
                     });
@@ -806,20 +806,20 @@ pub fn render_tour_overlay(
                         RichText::new(current.title)
                             .size(15.0)
                             .strong()
-                            .color(TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     ui.add_space(4.0);
-                    ui.label(RichText::new(current.body).size(12.5).color(TEXT_PRIMARY));
+                    ui.label(RichText::new(current.body).size(12.5).color(text_primary()));
 
                     if let Some(tip) = current.tip {
                         ui.add_space(6.0);
                         egui::Frame::none()
-                            .fill(BG_ELEVATED)
-                            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .fill(bg_elevated())
+                            .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                             .rounding(egui::Rounding::same(6.0))
                             .inner_margin(egui::Margin::same(7.0))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(tip).size(11.3).color(ACCENT_AMBER));
+                                ui.label(RichText::new(tip).size(11.3).color(accent_amber()));
                             });
                     }
 
@@ -832,7 +832,7 @@ pub fn render_tour_overlay(
                             let is_last = step_idx + 1 >= total;
                             let next_lbl = if is_last { "✓ Finish" } else { "Next →" };
                             let next_btn = egui::Button::new(
-                                RichText::new(next_lbl).strong().color(TEXT_ON_ACCENT),
+                                RichText::new(next_lbl).strong().color(text_on_accent()),
                             )
                             .fill(border_accent);
                             if ui.add(next_btn).clicked() {

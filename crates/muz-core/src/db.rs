@@ -16,6 +16,44 @@ pub type TrackStampMap = HashMap<String, (i64, u64, Option<i64>)>;
 const EXCLUDE_LOOPS_SQL: &str =
     " AND LOWER(genre) != 'loops' AND LOWER(REPLACE(file_path, '/', '\\')) NOT LIKE '%\\loops\\%'";
 
+/// Minimum AI probability displayed as non-zero (`>= 0.05%` rounds to `>= 0.1%`).
+/// Tracks below this threshold (including user-ignored rows) are hidden from the AI Detector view.
+pub const AI_VISIBLE_MIN_PROBABILITY: f32 = 0.0005;
+
+fn append_regene_scope_filter(
+    sql: &mut String,
+    bind_vals: &mut Vec<rusqlite::types::Value>,
+    scope: &ReGenreScope,
+) -> bool {
+    match scope {
+        ReGenreScope::AllLibrary => true,
+        ReGenreScope::SortedOnly => {
+            sql.push_str(" AND t.status = 'Sorted'");
+            true
+        }
+        ReGenreScope::UnknownOnly => {
+            sql.push_str(" AND t.status = 'Unknown'");
+            true
+        }
+        ReGenreScope::Genre(g) => {
+            sql.push_str(" AND t.genre = ?");
+            bind_vals.push(rusqlite::types::Value::Text(g.clone()));
+            true
+        }
+        ReGenreScope::TrackIds(ids) => {
+            if ids.is_empty() {
+                return false;
+            }
+            let placeholders = vec!["?"; ids.len()].join(", ");
+            sql.push_str(&format!(" AND t.id IN ({placeholders})"));
+            for &id in ids {
+                bind_vals.push(rusqlite::types::Value::Integer(id));
+            }
+            true
+        }
+    }
+}
+
 /// Normalizes a filesystem path into a canonical lookup key for SQLite comparisons.
 /// Strips Windows `\\?\` verbatim prefixes, normalizes separators, trims trailing
 /// slashes (except drive roots like `d:\`), and lowercases on Windows.
@@ -1573,14 +1611,8 @@ impl CatalogDb {
         let mut sql = String::from("SELECT t.* FROM tracks t WHERE t.status != 'Dupe'");
         let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
 
-        match scope {
-            ReGenreScope::AllLibrary => {}
-            ReGenreScope::SortedOnly => sql.push_str(" AND t.status = 'Sorted'"),
-            ReGenreScope::UnknownOnly => sql.push_str(" AND t.status = 'Unknown'"),
-            ReGenreScope::Genre(g) => {
-                sql.push_str(" AND t.genre = ?");
-                bind_vals.push(rusqlite::types::Value::Text(g.clone()));
-            }
+        if !append_regene_scope_filter(&mut sql, &mut bind_vals, scope) {
+            return Ok(Vec::new());
         }
 
         if !force_reanalyze {
@@ -1982,17 +2014,11 @@ impl CatalogDb {
         let mut sql = String::from("SELECT t.* FROM tracks t WHERE t.status != 'Dupe'");
         let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
 
-        match scope {
-            ReGenreScope::AllLibrary => {}
-            ReGenreScope::SortedOnly => sql.push_str(" AND t.status = 'Sorted'"),
-            ReGenreScope::UnknownOnly => sql.push_str(" AND t.status = 'Unknown'"),
-            ReGenreScope::Genre(g) => {
-                sql.push_str(" AND t.genre = ?");
-                bind_vals.push(rusqlite::types::Value::Text(g.clone()));
-            }
+        if !append_regene_scope_filter(&mut sql, &mut bind_vals, scope) {
+            return Ok(Vec::new());
         }
 
-        if hide_loops {
+        if hide_loops && !matches!(scope, ReGenreScope::TrackIds(_)) {
             sql.push_str(EXCLUDE_LOOPS_SQL);
         }
 
@@ -2059,10 +2085,12 @@ impl CatalogDb {
                 d.ai_probability, d.verdict, d.evidence, d.tag_hint, d.analyzer_model, d.analyzed_at
             FROM ai_detections d
             INNER JOIN tracks t ON t.id = d.track_id
-            WHERE 1=1
+            WHERE d.ai_probability >= ?1
             "#,
         );
-        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+        let mut bind_vals: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Real(
+            AI_VISIBLE_MIN_PROBABILITY as f64,
+        )];
 
         if let Some(vf) = verdict_filter.filter(|s| !s.is_empty() && *s != "All") {
             sql.push_str(" AND d.verdict = ?");
@@ -2115,9 +2143,9 @@ impl CatalogDb {
         let conn = self.conn.lock().unwrap();
         let mut counts = AiDetectionCounts::default();
         let mut stmt = conn.prepare(
-            "SELECT verdict, COUNT(*) FROM ai_detections GROUP BY verdict",
+            "SELECT verdict, COUNT(*) FROM ai_detections WHERE ai_probability >= ?1 GROUP BY verdict",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([AI_VISIBLE_MIN_PROBABILITY as f64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
         })?;
         for row in rows {
@@ -2134,9 +2162,10 @@ impl CatalogDb {
 
     pub fn ai_verdict_map(&self) -> Result<HashMap<i64, (AiVerdict, f32)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt =
-            conn.prepare("SELECT track_id, verdict, ai_probability FROM ai_detections")?;
-        let rows = stmt.query_map([], |r| {
+        let mut stmt = conn.prepare(
+            "SELECT track_id, verdict, ai_probability FROM ai_detections WHERE ai_probability >= ?1",
+        )?;
+        let rows = stmt.query_map([AI_VISIBLE_MIN_PROBABILITY as f64], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -2149,6 +2178,33 @@ impl CatalogDb {
             out.insert(track_id, (AiVerdict::from_db_str(&verdict_str), prob));
         }
         Ok(out)
+    }
+
+    /// Marks the given tracks as not AI-generated (`ai_probability = 0.0`, `LikelyHuman`)
+    /// so they are hidden from the AI Detector view and skipped by incremental scans.
+    pub fn ignore_ai_detections(&self, track_ids: &[i64]) -> Result<usize> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE ai_detections SET ai_probability = 0.0, verdict = ?1, tag_hint = NULL, evidence = ?2, analyzed_at = ?3 WHERE track_id = ?4",
+            )?;
+            for &id in track_ids {
+                updated += stmt.execute(params![
+                    AiVerdict::LikelyHuman.as_db_str(),
+                    "Ignored by user (marked not AI)",
+                    now,
+                    id,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
     }
 
     pub fn list_playlists(&self) -> Result<Vec<PlaylistSummary>> {

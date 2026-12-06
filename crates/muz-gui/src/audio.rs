@@ -2,16 +2,187 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
+use egui::RichText;
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+
+use crate::theme::accent_cyan;
+
+const INITIAL_FADE_IN_MS: u32 = 10;
+const POST_SEEK_DISCARD_MS: u32 = 16;
+const POST_SEEK_FADE_IN_MS: u32 = 14;
+const FADE_OUT_MS: u32 = 8;
+
+fn ms_to_frames(sample_rate: u32, ms: u32) -> u32 {
+    ((sample_rate as u64 * ms as u64) / 1000).max(1) as u32
+}
+
+#[derive(Default)]
+struct DeclickControl {
+    fade_out_requested: AtomicBool,
+    fade_in_requested: AtomicBool,
+}
+
+impl DeclickControl {
+    fn request_fade_out(&self) {
+        self.fade_in_requested.store(false, Ordering::Release);
+        self.fade_out_requested.store(true, Ordering::Release);
+    }
+
+    fn request_fade_in(&self) {
+        self.fade_out_requested.store(false, Ordering::Release);
+        self.fade_in_requested.store(true, Ordering::Release);
+    }
+}
+
+/// Micro-fade wrapper around a decoded `rodio::Source<Item = i16>` that eliminates
+/// clicks/pops on play, pause, stop, and post-seek decoder transients (such as MP3 MDCT resets).
+pub struct DeclickSource<S> {
+    inner: S,
+    control: Arc<DeclickControl>,
+    channels: u16,
+    sample_rate: u32,
+    channel_idx: u16,
+    current_frame_gain: f32,
+    discard_frames: u32,
+    fade_in_frames: u32,
+    fade_in_total: u32,
+    fade_out_frames: u32,
+    fade_out_total: u32,
+    muted_hold: bool,
+}
+
+impl<S: Source<Item = i16>> DeclickSource<S> {
+    fn new(inner: S, control: Arc<DeclickControl>) -> Self {
+        let channels = inner.channels().max(1);
+        let sample_rate = inner.sample_rate().max(8_000);
+        let fade_in_total = ms_to_frames(sample_rate, INITIAL_FADE_IN_MS);
+        Self {
+            inner,
+            control,
+            channels,
+            sample_rate,
+            channel_idx: 0,
+            current_frame_gain: 0.0,
+            discard_frames: 0,
+            fade_in_frames: fade_in_total,
+            fade_in_total,
+            fade_out_frames: 0,
+            fade_out_total: 0,
+            muted_hold: false,
+        }
+    }
+
+    fn advance_frame_gain(&mut self) -> f32 {
+        if self
+            .control
+            .fade_in_requested
+            .swap(false, Ordering::AcqRel)
+        {
+            self.muted_hold = false;
+            self.fade_out_frames = 0;
+            self.fade_in_total = ms_to_frames(self.sample_rate, INITIAL_FADE_IN_MS);
+            self.fade_in_frames = self.fade_in_total;
+        }
+
+        if self.discard_frames > 0 {
+            self.discard_frames -= 1;
+            return 0.0;
+        }
+
+        if self.control.fade_out_requested.load(Ordering::Acquire) {
+            if self.muted_hold {
+                return 0.0;
+            }
+            if self.fade_out_frames == 0 {
+                self.fade_out_total = ms_to_frames(self.sample_rate, FADE_OUT_MS);
+                self.fade_out_frames = self.fade_out_total;
+            }
+            self.fade_out_frames -= 1;
+            let gain = (self.fade_out_frames as f32 / self.fade_out_total.max(1) as f32)
+                .clamp(0.0, 1.0);
+            if self.fade_out_frames == 0 {
+                self.muted_hold = true;
+            }
+            return gain;
+        }
+
+        self.fade_out_frames = 0;
+        self.muted_hold = false;
+
+        if self.fade_in_frames > 0 {
+            let done = self.fade_in_total.saturating_sub(self.fade_in_frames);
+            self.fade_in_frames -= 1;
+            ((done + 1) as f32 / self.fade_in_total.max(1) as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+impl<S: Source<Item = i16>> Iterator for DeclickSource<S> {
+    type Item = i16;
+
+    fn next(&mut self) -> Option<i16> {
+        let sample = self.inner.next()?;
+        if self.channel_idx == 0 {
+            self.current_frame_gain = self.advance_frame_gain();
+        }
+        self.channel_idx = (self.channel_idx + 1) % self.channels;
+        let scaled = (sample as f32 * self.current_frame_gain)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32);
+        Some(scaled as i16)
+    }
+}
+
+impl<S: Source<Item = i16>> Source for DeclickSource<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)?;
+        self.control
+            .fade_out_requested
+            .store(false, Ordering::Release);
+        self.control
+            .fade_in_requested
+            .store(false, Ordering::Release);
+        self.muted_hold = false;
+        self.fade_out_frames = 0;
+        self.discard_frames = ms_to_frames(self.sample_rate, POST_SEEK_DISCARD_MS);
+        self.fade_in_total = ms_to_frames(self.sample_rate, POST_SEEK_FADE_IN_MS);
+        self.fade_in_frames = self.fade_in_total;
+        self.channel_idx = 0;
+        Ok(())
+    }
+}
 
 pub struct AudioPlayer {
     selected_device: Option<String>,
     volume: f32,
     stream: Option<(OutputStream, OutputStreamHandle)>,
     sink: Option<Sink>,
+    declick: Option<Arc<DeclickControl>>,
+    scrub_preview_secs: Option<f64>,
     current_track_id: Option<i64>,
     current_path: Option<PathBuf>,
     fallback_duration_secs: Option<f64>,
@@ -28,6 +199,8 @@ impl AudioPlayer {
             volume: volume.clamp(0.0, 1.0),
             stream: None,
             sink: None,
+            declick: None,
+            scrub_preview_secs: None,
             current_track_id: None,
             current_path: None,
             fallback_duration_secs: None,
@@ -198,11 +371,16 @@ impl AudioPlayer {
             }
         };
 
+        let declick = Arc::new(DeclickControl::default());
+        let wrapped = DeclickSource::new(decoder, Arc::clone(&declick));
+
         sink.set_volume(if self.muted { 0.0 } else { self.volume });
-        sink.append(decoder);
+        sink.append(wrapped);
         sink.play();
 
         self.sink = Some(sink);
+        self.declick = Some(declick);
+        self.scrub_preview_secs = None;
         self.current_track_id = Some(track_id);
         self.current_path = Some(path.to_path_buf());
         self.fallback_duration_secs = fallback_duration_secs;
@@ -247,20 +425,37 @@ impl AudioPlayer {
             return;
         };
         if self.is_paused {
+            if let Some(ref ctrl) = self.declick {
+                ctrl.request_fade_in();
+            }
             sink.play();
             self.is_paused = false;
         } else {
+            if let Some(ref ctrl) = self.declick {
+                ctrl.request_fade_out();
+                std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
+            }
             sink.pause();
             self.is_paused = true;
         }
     }
 
     pub fn seek(&mut self, target: Duration) {
+        self.scrub_preview_secs = None;
         let Some(ref sink) = self.sink else {
             return;
         };
+        if !self.is_paused {
+            if let Some(ref ctrl) = self.declick {
+                ctrl.request_fade_out();
+                std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
+            }
+        }
         let clamped = target.min(self.total_duration);
         if let Err(err) = sink.try_seek(clamped) {
+            if let Some(ref ctrl) = self.declick {
+                ctrl.fade_out_requested.store(false, Ordering::Release);
+            }
             self.last_error = Some(format!("Seek not supported on this track: {err}"));
         }
     }
@@ -284,10 +479,33 @@ impl AudioPlayer {
         self.seek(Duration::from_secs_f64(target_secs));
     }
 
+    pub fn display_position_secs(&self) -> f64 {
+        self.scrub_preview_secs
+            .unwrap_or_else(|| self.position().as_secs_f64())
+    }
+
+    pub fn set_scrub_preview(&mut self, secs: f64) {
+        let max_s = self.total_duration.as_secs_f64().max(0.0);
+        self.scrub_preview_secs = Some(secs.clamp(0.0, max_s));
+    }
+
+    pub fn commit_scrub(&mut self, secs: f64) {
+        let max_s = self.total_duration.as_secs_f64().max(0.0);
+        self.seek(Duration::from_secs_f64(secs.clamp(0.0, max_s)));
+    }
+
     pub fn stop(&mut self) {
         if let Some(sink) = self.sink.take() {
+            if !self.is_paused {
+                if let Some(ref ctrl) = self.declick {
+                    ctrl.request_fade_out();
+                    std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
+                }
+            }
             sink.stop();
         }
+        self.declick = None;
+        self.scrub_preview_secs = None;
         self.current_track_id = None;
         self.current_path = None;
         self.fallback_duration_secs = None;
@@ -331,5 +549,179 @@ impl AudioPlayer {
 
     pub fn take_error(&mut self) -> Option<String> {
         self.last_error.take()
+    }
+}
+
+fn format_mm_ss(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let m = total / 60;
+    let s = total % 60;
+    format!("{m:02}:{s:02}")
+}
+
+/// Shared inline playhead scrubber rendered for the currently playing row.
+/// Dragging previews the target position visually and commits a single de-clicked
+/// `try_seek` upon release, eliminating mid-drag audio stuttering.
+pub fn render_inline_scrubber(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    slider_width: f32,
+    audio: &mut AudioPlayer,
+) -> bool {
+    let mut interacted = false;
+
+    ui.add_space(6.0);
+    let pause_icon = if audio.is_paused() { "▶" } else { "||" };
+    if ui
+        .small_button(pause_icon)
+        .on_hover_text(if audio.is_paused() {
+            "Resume"
+        } else {
+            "Pause"
+        })
+        .clicked()
+    {
+        audio.toggle_pause();
+        interacted = true;
+    }
+
+    let total_secs = audio.total_duration().as_secs_f64().max(0.1);
+    let mut pos_secs = audio.display_position_secs().clamp(0.0, total_secs);
+
+    ui.push_id(id_salt, |ui| {
+        ui.style_mut().spacing.slider_width = slider_width;
+        let slider = ui.add(egui::Slider::new(&mut pos_secs, 0.0..=total_secs).show_value(false));
+        if slider.dragged() {
+            audio.set_scrub_preview(pos_secs);
+            interacted = true;
+        } else if slider.drag_stopped() || slider.changed() {
+            audio.commit_scrub(pos_secs);
+            interacted = true;
+        }
+        if slider.clicked() {
+            interacted = true;
+        }
+    });
+
+    ui.label(
+        RichText::new(format!(
+            "{} / {}",
+            format_mm_ss(pos_secs),
+            format_mm_ss(total_secs)
+        ))
+        .monospace()
+        .size(11.0)
+        .color(accent_cyan()),
+    );
+
+    if !audio.is_paused() {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+
+    interacted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ConstantSquareSource {
+        sample_rate: u32,
+        channels: u16,
+        amp: i16,
+        cursor: usize,
+        seek_calls: usize,
+    }
+
+    impl Iterator for ConstantSquareSource {
+        type Item = i16;
+
+        fn next(&mut self) -> Option<i16> {
+            self.cursor += 1;
+            Some(self.amp)
+        }
+    }
+
+    impl Source for ConstantSquareSource {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+
+        fn sample_rate(&self) -> u32 {
+            self.sample_rate
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            Some(Duration::from_secs(60))
+        }
+
+        fn try_seek(&mut self, _pos: Duration) -> Result<(), SeekError> {
+            self.seek_calls += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn declick_source_fades_in_fades_out_and_mutes_post_seek_transient() {
+        let ctrl = Arc::new(DeclickControl::default());
+        let inner = ConstantSquareSource {
+            sample_rate: 10_000,
+            channels: 2,
+            amp: 10_000,
+            cursor: 0,
+            seek_calls: 0,
+        };
+        let mut src = DeclickSource::new(inner, Arc::clone(&ctrl));
+
+        // 1. Initial 10ms fade-in at 10 kHz = 100 stereo frames: first sample is near 0, final hits 10_000.
+        let first_l = src.next().unwrap();
+        let first_r = src.next().unwrap();
+        assert_eq!(first_l, first_r);
+        assert!(first_l < 500, "First sample should fade in smoothly, got {first_l}");
+
+        for _ in 0..99 {
+            src.next().unwrap();
+            src.next().unwrap();
+        }
+        assert_eq!(src.next().unwrap(), 10_000);
+        assert_eq!(src.next().unwrap(), 10_000);
+
+        // 2. Request fade-out: 8ms at 10 kHz = 80 frames ramping down to 0, then held silent.
+        ctrl.request_fade_out();
+        let mut last = 10_000;
+        for _ in 0..80 {
+            let l = src.next().unwrap();
+            let r = src.next().unwrap();
+            assert_eq!(l, r);
+            assert!(l <= last);
+            last = l;
+        }
+        assert_eq!(last, 0);
+        assert_eq!(src.next().unwrap(), 0);
+
+        // 3. try_seek forwards to inner, resets fade-out, mutes 16ms (160 frames) discard window,
+        //    then smoothly fades back in over 14ms (140 frames).
+        src.try_seek(Duration::from_secs(12)).unwrap();
+        assert_eq!(src.inner.seek_calls, 1);
+
+        for _ in 0..160 {
+            assert_eq!(src.next().unwrap(), 0);
+            assert_eq!(src.next().unwrap(), 0);
+        }
+
+        let ramp_start = src.next().unwrap();
+        let ramp_start_r = src.next().unwrap();
+        assert_eq!(ramp_start, ramp_start_r);
+        assert!(ramp_start > 0 && ramp_start < 500);
+
+        for _ in 0..139 {
+            src.next().unwrap();
+            src.next().unwrap();
+        }
+        assert_eq!(src.next().unwrap(), 10_000);
     }
 }

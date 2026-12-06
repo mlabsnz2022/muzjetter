@@ -1,5 +1,5 @@
+use std::cmp::Ordering;
 use std::path::Path;
-use std::time::Duration;
 
 use egui::{ProgressBar, RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -8,10 +8,11 @@ use muz_core::{
     GenreCount, ReGenreScope, TrackStatus,
 };
 
-use crate::audio::AudioPlayer;
+use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    card_frame, format_bytes, responsive_split_bar, status_pill, styled_tab_button, ACCENT_AMBER,
-    ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, format_bytes, prominent_search_bar, responsive_split_bar, status_pill,
+    styled_tab_button, toolbar_wrapped, accent_amber, accent_cyan, accent_emerald, accent_red,
+    bg_elevated, border_subtle, text_muted, text_primary,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -36,11 +37,23 @@ impl AiVerdictFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiSortColumn {
+    Track,
+    Genre,
+    Verdict,
+    #[default]
+    AiScore,
+}
+
 pub struct AiDetectViewState {
     pub scope: ReGenreScope,
     pub force_rescan: bool,
     pub filter: AiVerdictFilter,
     pub search: String,
+    pub focus_search_requested: bool,
+    pub sort_col: AiSortColumn,
+    pub sort_asc: bool,
     pub selection: MultiSelectState,
     pub pending_scroll_row: Option<usize>,
     pub confirm_permanent_ids: Option<Vec<i64>>,
@@ -53,6 +66,9 @@ impl Default for AiDetectViewState {
             force_rescan: false,
             filter: AiVerdictFilter::All,
             search: String::new(),
+            focus_search_requested: false,
+            sort_col: AiSortColumn::AiScore,
+            sort_asc: false,
             selection: MultiSelectState::default(),
             pending_scroll_row: None,
             confirm_permanent_ids: None,
@@ -76,7 +92,10 @@ pub fn render_ai_detect_tab(
     let mut query_changed = false;
     let in_place = config.is_in_place_mode();
 
-    let visible_track_ids: Vec<i64> = rows.iter().map(|r| r.track_id).collect();
+    let mut sorted_rows: Vec<&AiDetectionRow> = rows.iter().collect();
+    sorted_rows.sort_by(|a, b| compare_ai_rows(a, b, state.sort_col, state.sort_asc));
+
+    let visible_track_ids: Vec<i64> = sorted_rows.iter().map(|r| r.track_id).collect();
     state.selection.retain_visible(&visible_track_ids);
     if !ui.ctx().wants_keyboard_input() && state.confirm_permanent_ids.is_none() {
         let (shift, ctrl) =
@@ -230,16 +249,16 @@ pub fn render_ai_detect_tab(
                     RichText::new("AI-Generated Music Detector")
                         .size(17.0)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 if model_installed {
                     status_pill(
                         ui,
                         "✓ Fakeprint ONNX Ready (Suno/Udio)",
-                        ACCENT_EMERALD,
+                        accent_emerald(),
                     );
                 } else {
-                    status_pill(ui, "Model Not Downloaded (~15 KB)", ACCENT_AMBER);
+                    status_pill(ui, "Model Not Downloaded (~15 KB)", accent_amber());
                 }
             },
             |ui| {
@@ -249,7 +268,7 @@ pub fn render_ai_detect_tab(
                             .button(
                                 RichText::new("⬇ Download AI Detector Model (~15 KB)")
                                     .strong()
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             )
                             .clicked()
                         {
@@ -262,7 +281,7 @@ pub fn render_ai_detect_tab(
                             .button(
                                 RichText::new("▶ Scan Tracks")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(accent_emerald()),
                             )
                             .clicked()
                         {
@@ -290,7 +309,7 @@ pub fn render_ai_detect_tab(
                     "Analyzes 1-8 kHz spectral deconvolution fakeprints locally in pure Rust (Suno ≤ v5 & Udio ≤ v1.5) plus metadata hints. Download the ~15 KB ONNX model once to scan your library.",
                 )
                 .size(12.0)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -307,12 +326,13 @@ pub fn render_ai_detect_tab(
                         "UNKNOWN Folder Only".to_string()
                     },
                     ReGenreScope::Genre(g) => format!("{} ({})", g, g),
+                    ReGenreScope::TrackIds(ids) => format!("{} Selected Track(s)", ids.len()),
                 };
                 let scope_display = match &state.scope {
                     ReGenreScope::Genre(g) => format!("Genre: {g}"),
                     _ => scope_text,
                 };
-                ui.label(RichText::new("Scope:").color(TEXT_MUTED));
+                ui.label(RichText::new("Scope:").color(text_muted()));
                 egui::ComboBox::from_id_salt("ai_detect_scope_combo")
                     .selected_text(scope_display)
                     .width(200.0)
@@ -363,7 +383,7 @@ pub fn render_ai_detect_tab(
                     "Note: Spectral fakeprint analysis works best on tracks ≥ 10 seconds and targets AI neural vocoder artifacts (Suno/Udio). Always review before moving or deleting.",
                 )
                 .size(11.5)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
         }
     });
@@ -372,7 +392,7 @@ pub fn render_ai_detect_tab(
 
     // 2. Verdict Subtabs + Search
     card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
+        toolbar_wrapped(ui, |ui| {
             let tabs = [
                 (format!("All ({})", counts.total), AiVerdictFilter::All),
                 (
@@ -389,20 +409,24 @@ pub fn render_ai_detect_tab(
                 ),
             ];
             for (label, f) in tabs {
-                if styled_tab_button(ui, state.filter == f, &label, TEXT_PRIMARY).clicked() {
+                if styled_tab_button(ui, state.filter == f, &label, text_primary()).clicked() {
                     state.filter = f;
                     query_changed = true;
                 }
             }
 
             ui.separator();
-            ui.label(RichText::new("Search:").color(TEXT_MUTED));
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut state.search)
-                    .hint_text("Track, genre, peak or tag hint…")
-                    .desired_width(210.0),
-            );
-            if resp.changed() {
+            if prominent_search_bar(
+                ui,
+                "ai_detect_search",
+                &mut state.search,
+                "Search AI results, genre, evidence… (F3)",
+                &mut state.focus_search_requested,
+                240.0,
+                360.0,
+            )
+            .changed
+            {
                 query_changed = true;
             }
         });
@@ -410,18 +434,18 @@ pub fn render_ai_detect_tab(
 
     ui.add_space(6.0);
 
-    if rows.is_empty() {
+    if sorted_rows.is_empty() {
         card_frame().show(ui, |ui| {
             let msg = if counts.total == 0 {
                 if model_installed {
-                    "No AI scan results yet. Pick a Scope above and click '▶ Scan Tracks'."
+                    "No non-zero AI detection results to review. Tracks scoring 0% AI (or ignored) are hidden automatically."
                 } else {
                     "Download the ~15 KB AI Detector ONNX model above, then click '▶ Scan Tracks'."
                 }
             } else {
                 "No tracks match the current AI Detector filter/search."
             };
-            ui.label(RichText::new(msg).color(TEXT_MUTED));
+            ui.label(RichText::new(msg).color(text_muted()));
         });
         return query_changed;
     }
@@ -439,6 +463,7 @@ pub fn render_ai_detect_tab(
     card_frame().show(ui, |ui| {
         let mut tag_ai_clicked = false;
         let mut move_ai_clicked = false;
+        let mut ignore_clicked = false;
         let mut recycle_clicked = false;
         let mut permanent_clicked = false;
         let selected_count = selected_vec.len();
@@ -447,7 +472,7 @@ pub fn render_ai_detect_tab(
         responsive_split_bar(
             ui,
             "ai_detect_batch_bar",
-            940.0,
+            980.0,
             |ui| {
                 if ui.button("Select All").clicked() {
                     state.selection.select_all_checked(&visible_track_ids);
@@ -464,18 +489,18 @@ pub fn render_ai_detect_tab(
                     ))
                     .strong()
                     .color(if any_selected {
-                        ACCENT_CYAN
+                        accent_cyan()
                     } else {
-                        TEXT_MUTED
+                        text_muted()
                     }),
                 );
                 if highlight_count > 0 {
-                    status_pill(ui, &format!("{highlight_count} highlighted"), TEXT_MUTED);
+                    status_pill(ui, &format!("{highlight_count} highlighted"), text_muted());
                 }
                 ui.label(
                     RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
                         .size(11.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
             },
             |ui| {
@@ -485,7 +510,7 @@ pub fn render_ai_detect_tab(
                             .button(
                                 RichText::new("🏷 Tag Comment [AI?]")
                                     .strong()
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             )
                             .on_hover_text(
                                 "Appends [AI?] to selected tracks' Comment tag in place without moving files",
@@ -498,7 +523,7 @@ pub fn render_ai_detect_tab(
                         .button(
                             RichText::new("Move to AI_GENERATED")
                                 .strong()
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                         )
                         .on_hover_text("Moves selected tracks into <Output Folder>\\AI_GENERATED\\")
                         .clicked()
@@ -509,13 +534,26 @@ pub fn render_ai_detect_tab(
 
                 ui.add_enabled_ui(any_selected, |ui| {
                     if ui
-                        .button(RichText::new("Move Selected to Recycle Bin").color(ACCENT_AMBER))
+                        .button(
+                            RichText::new("✓ Ignore")
+                                .strong()
+                                .color(accent_emerald()),
+                        )
+                        .on_hover_text(
+                            "Clear the Likely AI flag and hide selected tracks from the AI Detector panel",
+                        )
+                        .clicked()
+                    {
+                        ignore_clicked = true;
+                    }
+                    if ui
+                        .button(RichText::new("Move Selected to Recycle Bin").color(accent_amber()))
                         .clicked()
                     {
                         recycle_clicked = true;
                     }
                     if ui
-                        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+                        .button(RichText::new("Delete Permanently…").color(accent_red()))
                         .clicked()
                     {
                         permanent_clicked = true;
@@ -542,6 +580,12 @@ pub fn render_ai_detect_tab(
                 }
             }
             engine.send(EngineCommand::MoveTracksToAiFolder {
+                track_ids: selected_vec.clone(),
+            });
+            state.selection.clear_checked();
+        }
+        if ignore_clicked {
+            engine.send(EngineCommand::IgnoreAiDetections {
                 track_ids: selected_vec.clone(),
             });
             state.selection.clear_checked();
@@ -588,7 +632,7 @@ pub fn render_ai_detect_tab(
                     .column(Column::initial(95.0).at_least(80.0))
                     .column(Column::initial(110.0).at_least(90.0))
                     .column(Column::initial(260.0).at_least(150.0))
-                    .column(Column::initial(135.0).at_least(115.0));
+                    .column(Column::initial(205.0).at_least(175.0));
                 if let Some(scroll_idx) = state.pending_scroll_row.take() {
                     table = table.scroll_to_row(scroll_idx, None);
                 }
@@ -605,16 +649,21 @@ pub fn render_ai_detect_tab(
                     }
                 });
                 header.col(|ui| {
-                    ui.strong("Track (click to play / stop)");
+                    render_ai_sort_header(
+                        ui,
+                        state,
+                        AiSortColumn::Track,
+                        "Track (click to play / stop)",
+                    );
                 });
                 header.col(|ui| {
-                    ui.strong("Genre");
+                    render_ai_sort_header(ui, state, AiSortColumn::Genre, "Genre");
                 });
                 header.col(|ui| {
-                    ui.strong("Verdict");
+                    render_ai_sort_header(ui, state, AiSortColumn::Verdict, "Verdict");
                 });
                 header.col(|ui| {
-                    ui.strong("AI Score");
+                    render_ai_sort_header(ui, state, AiSortColumn::AiScore, "AI Score");
                 });
                 header.col(|ui| {
                     ui.strong("Evidence & Tag Hints");
@@ -624,8 +673,8 @@ pub fn render_ai_detect_tab(
                 });
             })
             .body(|body| {
-                body.rows(30.0, rows.len(), |mut row| {
-                    let r = &rows[row.index()];
+                body.rows(30.0, sorted_rows.len(), |mut row| {
+                    let r = sorted_rows[row.index()];
                     let is_playing_row = audio.current_track_id() == Some(r.track_id);
                     row.set_selected(state.selection.is_highlighted(r.track_id));
                     let mut row_click_handled = false;
@@ -649,9 +698,9 @@ pub fn render_ai_detect_tab(
                             let track_text = if is_playing_row {
                                 RichText::new(format!("🔊 {label}"))
                                     .strong()
-                                    .color(ACCENT_EMERALD)
+                                    .color(accent_emerald())
                             } else {
-                                RichText::new(&label).color(TEXT_PRIMARY)
+                                RichText::new(&label).color(text_primary())
                             };
                             let resp = ui
                                 .add(egui::Label::new(track_text).sense(egui::Sense::click()))
@@ -709,69 +758,37 @@ pub fn render_ai_detect_tab(
                                 );
                             });
 
-                            if is_playing_row {
-                                ui.add_space(6.0);
-                                let pause_icon = if audio.is_paused() { "▶" } else { "||" };
-                                if ui.small_button(pause_icon).clicked() {
-                                    audio.toggle_pause();
-                                    row_click_handled = true;
-                                }
-                                let total_secs = audio.total_duration().as_secs_f64().max(0.1);
-                                let mut pos_secs =
-                                    audio.position().as_secs_f64().clamp(0.0, total_secs);
-                                ui.push_id(("ai_scrub", r.track_id), |ui| {
-                                    ui.style_mut().spacing.slider_width = 150.0;
-                                    let slider = ui.add(
-                                        egui::Slider::new(&mut pos_secs, 0.0..=total_secs)
-                                            .show_value(false),
-                                    );
-                                    if slider.changed() {
-                                        audio.seek(Duration::from_secs_f64(pos_secs));
-                                    }
-                                    if slider.clicked() || slider.dragged() {
-                                        row_click_handled = true;
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}/{}",
-                                        format_mm_ss(pos_secs),
-                                        format_mm_ss(total_secs)
-                                    ))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(ACCENT_CYAN),
-                                );
-                                if !audio.is_paused() {
-                                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                                }
+                            if is_playing_row
+                                && render_inline_scrubber(ui, ("ai_scrub", r.track_id), 150.0, audio)
+                            {
+                                row_click_handled = true;
                             }
                         });
                     });
 
                     row.col(|ui| {
                         let col = if r.genre.eq_ignore_ascii_case("AI_GENERATED") {
-                            ACCENT_RED
+                            accent_red()
                         } else {
-                            ACCENT_CYAN
+                            accent_cyan()
                         };
                         ui.label(RichText::new(&r.genre).strong().color(col));
                     });
 
                     row.col(|ui| {
                         let (lbl, col) = match r.verdict {
-                            AiVerdict::LikelyAi => ("Likely AI", ACCENT_RED),
-                            AiVerdict::Uncertain => ("Uncertain", ACCENT_AMBER),
-                            AiVerdict::LikelyHuman => ("Likely Human", ACCENT_EMERALD),
+                            AiVerdict::LikelyAi => ("Likely AI", accent_red()),
+                            AiVerdict::Uncertain => ("Uncertain", accent_amber()),
+                            AiVerdict::LikelyHuman => ("Likely Human", accent_emerald()),
                         };
                         status_pill(ui, lbl, col);
                     });
 
                     row.col(|ui| {
                         let score_color = match r.verdict {
-                            AiVerdict::LikelyAi => ACCENT_RED,
-                            AiVerdict::Uncertain => ACCENT_AMBER,
-                            AiVerdict::LikelyHuman => ACCENT_EMERALD,
+                            AiVerdict::LikelyAi => accent_red(),
+                            AiVerdict::Uncertain => accent_amber(),
+                            AiVerdict::LikelyHuman => accent_emerald(),
                         };
                         ui.add_sized(
                             [98.0, 16.0],
@@ -782,7 +799,7 @@ pub fn render_ai_detect_tab(
                     });
 
                     row.col(|ui| {
-                        ui.label(RichText::new(&r.evidence).size(11.0).color(TEXT_MUTED))
+                        ui.label(RichText::new(&r.evidence).size(11.0).color(text_muted()))
                             .on_hover_text(&r.evidence);
                     });
 
@@ -821,7 +838,18 @@ pub fn render_ai_detect_tab(
                                 row_click_handled = true;
                             }
                         } else if already_ai_folder {
-                            status_pill(ui, "In AI_GENERATED", ACCENT_RED);
+                            status_pill(ui, "In AI_GENERATED", accent_red());
+                        }
+                        if ui
+                            .small_button(RichText::new("✓ Ignore").color(accent_emerald()))
+                            .on_hover_text("Mark not AI and hide from AI Detector panel")
+                            .clicked()
+                        {
+                            engine.send(EngineCommand::IgnoreAiDetections {
+                                track_ids: vec![r.track_id],
+                            });
+                            state.selection.checked_ids.remove(&r.track_id);
+                            row_click_handled = true;
                         }
                         if let Some(parent) = Path::new(&r.file_path).parent() {
                             if ui.small_button("📁").on_hover_text("Open folder").clicked() {
@@ -871,19 +899,19 @@ pub fn render_ai_detect_tab(
                         ids.len()
                     ))
                     .strong()
-                    .color(ACCENT_RED),
+                    .color(accent_red()),
                 );
                 ui.label(
                     RichText::new(
                         "These files will bypass the Windows Recycle Bin and cannot be recovered.",
                     )
                     .size(12.0)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
                 );
                 ui.add_space(6.0);
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
                         for r in rows
@@ -904,14 +932,14 @@ pub fn render_ai_detect_tab(
                             ui.label(
                                 RichText::new(format!("… and {} more", ids.len() - 6))
                                     .size(11.5)
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         }
                     });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .button(RichText::new("Yes, Delete Permanently").color(ACCENT_RED))
+                        .button(RichText::new("Yes, Delete Permanently").color(accent_red()))
                         .clicked()
                     {
                         if let Some(playing_id) = audio.current_track_id() {
@@ -945,11 +973,87 @@ fn row_display_label(r: &AiDetectionRow) -> String {
     }
 }
 
-fn format_mm_ss(secs: f64) -> String {
-    let total = secs.max(0.0).round() as u64;
-    let m = total / 60;
-    let s = total % 60;
-    format!("{m:02}:{s:02}")
+fn verdict_rank(v: AiVerdict) -> u8 {
+    match v {
+        AiVerdict::LikelyHuman => 0,
+        AiVerdict::Uncertain => 1,
+        AiVerdict::LikelyAi => 2,
+    }
+}
+
+fn compare_ai_rows(
+    a: &AiDetectionRow,
+    b: &AiDetectionRow,
+    col: AiSortColumn,
+    asc: bool,
+) -> Ordering {
+    let ord = match col {
+        AiSortColumn::Track => row_display_label(a)
+            .to_lowercase()
+            .cmp(&row_display_label(b).to_lowercase()),
+        AiSortColumn::Genre => a
+            .genre
+            .to_lowercase()
+            .cmp(&b.genre.to_lowercase())
+            .then_with(|| a.ai_probability.total_cmp(&b.ai_probability)),
+        AiSortColumn::Verdict => verdict_rank(a.verdict)
+            .cmp(&verdict_rank(b.verdict))
+            .then_with(|| a.ai_probability.total_cmp(&b.ai_probability)),
+        AiSortColumn::AiScore => a.ai_probability.total_cmp(&b.ai_probability),
+    };
+    let ordered = if asc { ord } else { ord.reverse() };
+    ordered.then_with(|| b.track_id.cmp(&a.track_id))
+}
+
+fn render_ai_sort_header(
+    ui: &mut Ui,
+    state: &mut AiDetectViewState,
+    col: AiSortColumn,
+    label: &str,
+) {
+    let active = state.sort_col == col;
+    let arrow = if active {
+        if state.sort_asc {
+            " ^"
+        } else {
+            " v"
+        }
+    } else {
+        ""
+    };
+    let text = if active {
+        RichText::new(format!("{label}{arrow}"))
+            .strong()
+            .color(accent_cyan())
+    } else {
+        RichText::new(label).strong().color(text_primary())
+    };
+
+    let lbl_resp = ui
+        .add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_text("Click to sort")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut toggle = lbl_resp.clicked();
+
+    let rem = ui.available_size();
+    if rem.x > 1.0 && rem.y > 1.0 {
+        let fill_resp = ui
+            .allocate_response(rem, egui::Sense::click())
+            .on_hover_text("Click to sort")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if fill_resp.clicked() {
+            toggle = true;
+        }
+    }
+
+    if toggle {
+        if state.sort_col == col {
+            state.sort_asc = !state.sort_asc;
+        } else {
+            state.sort_col = col;
+            state.sort_asc = matches!(col, AiSortColumn::Track | AiSortColumn::Genre);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1032,6 +1136,18 @@ fn render_ai_row_context_menu(
         }
         ui.close_menu();
     }
+    if ui
+        .button(RichText::new("✓ Ignore (Not AI)").color(accent_emerald()))
+        .clicked()
+    {
+        engine.send(EngineCommand::IgnoreAiDetections {
+            track_ids: target_ids.clone(),
+        });
+        for id in &target_ids {
+            state.selection.checked_ids.remove(id);
+        }
+        ui.close_menu();
+    }
 
     if let Some(parent) = Path::new(&r.file_path).parent() {
         if ui.button("📁 Show in Explorer").clicked() {
@@ -1045,7 +1161,7 @@ fn render_ai_row_context_menu(
     }
     ui.separator();
     if ui
-        .button(RichText::new("🗑 Move to Recycle Bin").color(ACCENT_AMBER))
+        .button(RichText::new("🗑 Move to Recycle Bin").color(accent_amber()))
         .clicked()
     {
         if let Some(playing_id) = audio.current_track_id() {
@@ -1063,10 +1179,56 @@ fn render_ai_row_context_menu(
         ui.close_menu();
     }
     if ui
-        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+        .button(RichText::new("Delete Permanently…").color(accent_red()))
         .clicked()
     {
         state.confirm_permanent_ids = Some(target_ids);
         ui.close_menu();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: i64, name: &str, genre: &str, verdict: AiVerdict, prob: f32) -> AiDetectionRow {
+        AiDetectionRow {
+            id,
+            track_id: id,
+            file_path: format!("C:\\Music\\{name}"),
+            file_name: name.to_string(),
+            artist: None,
+            title: None,
+            duration_secs: Some(120.0),
+            file_size: 1024,
+            genre: genre.to_string(),
+            status: TrackStatus::Sorted,
+            ai_probability: prob,
+            verdict,
+            evidence: String::new(),
+            tag_hint: None,
+            analyzer_model: "mock".to_string(),
+            analyzed_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn compare_ai_rows_sorts_by_track_genre_verdict_and_score() {
+        let a = row(1, "Alpha.mp3", "Techno", AiVerdict::LikelyAi, 0.92);
+        let b = row(2, "Beta.mp3", "House", AiVerdict::Uncertain, 0.55);
+        let c = row(3, "Gamma.mp3", "Ambient", AiVerdict::LikelyHuman, 0.12);
+
+        let mut list = [&c, &b, &a];
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::Track, true));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![1, 2, 3]);
+
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::Genre, true));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![3, 2, 1]);
+
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::Verdict, false));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![1, 2, 3]);
+
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::AiScore, true));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![3, 2, 1]);
     }
 }

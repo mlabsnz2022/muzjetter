@@ -14,6 +14,75 @@ pub const CURRENT_DISCLAIMER_VERSION: u32 = 1;
 pub const CURRENT_TOUR_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppTheme {
+    #[default]
+    StudioMidnight,
+    AbletonSlate,
+    DaytimeStudio,
+    WarmPaper,
+    CatppuccinMocha,
+    NordBooth,
+    TokyoNight,
+    BoothNight,
+}
+
+impl AppTheme {
+    pub const ALL: &'static [AppTheme] = &[
+        Self::StudioMidnight,
+        Self::AbletonSlate,
+        Self::DaytimeStudio,
+        Self::WarmPaper,
+        Self::CatppuccinMocha,
+        Self::NordBooth,
+        Self::TokyoNight,
+        Self::BoothNight,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::StudioMidnight => 0,
+            Self::AbletonSlate => 1,
+            Self::DaytimeStudio => 2,
+            Self::WarmPaper => 3,
+            Self::CatppuccinMocha => 4,
+            Self::NordBooth => 5,
+            Self::TokyoNight => 6,
+            Self::BoothNight => 7,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StudioMidnight => "Studio Midnight",
+            Self::AbletonSlate => "Ableton Slate",
+            Self::DaytimeStudio => "Daytime Studio",
+            Self::WarmPaper => "Warm Paper",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::NordBooth => "Nord Booth",
+            Self::TokyoNight => "Tokyo Night",
+            Self::BoothNight => "Booth Night",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::StudioMidnight => "Deep navy-slate & bright studio cyan (Default)",
+            Self::AbletonSlate => "Mostly neutral gray with calm darker pastels",
+            Self::DaytimeStudio => "Anti-glare cool light gray for bright rooms",
+            Self::WarmPaper => "Daytime warm stone gray with low blue light",
+            Self::CatppuccinMocha => "Velvety dark slate with balanced pastels",
+            Self::NordBooth => "Arctic blue-gray with understated frost tones",
+            Self::TokyoNight => "Deep indigo twilight with crisp club accents",
+            Self::BoothNight => "Low-glare charcoal & warm amber/red night booth",
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::DaytimeStudio | Self::WarmPaper)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OutputSwitchBehavior {
     #[default]
     AskEveryTime,
@@ -244,6 +313,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub playlist_export_write_m3u8: bool,
     pub playlist_last_export_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub theme: AppTheme,
     pub genre_aliases: BTreeMap<String, String>,
 }
 
@@ -290,6 +361,7 @@ impl Default for AppConfig {
             playlist_export_prefix_numbers: true,
             playlist_export_write_m3u8: true,
             playlist_last_export_dir: None,
+            theme: AppTheme::default(),
             genre_aliases: default_genre_aliases(),
         }
     }
@@ -730,6 +802,7 @@ mod tests {
         assert!(!def.onnx_setup_prompt_dismissed);
         assert!(def.check_updates_on_startup);
         assert!(def.skipped_update_version.is_none());
+        assert_eq!(def.theme, AppTheme::StudioMidnight);
 
         // Older config files missing the new keys should deserialize with safe defaults.
         let legacy_toml = r#"
@@ -766,5 +839,6 @@ mod tests {
         assert!(!parsed.onnx_setup_prompt_dismissed);
         assert!(parsed.check_updates_on_startup);
         assert!(parsed.skipped_update_version.is_none());
+        assert_eq!(parsed.theme, AppTheme::StudioMidnight);
     }
 }

@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
 
 use egui::{ProgressBar, RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -9,10 +8,11 @@ use muz_core::{
     ReGenreDecision, ReGenreProposalRow, ReGenreScope,
 };
 
-use crate::audio::AudioPlayer;
+use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    card_frame, responsive_split_bar, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_PURPLE, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
+    accent_amber, accent_cyan, accent_emerald, accent_purple, bg_elevated, border_subtle,
+    text_muted, text_primary,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +42,8 @@ pub struct ReGenreViewState {
     pub min_confidence: f32,
     pub force_reanalyze: bool,
     pub filter: ReGenreFilter,
+    pub search: String,
+    pub focus_search_requested: bool,
     pub override_target_proposal_id: Option<i64>,
     pub override_genre_input: String,
     pub override_just_opened: bool,
@@ -54,6 +56,8 @@ impl Default for ReGenreViewState {
             min_confidence: 0.30,
             force_reanalyze: false,
             filter: ReGenreFilter::Pending,
+            search: String::new(),
+            focus_search_requested: false,
             override_target_proposal_id: None,
             override_genre_input: String::new(),
             override_just_opened: false,
@@ -91,15 +95,15 @@ pub fn render_regene_tab(
                     RichText::new("Re-genre Lab")
                         .size(17.0)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 if in_place {
-                    status_pill(ui, "🔒 In-Place: Files stay in place", ACCENT_EMERALD);
+                    status_pill(ui, "🔒 In-Place: Files stay in place", accent_emerald());
                 }
                 if model_installed {
-                    status_pill(ui, "✓ Discogs-EffNet400 Ready (Local ONNX)", ACCENT_EMERALD);
+                    status_pill(ui, "✓ Discogs-EffNet400 Ready (Local ONNX)", accent_emerald());
                 } else {
-                    status_pill(ui, "Model Not Downloaded (~18 MB)", ACCENT_AMBER);
+                    status_pill(ui, "Model Not Downloaded (~18 MB)", accent_amber());
                 }
             },
             |ui| {
@@ -109,7 +113,7 @@ pub fn render_regene_tab(
                             .button(
                                 RichText::new("⬇ Download Discogs-EffNet Model (~18 MB)")
                                     .strong()
-                                    .color(ACCENT_CYAN),
+                                    .color(accent_cyan()),
                             )
                             .clicked()
                         {
@@ -122,7 +126,7 @@ pub fn render_regene_tab(
                             .button(
                                 RichText::new("▶ Analyze Tracks")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(accent_emerald()),
                             )
                             .clicked()
                         {
@@ -151,7 +155,7 @@ pub fn render_regene_tab(
                     "Re-genre Lab analyzes your MP3/WAV/FLAC/AIFF/M4A audio locally using Essentia's Discogs-EffNet400 neural classifier (400 music styles, pure Rust, zero cloud uploads). Download the model once to enable audio analysis.",
                 )
                 .size(12.0)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -168,8 +172,9 @@ pub fn render_regene_tab(
                         "UNKNOWN Folder Only".to_string()
                     },
                     ReGenreScope::Genre(g) => format!("Genre: {g}"),
+                    ReGenreScope::TrackIds(ids) => format!("{} Selected Track(s)", ids.len()),
                 };
-                ui.label(RichText::new("Scope:").color(TEXT_MUTED));
+                ui.label(RichText::new("Scope:").color(text_muted()));
                 egui::ComboBox::from_id_salt("regene_scope_combo")
                     .selected_text(scope_text)
                     .width(200.0)
@@ -208,7 +213,7 @@ pub fn render_regene_tab(
 
                 ui.separator();
 
-                ui.label(RichText::new("Min confidence:").color(TEXT_MUTED));
+                ui.label(RichText::new("Min confidence:").color(text_muted()));
                 let mut pct = (state.min_confidence * 100.0).round();
                 if ui
                     .add(egui::Slider::new(&mut pct, 10.0..=95.0).suffix("%"))
@@ -247,7 +252,7 @@ pub fn render_regene_tab(
                     (format!("Applied ({})", counts.applied), ReGenreFilter::Applied),
                     (format!("Matched ({})", counts.matched), ReGenreFilter::Matched),
                 ] {
-                    if styled_tab_button(ui, state.filter == f, &label, TEXT_PRIMARY).clicked() {
+                    if styled_tab_button(ui, state.filter == f, &label, text_primary()).clicked() {
                         state.filter = f;
                         filter_changed = true;
                     }
@@ -280,7 +285,7 @@ pub fn render_regene_tab(
                             "Rewrites embedded audio genre tags and moves approved tracks to their new genre folders"
                         };
                         if ui
-                            .button(RichText::new(apply_lbl).strong().color(ACCENT_EMERALD))
+                            .button(RichText::new(apply_lbl).strong().color(accent_emerald()))
                             .on_hover_text(apply_tip)
                             .clicked()
                         {
@@ -314,29 +319,67 @@ pub fn render_regene_tab(
             audio.stop();
             engine.send(EngineCommand::ApplyApprovedReGenre);
         }
+
+        ui.add_space(5.0);
+        prominent_search_bar(
+            ui,
+            "regene_search",
+            &mut state.search,
+            "Search proposals by track, artist, title or genre… (F3)",
+            &mut state.focus_search_requested,
+            240.0,
+            380.0,
+        );
     });
 
     ui.add_space(6.0);
 
+    let search_needle = state.search.trim().to_ascii_lowercase();
+    let filtered_proposals: Vec<&ReGenreProposalRow> = proposals
+        .iter()
+        .filter(|p| {
+            if search_needle.is_empty() {
+                return true;
+            }
+            p.file_name.to_ascii_lowercase().contains(&search_needle)
+                || p.artist
+                    .as_deref()
+                    .is_some_and(|a| a.to_ascii_lowercase().contains(&search_needle))
+                || p.title
+                    .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(&search_needle))
+                || p.current_genre.to_ascii_lowercase().contains(&search_needle)
+                || p.proposed_genre.to_ascii_lowercase().contains(&search_needle)
+                || p.runner_ups
+                    .iter()
+                    .any(|r| r.genre.to_ascii_lowercase().contains(&search_needle))
+        })
+        .collect();
+
     // 3. Proposal Review Table
-    if proposals.is_empty() {
+    if filtered_proposals.is_empty() {
         card_frame().show(ui, |ui| {
-            let msg = match state.filter {
-                ReGenreFilter::Pending => {
-                    if model_installed {
-                        "No pending genre mismatch proposals. Click 'Analyze Tracks' to scan your library."
-                    } else {
-                        "Download the Discogs-EffNet400 model above to analyze your tracks."
+            let msg = if !proposals.is_empty() && !search_needle.is_empty() {
+                "No Re-genre proposals match your search.".to_string()
+            } else {
+                match state.filter {
+                    ReGenreFilter::Pending => {
+                        if model_installed {
+                            "No pending genre mismatch proposals. Click 'Analyze Tracks' to scan your library."
+                        } else {
+                            "Download the Discogs-EffNet400 model above to analyze your tracks."
+                        }
                     }
+                    ReGenreFilter::Approved => {
+                        "No approved proposals queued. Approve or override pending proposals, then click 'Apply Approved Changes'."
+                    }
+                    ReGenreFilter::Kept => "No proposals marked as Kept Original.",
+                    ReGenreFilter::Applied => "No Re-genre changes have been applied yet.",
+                    ReGenreFilter::Matched => "No tracks confirmed matching yet.",
                 }
-                ReGenreFilter::Approved => {
-                    "No approved proposals queued. Approve or override pending proposals, then click 'Apply Approved Changes'."
-                }
-                ReGenreFilter::Kept => "No proposals marked as Kept Original.",
-                ReGenreFilter::Applied => "No Re-genre changes have been applied yet.",
-                ReGenreFilter::Matched => "No tracks confirmed matching yet.",
+                .to_string()
             };
-            ui.label(RichText::new(msg).color(TEXT_MUTED));
+            ui.label(RichText::new(msg).color(text_muted()));
         });
         return filter_changed;
     }
@@ -373,8 +416,8 @@ pub fn render_regene_tab(
                         });
                     })
                     .body(|body| {
-                        body.rows(30.0, proposals.len(), |mut row| {
-                            let p = &proposals[row.index()];
+                        body.rows(30.0, filtered_proposals.len(), |mut row| {
+                            let p = filtered_proposals[row.index()];
                             let is_playing_row = audio.current_track_id() == Some(p.track_id);
 
                     row.col(|ui| {
@@ -387,9 +430,9 @@ pub fn render_regene_tab(
                             let track_text = if is_playing_row {
                                 RichText::new(format!("🔊 {label}"))
                                     .strong()
-                                    .color(ACCENT_EMERALD)
+                                    .color(accent_emerald())
                             } else {
-                                RichText::new(&label).color(TEXT_PRIMARY)
+                                RichText::new(&label).color(text_primary())
                             };
 
                             let resp = ui
@@ -410,50 +453,16 @@ pub fn render_regene_tab(
                             }
 
                             if is_playing_row {
-                                ui.add_space(6.0);
-                                let pause_icon = if audio.is_paused() { "▶" } else { "||" };
-                                if ui.small_button(pause_icon).clicked() {
-                                    audio.toggle_pause();
-                                }
-
-                                let total_secs = audio.total_duration().as_secs_f64().max(0.1);
-                                let mut pos_secs =
-                                    audio.position().as_secs_f64().clamp(0.0, total_secs);
-
-                                ui.push_id(p.id, |ui| {
-                                    ui.style_mut().spacing.slider_width = 160.0;
-                                    let slider = ui.add(
-                                        egui::Slider::new(&mut pos_secs, 0.0..=total_secs)
-                                            .show_value(false),
-                                    );
-                                    if slider.changed() {
-                                        audio.seek(Duration::from_secs_f64(pos_secs));
-                                    }
-                                });
-
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} / {}",
-                                        format_mm_ss(pos_secs),
-                                        format_mm_ss(total_secs)
-                                    ))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(ACCENT_CYAN),
-                                );
-
-                                if !audio.is_paused() {
-                                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                                }
+                                render_inline_scrubber(ui, ("regene_scrub", p.id), 160.0, audio);
                             }
                         });
                     });
 
                     row.col(|ui| {
                         let color = if p.current_genre == "UNKNOWN" {
-                            ACCENT_AMBER
+                            accent_amber()
                         } else {
-                            TEXT_MUTED
+                            text_muted()
                         };
                         ui.label(RichText::new(&p.current_genre).color(color));
                     });
@@ -478,21 +487,21 @@ pub fn render_regene_tab(
                             ui.label(
                                 RichText::new(target_label)
                                     .strong()
-                                    .color(ACCENT_PURPLE),
+                                    .color(accent_purple()),
                             );
                             if !runner_text.is_empty() {
-                                ui.label(RichText::new(runner_text).size(10.5).color(TEXT_MUTED));
+                                ui.label(RichText::new(runner_text).size(10.5).color(text_muted()));
                             }
                         });
                     });
 
                     row.col(|ui| {
                         let conf_color = if p.confidence >= 0.65 {
-                            ACCENT_EMERALD
+                            accent_emerald()
                         } else if p.confidence >= 0.40 {
-                            ACCENT_CYAN
+                            accent_cyan()
                         } else {
-                            ACCENT_AMBER
+                            accent_amber()
                         };
                         ui.add(
                             ProgressBar::new(p.confidence.clamp(0.0, 1.0))
@@ -506,10 +515,10 @@ pub fn render_regene_tab(
                     row.col(|ui| {
                         match &p.decision {
                             ReGenreDecision::Applied => {
-                                status_pill(ui, "Applied", ACCENT_EMERALD);
+                                status_pill(ui, "Applied", accent_emerald());
                             }
                             ReGenreDecision::Matched => {
-                                status_pill(ui, "Matched", ACCENT_CYAN);
+                                status_pill(ui, "Matched", accent_cyan());
                             }
                             _ => {
                                 let is_approved = matches!(
@@ -518,7 +527,7 @@ pub fn render_regene_tab(
                                 );
                                 if !is_approved
                                     && ui
-                                        .small_button(RichText::new("Approve").color(ACCENT_EMERALD))
+                                        .small_button(RichText::new("Approve").color(accent_emerald()))
                                         .clicked()
                                 {
                                     engine.send(EngineCommand::SetReGenreDecision {
@@ -527,7 +536,7 @@ pub fn render_regene_tab(
                                     });
                                 }
                                 if ui
-                                    .small_button(RichText::new("Override…").color(ACCENT_CYAN))
+                                    .small_button(RichText::new("Override…").color(accent_cyan()))
                                     .clicked()
                                 {
                                     state.override_target_proposal_id = Some(p.id);
@@ -603,8 +612,8 @@ pub fn render_regene_tab(
                     && !state.override_genre_input.trim().is_empty();
 
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .rounding(egui::Rounding::same(6.0))
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
@@ -624,7 +633,7 @@ pub fn render_regene_tab(
                             ui.label(
                                 RichText::new(hint_msg)
                                     .size(11.5)
-                                    .color(ACCENT_AMBER),
+                                    .color(accent_amber()),
                             );
                         } else {
                             ScrollArea::vertical()
@@ -670,11 +679,4 @@ pub fn render_regene_tab(
     }
 
     filter_changed
-}
-
-fn format_mm_ss(secs: f64) -> String {
-    let total = secs.max(0.0).round() as u64;
-    let m = total / 60;
-    let s = total % 60;
-    format!("{m:02}:{s:02}")
 }

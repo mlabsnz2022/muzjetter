@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::time::Duration;
 
 use egui::{RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -10,11 +9,12 @@ use muz_core::{
     GenreEngine, LibraryColumn, TagEditPatch, TagFieldEdit, TrackFilter, TrackRecord, TrackStatus,
 };
 
-use crate::audio::AudioPlayer;
+use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    card_frame, format_bytes, responsive_split_bar, status_pill, styled_tab_button,
-    toolbar_wrapped, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED,
-    BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    card_frame, format_bytes, prominent_search_bar, responsive_split_bar, status_pill,
+    styled_tab_button, toolbar_wrapped, accent_amber, accent_cyan, accent_emerald, accent_pink,
+    accent_purple, accent_red, bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent,
+    text_primary,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -103,6 +103,8 @@ pub struct LibraryRenderOutcome {
     pub config_changed: bool,
     pub add_to_playlist_ids: Vec<i64>,
     pub toggle_playlist_panel: bool,
+    pub analyze_genre_track_ids: Vec<i64>,
+    pub analyze_ai_track_ids: Vec<i64>,
 }
 
 pub struct TrackContextMenu {
@@ -182,7 +184,7 @@ pub fn render_library(
                     ]
                 };
                 for &(label, f) in filters {
-                    if styled_tab_button(ui, state.filter == f, label, TEXT_PRIMARY).clicked() {
+                    if styled_tab_button(ui, state.filter == f, label, text_primary()).clicked() {
                         state.filter = f;
                         outcome.query_changed = true;
                     }
@@ -190,32 +192,28 @@ pub fn render_library(
 
                 ui.separator();
 
-                ui.label(RichText::new("Search:").color(TEXT_MUTED));
-                let search_w = ui.available_width().clamp(140.0, 210.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut state.search)
-                        .hint_text("Filename, artist, title, genre…  (/ or Ctrl+F)")
-                        .desired_width(search_w),
-                );
-                if state.focus_search_requested {
-                    resp.request_focus();
-                    state.focus_search_requested = false;
-                }
-                if resp.changed() {
+                if prominent_search_bar(
+                    ui,
+                    "library_search",
+                    &mut state.search,
+                    "Search tracks, artist, title, genre… (F3)",
+                    &mut state.focus_search_requested,
+                    240.0,
+                    380.0,
+                )
+                .changed
+                {
                     outcome.query_changed = true;
-                }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    resp.surrender_focus();
                 }
             },
             |ui| {
                 if hide_loops {
-                    status_pill(ui, "LOOPS hidden (Settings)", ACCENT_AMBER);
+                    status_pill(ui, "LOOPS hidden (Settings)", accent_amber());
                 }
                 ui.label(
                     RichText::new(format!("Showing {shown_count} track(s)"))
                         .size(12.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 ui.add_enabled_ui(!is_rescanning_db, |ui| {
                     let btn_label = if is_rescanning_db {
@@ -224,7 +222,7 @@ pub fn render_library(
                         "↻ Rescan DB"
                     };
                     if ui
-                        .button(RichText::new(btn_label).color(ACCENT_CYAN))
+                        .button(RichText::new(btn_label).color(accent_cyan()))
                         .on_hover_text(
                             "Verify all database track references on disk, remove missing files, and index any new files in the output folder",
                         )
@@ -238,7 +236,7 @@ pub fn render_library(
                 } else {
                     "🎧 Set Builder"
                 };
-                if styled_tab_button(ui, playlist_panel_visible, set_btn_label, ACCENT_CYAN)
+                if styled_tab_button(ui, playlist_panel_visible, set_btn_label, accent_cyan())
                     .on_hover_text("Toggle the Set / Playlist Builder panel on the right")
                     .clicked()
                 {
@@ -263,7 +261,7 @@ pub fn render_library(
                 ui.label(
                     RichText::new("Genres:")
                         .size(11.5)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
 
                 for pill_genre in &quick_pills {
@@ -282,7 +280,7 @@ pub fn render_library(
                             RichText::new(&label)
                                 .size(11.5)
                                 .strong()
-                                .color(TEXT_ON_ACCENT),
+                                .color(text_on_accent()),
                         )
                         .fill(col)
                         .stroke(egui::Stroke::new(1.0_f32, col))
@@ -361,7 +359,7 @@ pub fn render_library(
                                 RichText::new(format!("{extra_g} ✕"))
                                     .size(11.5)
                                     .strong()
-                                    .color(TEXT_ON_ACCENT),
+                                    .color(text_on_accent()),
                             )
                             .fill(col)
                             .rounding(egui::Rounding::same(12.0))
@@ -388,16 +386,16 @@ pub fn render_library(
                             RichText::new("Exclude: ON")
                                 .size(11.5)
                                 .strong()
-                                .color(TEXT_ON_ACCENT),
+                                .color(text_on_accent()),
                         )
-                        .fill(ACCENT_AMBER)
+                        .fill(accent_amber())
                         .rounding(egui::Rounding::same(10.0))
                         .wrap_mode(egui::TextWrapMode::Extend)
                     } else {
                         egui::Button::new(
-                            RichText::new("Exclude").size(11.5).color(TEXT_MUTED),
+                            RichText::new("Exclude").size(11.5).color(text_muted()),
                         )
-                        .fill(BG_ELEVATED)
+                        .fill(bg_elevated())
                         .rounding(egui::Rounding::same(10.0))
                         .wrap_mode(egui::TextWrapMode::Extend)
                     };
@@ -413,7 +411,7 @@ pub fn render_library(
 
                 if (!state.genre_filters.is_empty() || !state.search.trim().is_empty())
                     && ui
-                        .small_button(RichText::new("✕ Clear Filters").color(ACCENT_RED))
+                        .small_button(RichText::new("✕ Clear Filters").color(accent_red()))
                         .clicked()
                 {
                     state.genre_filters.clear();
@@ -430,7 +428,7 @@ pub fn render_library(
     if tracks.is_empty() {
         state.selection.retain_visible(&[]);
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new("No tracks match the current filter.").color(TEXT_MUTED));
+            ui.label(RichText::new("No tracks match the current filter.").color(text_muted()));
         });
         render_more_genres_window(ui.ctx(), config, library_genres, state, &mut outcome);
         return outcome;
@@ -686,13 +684,13 @@ pub fn render_library(
                         format_bytes(selected_bytes)
                     ))
                     .strong()
-                    .color(ACCENT_CYAN),
+                    .color(accent_cyan()),
                 );
                 if !state.selection.highlighted_ids.is_empty() {
                     status_pill(
                         ui,
                         &format!("{} highlighted", state.selection.highlighted_ids.len()),
-                        TEXT_MUTED,
+                        text_muted(),
                     );
                 }
 
@@ -732,7 +730,7 @@ pub fn render_library(
                         .button(
                             RichText::new(assign_lbl)
                                 .strong()
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                         )
                         .on_hover_text(assign_tip)
                         .clicked()
@@ -744,7 +742,7 @@ pub fn render_library(
                         .button(
                             RichText::new("🏷 Edit Tags…")
                                 .strong()
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .on_hover_text("Edit Genre, Artist, Title, Album, BPM, Key & Comment in place (E)")
                         .clicked()
@@ -756,7 +754,7 @@ pub fn render_library(
                         .button(
                             RichText::new("+ Add to Set")
                                 .strong()
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .on_hover_text(format!(
                             "Add checked tracks (in current order) to set \"{active_playlist_name}\" (P)"
@@ -770,7 +768,7 @@ pub fn render_library(
                         .button(
                             RichText::new("Move Selected to Recycle Bin")
                                 .strong()
-                                .color(ACCENT_AMBER),
+                                .color(accent_amber()),
                         )
                         .clicked()
                     {
@@ -778,7 +776,7 @@ pub fn render_library(
                     }
 
                     if ui
-                        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+                        .button(RichText::new("Delete Permanently…").color(accent_red()))
                         .clicked()
                     {
                         confirm_permanent = true;
@@ -941,9 +939,9 @@ pub fn render_library(
                                 let track_text = if is_playing_row {
                                     RichText::new(format!("🔊 {label}"))
                                         .strong()
-                                        .color(ACCENT_EMERALD)
+                                        .color(accent_emerald())
                                 } else {
-                                    RichText::new(&label).color(TEXT_PRIMARY)
+                                    RichText::new(&label).color(text_primary())
                                 };
 
                                 let resp = ui
@@ -987,55 +985,10 @@ pub fn render_library(
                                     label_secondary = true;
                                 }
 
-                                if is_playing_row {
-                                    ui.add_space(6.0);
-                                    let pause_icon = if audio.is_paused() { "▶" } else { "||" };
-                                    if ui
-                                        .small_button(pause_icon)
-                                        .on_hover_text(if audio.is_paused() {
-                                            "Resume"
-                                        } else {
-                                            "Pause"
-                                        })
-                                        .clicked()
-                                    {
-                                        audio.toggle_pause();
-                                        row_click_handled = true;
-                                    }
-
-                                    let total_secs =
-                                        audio.total_duration().as_secs_f64().max(0.1);
-                                    let mut pos_secs =
-                                        audio.position().as_secs_f64().clamp(0.0, total_secs);
-
-                                    ui.push_id(t.id, |ui| {
-                                        ui.style_mut().spacing.slider_width = 180.0;
-                                        let slider = ui.add(
-                                            egui::Slider::new(&mut pos_secs, 0.0..=total_secs)
-                                                .show_value(false),
-                                        );
-                                        if slider.changed() {
-                                            audio.seek(Duration::from_secs_f64(pos_secs));
-                                        }
-                                        if slider.clicked() || slider.dragged() {
-                                            row_click_handled = true;
-                                        }
-                                    });
-
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} / {}",
-                                            format_mm_ss(pos_secs),
-                                            format_mm_ss(total_secs)
-                                        ))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(ACCENT_CYAN),
-                                    );
-
-                                    if !audio.is_paused() {
-                                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                                    }
+                                if is_playing_row
+                                    && render_inline_scrubber(ui, ("lib_scrub", t.id), 180.0, audio)
+                                {
+                                    row_click_handled = true;
                                 }
                             });
                         });
@@ -1052,9 +1005,9 @@ pub fn render_library(
                                     row.col(|ui| {
                                         let txt = format_bpm(t.bpm);
                                         let color = if t.bpm.is_some() {
-                                            TEXT_PRIMARY
+                                            text_primary()
                                         } else {
-                                            TEXT_MUTED
+                                            text_muted()
                                         };
                                         ui.label(RichText::new(txt).monospace().color(color));
                                     });
@@ -1067,8 +1020,8 @@ pub fn render_library(
                                             .map(str::trim)
                                             .filter(|s| !s.is_empty());
                                         let (label, color) = match key_text {
-                                            Some(k) => (k, ACCENT_CYAN),
-                                            None => ("-", TEXT_MUTED),
+                                            Some(k) => (k, accent_cyan()),
+                                            None => ("-", text_muted()),
                                         };
                                         ui.label(RichText::new(label).monospace().size(11.5).color(color));
                                     });
@@ -1077,9 +1030,9 @@ pub fn render_library(
                                     row.col(|ui| {
                                         let txt = format_duration_col(t.duration_secs);
                                         let color = if t.duration_secs.is_some() {
-                                            TEXT_PRIMARY
+                                            text_primary()
                                         } else {
-                                            TEXT_MUTED
+                                            text_muted()
                                         };
                                         ui.label(RichText::new(txt).monospace().color(color));
                                     });
@@ -1092,9 +1045,9 @@ pub fn render_library(
                                             "wav" | "flac" | "aiff" | "aif"
                                         );
                                         let color = if is_lossless {
-                                            ACCENT_CYAN
+                                            accent_cyan()
                                         } else {
-                                            TEXT_MUTED
+                                            text_muted()
                                         };
                                         ui.label(
                                             RichText::new(ext_upper)
@@ -1112,8 +1065,8 @@ pub fn render_library(
                                             .map(str::trim)
                                             .filter(|s| !s.is_empty());
                                         let (label, color) = match album_text {
-                                            Some(a) => (a, TEXT_PRIMARY),
-                                            None => ("-", TEXT_MUTED),
+                                            Some(a) => (a, text_primary()),
+                                            None => ("-", text_muted()),
                                         };
                                         ui.label(RichText::new(label).size(11.5).color(color));
                                     });
@@ -1126,8 +1079,8 @@ pub fn render_library(
                                             .map(str::trim)
                                             .filter(|s| !s.is_empty());
                                         let (label, color) = match cmt {
-                                            Some(c) => (c, TEXT_PRIMARY),
-                                            None => ("-", TEXT_MUTED),
+                                            Some(c) => (c, text_primary()),
+                                            None => ("-", text_muted()),
                                         };
                                         ui.label(RichText::new(label).size(11.5).color(color))
                                             .on_hover_text(cmt.unwrap_or(""));
@@ -1137,9 +1090,9 @@ pub fn render_library(
                                     row.col(|ui| {
                                         let folder_name = track_folder_name(t);
                                         let color = if folder_name == "-" {
-                                            TEXT_MUTED
+                                            text_muted()
                                         } else {
-                                            TEXT_PRIMARY
+                                            text_primary()
                                         };
                                         ui.label(RichText::new(folder_name).size(11.5).color(color))
                                             .on_hover_text(&t.file_path);
@@ -1150,7 +1103,7 @@ pub fn render_library(
                                         ui.label(
                                             RichText::new(&t.genre_source)
                                                 .size(11.5)
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                         );
                                     });
                                 }
@@ -1165,7 +1118,7 @@ pub fn render_library(
                                             RichText::new(format_date_added(&t.processed_at))
                                                 .monospace()
                                                 .size(11.5)
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                         )
                                         .on_hover_text(&t.processed_at);
                                     });
@@ -1175,26 +1128,26 @@ pub fn render_library(
                                         let (lbl, col) = match t.status {
                                             TrackStatus::Sorted => (
                                                 if in_place { "Tagged" } else { "Sorted" },
-                                                ACCENT_EMERALD,
+                                                accent_emerald(),
                                             ),
                                             TrackStatus::Unknown => (
                                                 if in_place { "Untagged" } else { "UNKNOWN" },
-                                                ACCENT_AMBER,
+                                                accent_amber(),
                                             ),
-                                            TrackStatus::Dupe => ("DUPES", ACCENT_PURPLE),
+                                            TrackStatus::Dupe => ("DUPES", accent_purple()),
                                         };
                                         status_pill(ui, lbl, col);
                                         if let Some(&(verdict, prob)) = ai_badges.get(&t.id) {
                                             let (ai_lbl, ai_col) = match verdict {
                                                 AiVerdict::LikelyAi => {
-                                                    (format!("AI {:.0}%", prob * 100.0), ACCENT_RED)
+                                                    (format!("AI {:.0}%", prob * 100.0), accent_red())
                                                 }
                                                 AiVerdict::Uncertain => (
                                                     format!("AI? {:.0}%", prob * 100.0),
-                                                    ACCENT_AMBER,
+                                                    accent_amber(),
                                                 ),
                                                 AiVerdict::LikelyHuman => {
-                                                    ("Human".to_string(), TEXT_MUTED)
+                                                    ("Human".to_string(), text_muted())
                                                 }
                                             };
                                             ui.add_space(4.0);
@@ -1304,16 +1257,16 @@ pub fn render_library(
                         ids.len()
                     ))
                     .strong()
-                    .color(ACCENT_RED),
+                    .color(accent_red()),
                 );
                 ui.label(
                     RichText::new("This removes the audio files from disk (bypassing the Recycle Bin) and cannot be undone.")
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .button(RichText::new("Yes, Delete Permanently").color(ACCENT_RED))
+                        .button(RichText::new("Yes, Delete Permanently").color(accent_red()))
                         .clicked()
                     {
                         if let Some(playing_id) = audio.current_track_id() {
@@ -1382,7 +1335,7 @@ pub fn render_library(
                                 "Write Genre tag directly into {target_count} selected tracks (0 files moved):"
                             ))
                             .strong()
-                            .color(ACCENT_EMERALD),
+                            .color(accent_emerald()),
                         );
                     }
                 } else if target_count == 1 {
@@ -1393,7 +1346,7 @@ pub fn render_library(
                             "Enter or pick a destination genre folder for {target_count} selected tracks:"
                         ))
                         .strong()
-                        .color(ACCENT_CYAN),
+                        .color(accent_cyan()),
                     );
                 }
 
@@ -1413,8 +1366,8 @@ pub fn render_library(
 
                 // Live auto-populated genre suggestions dropdown
                 egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                     .rounding(egui::Rounding::same(6.0))
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
@@ -1434,7 +1387,7 @@ pub fn render_library(
                             ui.label(
                                 RichText::new(hint_msg)
                                     .size(11.5)
-                                    .color(ACCENT_AMBER),
+                                    .color(accent_amber()),
                             );
                         } else {
                             ScrollArea::vertical()
@@ -1470,7 +1423,7 @@ pub fn render_library(
                                 ui.label(
                                     RichText::new(or_msg)
                                         .size(11.0)
-                                        .color(TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
                             }
                         }
@@ -1766,7 +1719,7 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
                 ("G", "Assign / update Genre on selected / focused tracks"),
                 ("E", "Edit embedded tags in place (Genre, Artist, Title, Album, BPM, Key, Comment)"),
                 ("Delete", "Move selected / focused tracks to Recycle Bin"),
-                ("Ctrl+F or /", "Focus search box"),
+                ("F3 / Ctrl+F or /", "Focus search box & replace existing text"),
                 ("Ctrl+A / Esc", "Tick all visible / Clear row highlight"),
                 ("Right-Click row", "Live type-to-filter genre menu & actions"),
             ];
@@ -1775,8 +1728,8 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
                 .spacing([16.0, 6.0])
                 .show(ui, |ui| {
                     for (k, desc) in rows {
-                        ui.label(RichText::new(k).monospace().strong().color(ACCENT_CYAN));
-                        ui.label(RichText::new(desc).color(TEXT_PRIMARY));
+                        ui.label(RichText::new(k).monospace().strong().color(accent_cyan()));
+                        ui.label(RichText::new(desc).color(text_primary()));
                         ui.end_row();
                     }
                 });
@@ -1822,8 +1775,8 @@ fn render_track_context_menu(
         .constrain(true)
         .show(ctx, |ui| {
             egui::Frame::none()
-                .fill(BG_SURFACE)
-                .stroke(egui::Stroke::new(1.5_f32, ACCENT_CYAN))
+                .fill(bg_surface())
+                .stroke(egui::Stroke::new(1.5_f32, accent_cyan()))
                 .rounding(egui::Rounding::same(8.0))
                 .inner_margin(egui::Margin::same(10.0))
                 .shadow(egui::epaint::Shadow {
@@ -1839,7 +1792,7 @@ fn render_track_context_menu(
                     } else {
                         format!("{} selected tracks", menu.target_ids.len())
                     };
-                    ui.label(RichText::new(header_lbl).strong().size(12.5).color(ACCENT_CYAN));
+                    ui.label(RichText::new(header_lbl).strong().size(12.5).color(accent_cyan()));
                     ui.add_space(4.0);
 
                     let filter_resp = ui.add(
@@ -1890,8 +1843,8 @@ fn render_track_context_menu(
 
                     ui.add_space(3.0);
                     egui::Frame::none()
-                        .fill(BG_ELEVATED)
-                        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .fill(bg_elevated())
+                        .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                         .rounding(egui::Rounding::same(6.0))
                         .inner_margin(egui::Margin::same(4.0))
                         .show(ui, |ui| {
@@ -1899,7 +1852,7 @@ fn render_track_context_menu(
                             if filtered.is_empty() {
                                 let custom = menu.genre_input.trim();
                                 if custom.is_empty() {
-                                    ui.label(RichText::new("No genres available").color(TEXT_MUTED));
+                                    ui.label(RichText::new("No genres available").color(text_muted()));
                                 } else {
                                     let custom_btn_lbl = if in_place {
                                         format!("+ Write Tag '{custom}'")
@@ -1910,7 +1863,7 @@ fn render_track_context_menu(
                                         .button(
                                             RichText::new(custom_btn_lbl)
                                                 .strong()
-                                                .color(ACCENT_EMERALD),
+                                                .color(accent_emerald()),
                                         )
                                         .clicked()
                                     {
@@ -1972,7 +1925,7 @@ fn render_track_context_menu(
                     if ui
                         .selectable_label(
                             false,
-                            RichText::new("🏷 Edit All Tags… (E)").color(ACCENT_CYAN),
+                            RichText::new("🏷 Edit All Tags… (E)").color(accent_cyan()),
                         )
                         .clicked()
                     {
@@ -1984,7 +1937,7 @@ fn render_track_context_menu(
                         .selectable_label(
                             false,
                             RichText::new(format!("🎧 Add to Set ({active_playlist_name})"))
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .clicked()
                     {
@@ -2020,11 +1973,43 @@ fn render_track_context_menu(
                         ctx.copy_text(menu.primary_path.clone());
                         close_menu = true;
                     }
+                    ui.separator();
+                    let analyze_genre_lbl = if menu.target_ids.len() > 1 {
+                        format!("🔬 Analyze Genre ({} tracks)", menu.target_ids.len())
+                    } else {
+                        "🔬 Analyze Genre".to_string()
+                    };
+                    if ui
+                        .selectable_label(
+                            false,
+                            RichText::new(analyze_genre_lbl).color(accent_purple()),
+                        )
+                        .clicked()
+                    {
+                        outcome.analyze_genre_track_ids = menu.target_ids.clone();
+                        close_menu = true;
+                    }
+                    let analyze_ai_lbl = if menu.target_ids.len() > 1 {
+                        format!("🤖 Analyze for AI ({} tracks)", menu.target_ids.len())
+                    } else {
+                        "🤖 Analyze for AI".to_string()
+                    };
+                    if ui
+                        .selectable_label(
+                            false,
+                            RichText::new(analyze_ai_lbl).color(accent_pink()),
+                        )
+                        .clicked()
+                    {
+                        outcome.analyze_ai_track_ids = menu.target_ids.clone();
+                        close_menu = true;
+                    }
+                    ui.separator();
                     if in_place {
                         if ui
                             .selectable_label(
                                 false,
-                                RichText::new("🤖 Tag Comment [AI?]").color(ACCENT_PURPLE),
+                                RichText::new("🤖 Tag Comment [AI?]").color(accent_purple()),
                             )
                             .clicked()
                         {
@@ -2045,7 +2030,7 @@ fn render_track_context_menu(
                         && ui
                             .selectable_label(
                                 false,
-                                RichText::new("🤖 Move to AI_GENERATED").color(ACCENT_PURPLE),
+                                RichText::new("🤖 Move to AI_GENERATED").color(accent_purple()),
                             )
                             .clicked()
                     {
@@ -2065,7 +2050,7 @@ fn render_track_context_menu(
                     if ui
                         .selectable_label(
                             false,
-                            RichText::new("🗑 Move to Recycle Bin").color(ACCENT_AMBER),
+                            RichText::new("🗑 Move to Recycle Bin").color(accent_amber()),
                         )
                         .clicked()
                     {
@@ -2086,7 +2071,7 @@ fn render_track_context_menu(
                     if ui
                         .selectable_label(
                             false,
-                            RichText::new("Delete Permanently…").color(ACCENT_RED),
+                            RichText::new("Delete Permanently…").color(accent_red()),
                         )
                         .clicked()
                     {
@@ -2131,9 +2116,9 @@ fn render_header_cell(
     let text = if active {
         RichText::new(format!("{label}{arrow}"))
             .strong()
-            .color(ACCENT_CYAN)
+            .color(accent_cyan())
     } else {
-        RichText::new(label).strong().color(TEXT_PRIMARY)
+        RichText::new(label).strong().color(text_primary())
     };
 
     let hover_tip = if sort_col.is_some() {
@@ -2228,7 +2213,7 @@ fn render_column_header_menu(
         RichText::new("Visible Columns")
             .strong()
             .size(11.5)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
     );
     for &c in LibraryColumn::ALL {
         let mut visible = config.is_library_column_visible(c);
@@ -2432,10 +2417,6 @@ fn status_rank(status: TrackStatus) -> u8 {
     }
 }
 
-fn format_mm_ss(secs: f64) -> String {
-    format_duration_hms(secs)
-}
-
 fn track_folder_name(t: &TrackRecord) -> &str {
     Path::new(&t.file_path)
         .parent()
@@ -2572,16 +2553,16 @@ fn render_tag_editor_modal(
                     RichText::new(&ed.header_label)
                         .size(14.0)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
-                status_pill(ui, &ed.format_summary, ACCENT_CYAN);
+                status_pill(ui, &ed.format_summary, accent_cyan());
             });
-            ui.label(RichText::new(&ed.sample_path).size(11.0).color(TEXT_MUTED));
+            ui.label(RichText::new(&ed.sample_path).size(11.0).color(text_muted()));
             ui.add_space(4.0);
             status_pill(
                 ui,
                 "🔒 Files stay in place - artworks & Serato/Traktor cues are preserved",
-                ACCENT_EMERALD,
+                accent_emerald(),
             );
             if ed.is_bulk {
                 ui.add_space(3.0);
@@ -2590,7 +2571,7 @@ fn render_tag_editor_modal(
                         "Bulk Edit: tick a field to overwrite or clear it across all selected tracks. Unticked fields stay untouched per file.",
                     )
                     .size(11.5)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
                 );
             }
             ui.add_space(6.0);
@@ -2726,7 +2707,7 @@ fn render_tag_editor_modal(
                 ui.label(
                     RichText::new("Quick Genre Suggestions:")
                         .size(11.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -2750,7 +2731,7 @@ fn render_tag_editor_modal(
                 ui.label(
                     RichText::new("BPM must be a number between 30 and 300 (or leave blank to clear)")
                         .size(11.5)
-                        .color(ACCENT_RED),
+                        .color(accent_red()),
                 );
             }
 
@@ -2769,7 +2750,7 @@ fn render_tag_editor_modal(
                         .button(
                             RichText::new("✓ Save Tags In-Place")
                                 .strong()
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .clicked()
                     {

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use egui::{ProgressBar, RichText, Ui};
 use muz_core::{EngineCommand, EngineHandle, TaskKind, TaskProgress};
 
-use crate::theme::{card_frame, ACCENT_AMBER, ACCENT_CYAN, ACCENT_RED, TEXT_MUTED};
+use crate::theme::{card_frame, accent_amber, accent_cyan, accent_red, text_muted};
 
 pub fn render_active_tasks_drawer(
     ui: &mut Ui,
@@ -22,12 +22,12 @@ pub fn render_active_tasks_drawer(
                 RichText::new("Active Tasks")
                     .strong()
                     .size(14.0)
-                    .color(ACCENT_CYAN),
+                    .color(accent_cyan()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if (is_scanning || !tasks.is_empty())
                     && ui
-                        .button(RichText::new("Cancel Task").color(ACCENT_RED))
+                        .button(RichText::new("Cancel Task").color(accent_red()))
                         .clicked()
                 {
                     engine.send(EngineCommand::CancelCurrentPass);
@@ -40,8 +40,8 @@ pub fn render_active_tasks_drawer(
         for task in tasks.values() {
             ui.horizontal(|ui| {
                 let badge_color = match task.kind {
-                    TaskKind::WaitingForDownloads => ACCENT_AMBER,
-                    _ => ACCENT_CYAN,
+                    TaskKind::WaitingForDownloads => accent_amber(),
+                    _ => accent_cyan(),
                 };
                 ui.label(
                     RichText::new(task.kind.label())
@@ -53,14 +53,14 @@ pub fn render_active_tasks_drawer(
                     ui.label(
                         RichText::new(format!("({}/{})", task.completed, task.total))
                             .size(12.0)
-                            .color(TEXT_MUTED),
+                            .color(text_muted()),
                     );
                 }
                 if !task.current_item.is_empty() {
                     ui.label(
                         RichText::new(format!("• {}", task.current_item))
                             .size(12.0)
-                            .color(TEXT_MUTED),
+                            .color(text_muted()),
                     );
                 }
             });
@@ -73,7 +73,7 @@ pub fn render_active_tasks_drawer(
                         .desired_height(14.0),
                 );
             } else {
-                ui.label(RichText::new(&task.detail).size(11.5).color(TEXT_MUTED));
+                ui.label(RichText::new(&task.detail).size(11.5).color(text_muted()));
             }
             ui.add_space(2.0);
         }

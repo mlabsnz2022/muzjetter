@@ -3,35 +3,27 @@ use std::collections::BTreeMap;
 use egui::Color32;
 use muz_core::GenreCount;
 
-const GENRE_PALETTE: [Color32; 8] = [
-    Color32::from_rgb(34, 211, 238),  // Cyan
-    Color32::from_rgb(52, 211, 153),  // Emerald
-    Color32::from_rgb(167, 139, 250), // Purple
-    Color32::from_rgb(251, 191, 36),  // Amber
-    Color32::from_rgb(251, 113, 133), // Coral
-    Color32::from_rgb(56, 189, 248),  // Sky
-    Color32::from_rgb(163, 230, 53),  // Lime
-    Color32::from_rgb(129, 140, 248), // Indigo
-];
+use crate::theme::palette;
 
-/// Returns a stable dark-studio accent color for a genre name.
+/// Returns a stable theme-aware accent color for a genre name.
 pub fn genre_color(genre: &str) -> Color32 {
+    let p = palette();
     let lower = genre.trim().to_ascii_lowercase();
     if lower == "unknown" {
-        return Color32::from_rgb(251, 191, 36);
+        return p.accent_amber;
     }
     if lower == "dupes" {
-        return Color32::from_rgb(167, 139, 250);
+        return p.accent_purple;
     }
     if lower == "ai_generated" {
-        return Color32::from_rgb(248, 113, 113);
+        return p.accent_red;
     }
     let mut hash: u32 = 2166136261;
     for b in lower.as_bytes() {
         hash ^= *b as u32;
         hash = hash.wrapping_mul(16777619);
     }
-    GENRE_PALETTE[(hash as usize) % GENRE_PALETTE.len()]
+    p.genre_palette[(hash as usize) % p.genre_palette.len()]
 }
 
 /// Maps a flat disk genre folder name into a virtual UI Genre Family (without altering disk paths).
@@ -94,7 +86,7 @@ mod tests {
         let c1 = genre_color("Tech House");
         let c2 = genre_color("tech house");
         assert_eq!(c1, c2);
-        assert!(GENRE_PALETTE.contains(&c1));
+        assert!(palette().genre_palette.contains(&c1));
     }
 
     #[test]

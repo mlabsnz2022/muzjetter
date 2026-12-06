@@ -876,6 +876,24 @@ async fn run_engine_loop(
                             }
                         });
                     }
+                    EngineCommand::IgnoreAiDetections { track_ids } => {
+                        match db.ignore_ai_detections(&track_ids) {
+                            Ok(updated) => {
+                                let _ = db.log_activity(
+                                    "info",
+                                    "ai_ignored",
+                                    &format!("Ignored AI flag on {updated} track(s)"),
+                                    None,
+                                    None,
+                                    None,
+                                );
+                                emit(EngineEvent::CatalogChanged);
+                            }
+                            Err(err) => emit(EngineEvent::Error(format!(
+                                "Failed to ignore AI detections: {err}"
+                            ))),
+                        }
+                    }
                     EngineCommand::MoveTracksToAiFolder { track_ids } => {
                         if config.is_in_place_mode() {
                             emit(EngineEvent::Error(

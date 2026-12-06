@@ -1,13 +1,13 @@
-use egui::{RichText, ScrollArea, Ui};
+use egui::{Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{
-    config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, DedupeMode, EngineCommand,
-    EngineHandle, OutputSwitchBehavior, CURRENT_APP_VERSION,
+    config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode,
+    EngineCommand, EngineHandle, OutputSwitchBehavior, CURRENT_APP_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, responsive_split_bar, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
-    ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, palette_for, responsive_split_bar, status_pill, accent_amber, accent_cyan,
+    accent_emerald, accent_red, text_muted, text_primary,
 };
 use crate::views::help::{open_online_manual, open_pdf_manual, TourTrack};
 
@@ -57,10 +57,115 @@ pub fn render_settings(
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
+                    RichText::new("Appearance & Color Theme")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    status_pill(ui, config.theme.label(), accent_cyan());
+                });
+            });
+            ui.label(
+                RichText::new("Choose a studio palette (switches immediately, including daytime light gray and low-glare gray/pastel themes).")
+                    .size(12.0)
+                    .color(text_muted()),
+            );
+            ui.separator();
+
+            let cols = ((ui.available_width() / 245.0).floor() as usize).clamp(1, 4);
+            for (row_idx, row_themes) in AppTheme::ALL.chunks(cols).enumerate() {
+                if row_idx > 0 {
+                    ui.add_space(8.0);
+                }
+                ui.columns(cols, |columns| {
+                    for (idx, &t) in row_themes.iter().enumerate() {
+                        let col_ui = &mut columns[idx];
+                        let tp = palette_for(t);
+                        let selected = config.theme == t;
+                        let border_col = if selected {
+                            accent_cyan()
+                        } else {
+                            tp.border_subtle
+                        };
+                        let stroke_w = if selected { 2.0_f32 } else { 1.0_f32 };
+
+                        let card_resp = egui::Frame::none()
+                            .fill(tp.bg_surface)
+                            .stroke(Stroke::new(stroke_w, border_col))
+                            .rounding(Rounding::same(8.0))
+                            .inner_margin(Margin::same(9.0))
+                            .show(col_ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_min_height(64.0);
+                                ui.horizontal(|ui| {
+                                    for swatch in [
+                                        tp.bg_primary,
+                                        tp.bg_elevated,
+                                        tp.accent_cyan,
+                                        tp.accent_emerald,
+                                        tp.accent_amber,
+                                        tp.accent_purple,
+                                    ] {
+                                        let (srect, _) = ui.allocate_exact_size(
+                                            egui::vec2(14.0, 14.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().rect(
+                                            srect,
+                                            Rounding::same(3.0),
+                                            swatch,
+                                            Stroke::new(1.0_f32, tp.border_subtle),
+                                        );
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let kind_lbl = if t.is_light() { "Light" } else { "Dark" };
+                                            ui.label(
+                                                RichText::new(kind_lbl)
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(tp.accent_cyan),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(t.label())
+                                        .size(13.0)
+                                        .strong()
+                                        .color(tp.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new(t.subtitle())
+                                        .size(11.0)
+                                        .color(tp.text_muted),
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                        if card_resp.clicked() && !selected {
+                            config.theme = t;
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
                     RichText::new("Audio Playback")
                         .size(15.0)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Refresh Devices").clicked() {
@@ -123,7 +228,7 @@ pub fn render_settings(
                 RichText::new("Scanning & Download Safety")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
 
@@ -223,7 +328,7 @@ pub fn render_settings(
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .button(RichText::new("⚠ Review Safety Agreement").color(ACCENT_AMBER))
+                    .button(RichText::new("⚠ Review Safety Agreement").color(accent_amber()))
                     .clicked()
                 {
                     state.open_safety_modal_requested = true;
@@ -247,7 +352,7 @@ pub fn render_settings(
                 RichText::new("Output Libraries & Destination Switching")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
 
@@ -298,21 +403,21 @@ pub fn render_settings(
                             changed = true;
                         }
                         if is_active {
-                            status_pill(ui, "Active", ACCENT_EMERALD);
+                            status_pill(ui, "Active", accent_emerald());
                         }
                         status_pill(
                             ui,
                             profile.mode.label(),
                             if profile.mode.is_in_place() {
-                                ACCENT_EMERALD
+                                accent_emerald()
                             } else {
-                                ACCENT_CYAN
+                                accent_cyan()
                             },
                         );
                         ui.label(
                             RichText::new(profile.output_dir.display().to_string())
                                 .size(11.5)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                         if !is_active {
                             ui.add_enabled_ui(can_switch_library, |ui| {
@@ -321,7 +426,7 @@ pub fn render_settings(
                                 }
                             });
                             if ui
-                                .small_button(RichText::new("Forget").color(ACCENT_RED))
+                                .small_button(RichText::new("Forget").color(accent_red()))
                                 .on_hover_text("Remove profile from list (does not delete files on disk)")
                                 .clicked()
                             {
@@ -345,7 +450,7 @@ pub fn render_settings(
                     "Sorted music genres are saved under <Output>\\MUSIC\\<Genre>\\ so APPS, DUPES, ERRORED, LOOPS, SAMPLEPACKS, SETS, AI_GENERATED, and UNKNOWN stay neatly separated at the root.",
                 )
                 .size(11.5)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -359,7 +464,7 @@ pub fn render_settings(
                             RichText::new(format!(
                                 "📁 Tidy {legacy_root_genre_count} Legacy Genre Folder(s) into MUSIC\\"
                             ))
-                            .color(ACCENT_EMERALD),
+                            .color(accent_emerald()),
                         )
                         .on_hover_text(
                             "Move root-level genre folders into MUSIC\\ and update SQLite catalog paths cleanly",
@@ -370,7 +475,7 @@ pub fn render_settings(
                     }
                 });
                 if legacy_root_genre_count == 0 && config.output_dir.is_some() {
-                    status_pill(ui, "All genres inside MUSIC\\", ACCENT_EMERALD);
+                    status_pill(ui, "All genres inside MUSIC\\", accent_emerald());
                 }
             });
             }
@@ -383,7 +488,7 @@ pub fn render_settings(
                 RichText::new("Duplicate Detection & ZIP Cleanup")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
 
@@ -466,7 +571,7 @@ pub fn render_settings(
                 RichText::new("Disk Space Thresholds")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
 
@@ -499,7 +604,7 @@ pub fn render_settings(
                 RichText::new("Library Display")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
 
@@ -521,7 +626,7 @@ pub fn render_settings(
                 RichText::new("Library Database Maintenance")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
             ui.label(
@@ -529,7 +634,7 @@ pub fn render_settings(
                     "MuzJetter automatically verifies all track references in the database at startup, removes entries for files deleted outside the app, and indexes any audio files added directly to the output folder.",
                 )
                 .size(12.0)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
             ui.add_space(4.0);
             let mut rescan_clicked = false;
@@ -541,13 +646,13 @@ pub fn render_settings(
                     if let Some(ref out_dir) = config.output_dir {
                         ui.label(
                             RichText::new(format!("Output library: {}", out_dir.display()))
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                         );
                     } else {
                         ui.label(
                             RichText::new("Output folder not selected; rescan will still prune missing files from the database.")
                                 .size(12.0)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     }
                 },
@@ -559,7 +664,7 @@ pub fn render_settings(
                             "↻ Rescan Library Database Now"
                         };
                         if ui
-                            .button(RichText::new(label).color(ACCENT_EMERALD))
+                            .button(RichText::new(label).color(accent_emerald()))
                             .on_hover_text(
                                 "Check all track paths on disk, remove stale database entries for deleted files, and sync new files in the output folder",
                             )
@@ -582,7 +687,7 @@ pub fn render_settings(
                 RichText::new("Source Folder Scan History")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
             ui.label(
@@ -590,7 +695,7 @@ pub fn render_settings(
                     "Previously scanned audio files and ZIP archives are remembered per watch folder so subsequent scans and auto-scans ignore them and only process newly added or modified files.",
                 )
                 .size(12.0)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
             ui.add_space(4.0);
             if let Some(ref watch_dir) = config.watch_dir {
@@ -605,7 +710,7 @@ pub fn render_settings(
                                 "Tracked items for {}: {scanned_history_count}",
                                 watch_dir.display()
                             ))
-                            .color(ACCENT_CYAN),
+                            .color(accent_cyan()),
                         );
                     },
                     |ui| {
@@ -614,7 +719,7 @@ pub fn render_settings(
                             if ui
                                 .button(
                                     RichText::new("Reset Scan History for Current Folder")
-                                        .color(ACCENT_RED),
+                                        .color(accent_red()),
                                 )
                                 .on_hover_text(
                                     "Forget previously scanned source files/ZIPs in this watch folder so the next scan treats them as new",
@@ -635,7 +740,7 @@ pub fn render_settings(
                 ui.label(
                     RichText::new("Select a Watch Folder in the top bar to view or reset its scan history.")
                         .size(12.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
             }
         });
@@ -648,7 +753,7 @@ pub fn render_settings(
                     RichText::new("Genre Alias Rules")
                         .size(15.0)
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Reset Defaults").clicked() {
@@ -660,7 +765,7 @@ pub fn render_settings(
             ui.label(
                 RichText::new("Map shorthand tags/filenames (e.g. 'dnb') to a canonical genre folder name (e.g. 'Drum & Bass').")
                     .size(12.0)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
             );
             ui.separator();
 
@@ -679,7 +784,7 @@ pub fn render_settings(
                 let can_add = !state.new_alias_key.trim().is_empty()
                     && !state.new_alias_target.trim().is_empty();
                 ui.add_enabled_ui(can_add, |ui| {
-                    if ui.button(RichText::new("Add Alias").color(ACCENT_EMERALD)).clicked() {
+                    if ui.button(RichText::new("Add Alias").color(accent_emerald())).clicked() {
                         config.genre_aliases.insert(
                             state.new_alias_key.trim().to_lowercase(),
                             state.new_alias_target.trim().to_string(),
@@ -695,11 +800,11 @@ pub fn render_settings(
             let mut to_remove: Option<String> = None;
             for (k, v) in &config.genre_aliases {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(k).monospace().color(ACCENT_CYAN));
+                    ui.label(RichText::new(k).monospace().color(accent_cyan()));
                     ui.label("→");
                     ui.label(RichText::new(v).strong());
                     if ui
-                        .small_button(RichText::new("Remove").color(ACCENT_RED))
+                        .small_button(RichText::new("Remove").color(accent_red()))
                         .clicked()
                     {
                         to_remove = Some(k.clone());
@@ -719,7 +824,7 @@ pub fn render_settings(
                 RichText::new("App Updates & Offline AI Models")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
 
@@ -727,7 +832,7 @@ pub fn render_settings(
                 ui.label(
                     RichText::new(format!("Installed version: v{CURRENT_APP_VERSION}"))
                         .strong()
-                        .color(ACCENT_CYAN),
+                        .color(accent_cyan()),
                 );
                 if ui
                     .checkbox(
@@ -760,7 +865,7 @@ pub fn render_settings(
                         .button(
                             RichText::new(format!("⬆ Install Update v{new_ver}"))
                                 .strong()
-                                .color(ACCENT_EMERALD),
+                                .color(accent_emerald()),
                         )
                         .clicked()
                     {
@@ -768,7 +873,7 @@ pub fn render_settings(
                     }
                 }
                 if let Some(msg) = update_status_msg {
-                    ui.label(RichText::new(msg).size(12.0).color(TEXT_MUTED));
+                    ui.label(RichText::new(msg).size(12.0).color(text_muted()));
                 }
             });
 
@@ -778,7 +883,7 @@ pub fn render_settings(
                     RichText::new("Offline ONNX AI Models:")
                         .size(12.5)
                         .strong()
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 status_pill(
                     ui,
@@ -788,9 +893,9 @@ pub fn render_settings(
                         "Discogs-EffNet400 Not Downloaded"
                     },
                     if regene_model_installed {
-                        ACCENT_EMERALD
+                        accent_emerald()
                     } else {
-                        ACCENT_AMBER
+                        accent_amber()
                     },
                 );
                 status_pill(
@@ -801,15 +906,15 @@ pub fn render_settings(
                         "AI Detector Not Downloaded"
                     },
                     if ai_model_installed {
-                        ACCENT_EMERALD
+                        accent_emerald()
                     } else {
-                        ACCENT_AMBER
+                        accent_amber()
                     },
                 );
                 if ui
                     .button(
                         RichText::new("⬇ Setup / Download Offline AI Models")
-                            .color(ACCENT_CYAN),
+                            .color(accent_cyan()),
                     )
                     .on_hover_text(
                         "Open the one-time ONNX setup & firewall guide (models run 100% offline once downloaded)",
@@ -828,7 +933,7 @@ pub fn render_settings(
                 RichText::new("Interactive Tours, Context Help & User Manual")
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             ui.separator();
             ui.label(
@@ -836,7 +941,7 @@ pub fn render_settings(
                     "Press F1 anywhere in MuzJetter to toggle the Context-Aware Help drawer, replay either spotlight onboarding tour, or open the printable PDF User Manual.",
                 )
                 .size(12.0)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -844,7 +949,7 @@ pub fn render_settings(
                     .button(
                         RichText::new("▶ Downloads Organizer Tour")
                             .strong()
-                            .color(ACCENT_CYAN),
+                            .color(accent_cyan()),
                     )
                     .clicked()
                 {
@@ -854,7 +959,7 @@ pub fn render_settings(
                     .button(
                         RichText::new("🎧 DJ Tag-Only Tour")
                             .strong()
-                            .color(ACCENT_EMERALD),
+                            .color(accent_emerald()),
                     )
                     .clicked()
                 {
@@ -864,7 +969,7 @@ pub fn render_settings(
                     state.open_help_drawer_requested = true;
                 }
                 if ui
-                    .button(RichText::new("📖 Open PDF Manual").color(ACCENT_AMBER))
+                    .button(RichText::new("📖 Open PDF Manual").color(accent_amber()))
                     .clicked()
                 {
                     open_pdf_manual();

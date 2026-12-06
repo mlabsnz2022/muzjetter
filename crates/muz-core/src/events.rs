@@ -198,6 +198,9 @@ pub enum EngineCommand {
     TagTracksAsAi {
         track_ids: Vec<i64>,
     },
+    IgnoreAiDetections {
+        track_ids: Vec<i64>,
+    },
     ExportPlaylist(PlaylistExportOptions),
     ClearActivityLog,
     TidyOutputFolders,

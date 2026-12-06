@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use egui::{Color32, Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
+use egui::{Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{AmbiguousZipRecord, AppConfig, EngineCommand, EngineHandle, PendingZipRecord, ZipKind};
 
 use crate::theme::{
-    card_frame, format_bytes, responsive_split_bar, status_pill, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, format_bytes, responsive_split_bar, status_pill, tint_surface, accent_amber,
+    accent_cyan, accent_emerald, accent_purple, accent_red, bg_surface, text_muted, text_primary,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -44,12 +44,12 @@ pub fn render_zip_cleanup(
                     RichText::new("ZIPs Needing Your Classification")
                         .size(16.0)
                         .strong()
-                        .color(ACCENT_AMBER),
+                        .color(accent_amber()),
                 );
                 status_pill(
                     ui,
                     &format!("{} awaiting decision", ambiguous_zips.len()),
-                    ACCENT_RED,
+                    accent_red(),
                 );
             });
             ui.label(
@@ -57,7 +57,7 @@ pub fn render_zip_cleanup(
                     "These archives had mixed or borderline signals in Music mode. Choose where to extract each archive so sample packs never enter your music crates.",
                 )
                 .size(12.0)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
             ui.add_space(6.0);
 
@@ -67,32 +67,32 @@ pub fn render_zip_cleanup(
                     .and_then(|n| n.to_str())
                     .unwrap_or(&az.zip_path);
                 egui::Frame::none()
-                    .fill(crate::theme::BG_ELEVATED)
-                    .stroke(Stroke::new(1.0_f32, crate::theme::BORDER_SUBTLE))
+                    .fill(crate::theme::bg_elevated())
+                    .stroke(Stroke::new(1.0_f32, crate::theme::border_subtle()))
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(zip_name).strong().size(13.5));
-                            status_pill(ui, &format_bytes(az.zip_size), ACCENT_CYAN);
+                            status_pill(ui, &format_bytes(az.zip_size), accent_cyan());
                             status_pill(
                                 ui,
                                 &format!("{} audio / {} total files", az.audio_count, az.total_entries),
-                                ACCENT_AMBER,
+                                accent_amber(),
                             );
                             if let Some(avg) = az.avg_duration_secs {
-                                status_pill(ui, &format!("avg {:.0}s", avg), TEXT_MUTED);
+                                status_pill(ui, &format!("avg {:.0}s", avg), text_muted());
                             }
                         });
                         ui.label(
                             RichText::new(format!("Why flagged: {}", az.reason))
                                 .size(11.5)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                         ui.label(
                             RichText::new(format!("Path: {}", az.zip_path))
                                 .size(11.0)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
@@ -100,7 +100,7 @@ pub fn render_zip_cleanup(
                                 .button(
                                     RichText::new("📦 Extract as Sample Pack")
                                         .strong()
-                                        .color(ACCENT_PURPLE),
+                                        .color(accent_purple()),
                                 )
                                 .clicked()
                             {
@@ -113,7 +113,7 @@ pub fn render_zip_cleanup(
                                 .button(
                                     RichText::new("🎵 Extract as Music Tracks")
                                         .strong()
-                                        .color(ACCENT_EMERALD),
+                                        .color(accent_emerald()),
                                 )
                                 .clicked()
                             {
@@ -123,7 +123,7 @@ pub fn render_zip_cleanup(
                                 });
                             }
                             if ui
-                                .button(RichText::new("⚙ Extract as App").color(ACCENT_CYAN))
+                                .button(RichText::new("⚙ Extract as App").color(accent_cyan()))
                                 .clicked()
                             {
                                 engine.send(EngineCommand::ResolveAmbiguousZip {
@@ -149,15 +149,15 @@ pub fn render_zip_cleanup(
                 RichText::new("Verified ZIP Cleanup Queue")
                     .size(16.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
             );
             status_pill(
                 ui,
                 &format!("{} awaiting confirmation", pending_zips.len()),
                 if pending_zips.is_empty() {
-                    ACCENT_EMERALD
+                    accent_emerald()
                 } else {
-                    ACCENT_AMBER
+                    accent_amber()
                 },
             );
         });
@@ -166,7 +166,7 @@ pub fn render_zip_cleanup(
                 "Every ZIP below has had 100% of its extracted files CRC32-verified. Nothing is deleted until you confirm.",
             )
             .size(12.0)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
         );
     });
 
@@ -178,7 +178,7 @@ pub fn render_zip_cleanup(
             ui.label(
                 RichText::new("✓ No extracted ZIP archives are waiting for cleanup.")
                     .size(14.0)
-                    .color(ACCENT_EMERALD),
+                    .color(accent_emerald()),
             );
             ui.add_space(16.0);
         });
@@ -221,15 +221,15 @@ pub fn render_zip_cleanup(
                         format_bytes(selected_bytes)
                     ))
                     .strong()
-                    .color(ACCENT_CYAN),
+                    .color(accent_cyan()),
                 );
                 if highlight_count > 0 {
-                    status_pill(ui, &format!("{highlight_count} highlighted"), TEXT_MUTED);
+                    status_pill(ui, &format!("{highlight_count} highlighted"), text_muted());
                 }
                 ui.label(
                     RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
                         .size(11.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
             },
             |ui| {
@@ -239,14 +239,14 @@ pub fn render_zip_cleanup(
                             .button(
                                 RichText::new("Move Selected to Recycle Bin")
                                     .strong()
-                                    .color(ACCENT_AMBER),
+                                    .color(accent_amber()),
                             )
                             .clicked()
                         {
                             recycle_clicked = true;
                         }
                         if ui
-                            .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+                            .button(RichText::new("Delete Permanently…").color(accent_red()))
                             .clicked()
                         {
                             permanent_clicked = true;
@@ -256,14 +256,14 @@ pub fn render_zip_cleanup(
                             .button(
                                 RichText::new("Delete Selected Permanently…")
                                     .strong()
-                                    .color(ACCENT_RED),
+                                    .color(accent_red()),
                             )
                             .clicked()
                         {
                             permanent_clicked = true;
                         }
                         if ui
-                            .button(RichText::new("Move Selected to Recycle Bin").color(ACCENT_AMBER))
+                            .button(RichText::new("Move Selected to Recycle Bin").color(accent_amber()))
                             .clicked()
                         {
                             recycle_clicked = true;
@@ -313,16 +313,16 @@ pub fn render_zip_cleanup(
 
                 let frame = if is_highlighted {
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(24, 38, 52))
-                        .stroke(Stroke::new(1.5_f32, ACCENT_CYAN))
+                        .fill(tint_surface(accent_cyan(), 0.14))
+                        .stroke(Stroke::new(1.5_f32, accent_cyan()))
                         .rounding(Rounding::same(8.0))
                         .inner_margin(Margin::same(12.0))
                 } else {
                     egui::Frame::none()
-                        .fill(BG_SURFACE)
+                        .fill(bg_surface())
                         .stroke(Stroke::new(
                             1.0_f32,
-                            crate::theme::BORDER_SUBTLE,
+                            crate::theme::border_subtle(),
                         ))
                         .rounding(Rounding::same(8.0))
                         .inner_margin(Margin::same(12.0))
@@ -350,9 +350,9 @@ pub fn render_zip_cleanup(
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(zip_name).strong().size(14.0));
                                     if is_sample_pack {
-                                        status_pill(ui, "Sample Pack", ACCENT_PURPLE);
+                                        status_pill(ui, "Sample Pack", accent_purple());
                                     } else if is_app_pkg {
-                                        status_pill(ui, "App Package", ACCENT_CYAN);
+                                        status_pill(ui, "App Package", accent_cyan());
                                     }
                                     status_pill(
                                         ui,
@@ -360,9 +360,9 @@ pub fn render_zip_cleanup(
                                             "✓ {}/{} CRC32-verified",
                                             zip.verified_count, zip.extracted_count
                                         ),
-                                        ACCENT_EMERALD,
+                                        accent_emerald(),
                                     );
-                                    status_pill(ui, &format_bytes(zip.zip_size), ACCENT_CYAN);
+                                    status_pill(ui, &format_bytes(zip.zip_size), accent_cyan());
                                     if !zip.non_audio_files.is_empty() {
                                         status_pill(
                                             ui,
@@ -370,7 +370,7 @@ pub fn render_zip_cleanup(
                                                 "{} non-audio file(s) inside",
                                                 zip.non_audio_files.len()
                                             ),
-                                            ACCENT_AMBER,
+                                            accent_amber(),
                                         );
                                     }
                                 });
@@ -378,7 +378,7 @@ pub fn render_zip_cleanup(
                                 ui.label(
                                     RichText::new(format!("Source: {}", zip.zip_path))
                                         .size(11.5)
-                                        .color(TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
 
                                 if !zip.extracted_destinations.is_empty() {
@@ -393,7 +393,7 @@ pub fn render_zip_cleanup(
                                             zip.extracted_destinations.join(", ")
                                         ))
                                         .size(11.5)
-                                        .color(ACCENT_CYAN),
+                                        .color(accent_cyan()),
                                     );
                                 }
 
@@ -417,7 +417,7 @@ pub fn render_zip_cleanup(
                                             suffix
                                         ))
                                         .size(11.5)
-                                        .color(ACCENT_AMBER),
+                                        .color(accent_amber()),
                                     );
                                 }
                             })
@@ -432,7 +432,7 @@ pub fn render_zip_cleanup(
                         }
                         info_resp.context_menu(|ui| {
                             if ui
-                                .button(RichText::new("🗑 Move ZIP to Recycle Bin").color(ACCENT_AMBER))
+                                .button(RichText::new("🗑 Move ZIP to Recycle Bin").color(accent_amber()))
                                 .clicked()
                             {
                                 engine.send(EngineCommand::DeletePendingZips {
@@ -448,7 +448,7 @@ pub fn render_zip_cleanup(
                                 ui.close_menu();
                             }
                             if ui
-                                .button(RichText::new("Delete ZIP Permanently…").color(ACCENT_RED))
+                                .button(RichText::new("Delete ZIP Permanently…").color(accent_red()))
                                 .clicked()
                             {
                                 state.confirm_permanent_ids = Some(vec![zip.id]);
@@ -485,7 +485,7 @@ pub fn render_zip_cleanup(
                                 state.selection.checked_ids.remove(&zip.id);
                             }
                             if ui
-                                .small_button(RichText::new("Recycle").color(ACCENT_AMBER))
+                                .small_button(RichText::new("Recycle").color(accent_amber()))
                                 .clicked()
                             {
                                 engine.send(EngineCommand::DeletePendingZips {
@@ -514,16 +514,16 @@ pub fn render_zip_cleanup(
                         ids.len()
                     ))
                     .strong()
-                    .color(ACCENT_RED),
+                    .color(accent_red()),
                 );
                 ui.label(
                     RichText::new("This bypasses the Windows Recycle Bin and cannot be undone.")
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .button(RichText::new("Yes, Delete Permanently").color(ACCENT_RED))
+                        .button(RichText::new("Yes, Delete Permanently").color(accent_red()))
                         .clicked()
                     {
                         engine.send(EngineCommand::DeletePendingZips {

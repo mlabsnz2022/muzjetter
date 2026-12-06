@@ -9,8 +9,8 @@ use muz_core::{
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED,
-    BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, format_bytes, status_pill, tint_surface, accent_amber, accent_cyan, accent_emerald,
+    accent_red, bg_elevated, border_subtle, text_muted, text_primary,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -182,10 +182,10 @@ pub fn render_playlist_panel(
             RichText::new("🎧 Set Builder")
                 .strong()
                 .size(15.0)
-                .color(ACCENT_CYAN),
+                .color(accent_cyan()),
         );
         if state.dirty {
-            status_pill(ui, "unsaved", ACCENT_AMBER);
+            status_pill(ui, "unsaved", accent_amber());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
@@ -204,7 +204,7 @@ pub fn render_playlist_panel(
     // Load / Save Bar
     card_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Set:").size(12.0).color(TEXT_MUTED));
+            ui.label(RichText::new("Set:").size(12.0).color(text_muted()));
             let selected_text = if let Some(pid) = state.active_playlist_id {
                 playlists
                     .iter()
@@ -275,7 +275,7 @@ pub fn render_playlist_panel(
 
         if state.active_playlist_id.is_none() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Name:").size(12.0).color(TEXT_MUTED));
+                ui.label(RichText::new("Name:").size(12.0).color(text_muted()));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.active_name)
                         .hint_text("Playlist / Set name…")
@@ -306,7 +306,7 @@ pub fn render_playlist_panel(
                 "💾 Save Set"
             };
             if ui
-                .small_button(RichText::new(save_lbl).color(ACCENT_EMERALD))
+                .small_button(RichText::new(save_lbl).color(accent_emerald()))
                 .clicked()
             {
                 if let Some(pid) = state.active_playlist_id {
@@ -353,7 +353,7 @@ pub fn render_playlist_panel(
                     state.rename_open = true;
                 }
                 if ui
-                    .small_button(RichText::new("Delete").color(ACCENT_RED))
+                    .small_button(RichText::new("Delete").color(accent_red()))
                     .clicked()
                 {
                     state.confirm_delete_id = Some(pid);
@@ -387,7 +387,7 @@ pub fn render_playlist_panel(
                 ))
                 .strong()
                 .size(12.0)
-                .color(ACCENT_CYAN),
+                .color(accent_cyan()),
             );
             if let (Some(lo), Some(hi)) = (min_bpm, max_bpm) {
                 let bpm_text = if (hi - lo).abs() < 0.05 {
@@ -395,7 +395,7 @@ pub fn render_playlist_panel(
                 } else {
                     format!("{:.0}-{:.0} BPM", lo, hi)
                 };
-                status_pill(ui, &bpm_text, ACCENT_EMERALD);
+                status_pill(ui, &bpm_text, accent_emerald());
             }
         });
 
@@ -421,7 +421,7 @@ pub fn render_playlist_panel(
             });
             ui.add_enabled_ui(!draft_tracks.is_empty(), |ui| {
                 if ui
-                    .small_button(RichText::new("Clear Set").color(ACCENT_AMBER))
+                    .small_button(RichText::new("Clear Set").color(accent_amber()))
                     .clicked()
                 {
                     state.clear_items();
@@ -451,7 +451,7 @@ pub fn render_playlist_panel(
                 ui.label(
                     RichText::new("Your set is empty.")
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -459,7 +459,7 @@ pub fn render_playlist_panel(
                         "Select tracks in Library and click '+ Add to Set', right-click -> Add to Set, or press P.",
                     )
                     .size(11.5)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
                 );
             });
         } else {
@@ -480,7 +480,7 @@ pub fn render_playlist_panel(
                                 ui.label(
                                     RichText::new(format!("  ⚠ BPM jump {sign}{delta:.0}"))
                                         .size(10.5)
-                                        .color(ACCENT_AMBER),
+                                        .color(accent_amber()),
                                 );
                             }
                         }
@@ -488,9 +488,9 @@ pub fn render_playlist_panel(
 
                         let is_playing = audio.current_track_id() == Some(t.id);
                         let row_fill = if is_playing {
-                            egui::Color32::from_rgb(20, 42, 36)
+                            tint_surface(accent_emerald(), 0.18)
                         } else if idx % 2 == 1 {
-                            BG_ELEVATED
+                            bg_elevated()
                         } else {
                             egui::Color32::TRANSPARENT
                         };
@@ -505,7 +505,7 @@ pub fn render_playlist_panel(
                                         RichText::new(format!("{:0width$}", idx + 1, width = pad_width))
                                             .monospace()
                                             .size(11.5)
-                                            .color(ACCENT_CYAN),
+                                            .color(accent_cyan()),
                                     );
 
                                     let title_str = track_short_label(t);
@@ -513,11 +513,11 @@ pub fn render_playlist_panel(
                                         RichText::new(format!("🔊 {title_str}"))
                                             .strong()
                                             .size(12.0)
-                                            .color(ACCENT_EMERALD)
+                                            .color(accent_emerald())
                                     } else {
                                         RichText::new(title_str)
                                             .size(12.0)
-                                            .color(TEXT_PRIMARY)
+                                            .color(text_primary())
                                     };
                                     let play_resp = ui
                                         .add(
@@ -585,7 +585,7 @@ pub fn render_playlist_panel(
                                             RichText::new(bpm_str)
                                                 .monospace()
                                                 .size(10.5)
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                         );
                                     }
                                     if let Some(dur) = t.duration_secs {
@@ -593,7 +593,7 @@ pub fn render_playlist_panel(
                                             RichText::new(format_duration_compact(dur))
                                                 .monospace()
                                                 .size(10.5)
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                         );
                                     }
                                 });
@@ -625,7 +625,7 @@ pub fn render_playlist_panel(
                     "📤 Export Set Folder…"
                 };
                 if ui
-                    .button(RichText::new(btn_text).strong().color(ACCENT_EMERALD))
+                    .button(RichText::new(btn_text).strong().color(accent_emerald()))
                     .on_hover_text("Copy or move ordered tracks into a SETS folder or USB drive")
                     .clicked()
                 {
@@ -648,7 +648,7 @@ pub fn render_playlist_panel(
 
         if let Some(ref msg) = state.status_banner {
             ui.add_space(2.0);
-            ui.label(RichText::new(msg).size(11.0).color(ACCENT_CYAN));
+            ui.label(RichText::new(msg).size(11.0).color(accent_cyan()));
         }
     });
 
@@ -711,7 +711,7 @@ fn render_save_as_modal(
                     ui.label(
                         RichText::new("Name already exists")
                             .size(11.0)
-                            .color(ACCENT_AMBER),
+                            .color(accent_amber()),
                     );
                 }
                 if ui.button("Cancel").clicked() {
@@ -799,17 +799,17 @@ fn render_delete_modal(
                     state.active_name
                 ))
                 .strong()
-                .color(ACCENT_RED),
+                .color(accent_red()),
             );
             ui.label(
                 RichText::new("Audio files in your library folder are not deleted.")
                     .size(11.5)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
-                    .button(RichText::new("Delete Set").color(ACCENT_RED))
+                    .button(RichText::new("Delete Set").color(accent_red()))
                     .clicked()
                 {
                     match db.delete_playlist(pid) {
@@ -883,14 +883,14 @@ fn render_export_modal(
                     format_bytes(total_bytes)
                 ))
                 .strong()
-                .color(ACCENT_CYAN),
+                .color(accent_cyan()),
             );
             ui.add_space(6.0);
 
             // Destination Folder Picker
             egui::Frame::none()
-                .fill(BG_ELEVATED)
-                .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .fill(bg_elevated())
+                .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                 .rounding(egui::Rounding::same(6.0))
                 .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
@@ -901,13 +901,13 @@ fn render_export_modal(
                             RichText::new(full_target.display().to_string())
                                 .monospace()
                                 .size(11.5)
-                                .color(TEXT_PRIMARY),
+                                .color(text_primary()),
                         );
                     } else {
                         ui.label(
                             RichText::new("No Output Folder set. Click Browse to pick a destination folder.")
                                 .size(11.5)
-                                .color(ACCENT_AMBER),
+                                .color(accent_amber()),
                         );
                     }
                     ui.add_space(4.0);
@@ -955,8 +955,8 @@ fn render_export_modal(
             if state.export_mode == PlaylistExportMode::Move {
                 ui.add_space(4.0);
                 egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(56, 36, 18))
-                    .stroke(egui::Stroke::new(1.0_f32, ACCENT_AMBER))
+                    .fill(tint_surface(accent_amber(), 0.16))
+                    .stroke(egui::Stroke::new(1.0_f32, accent_amber()))
                     .rounding(egui::Rounding::same(6.0))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
@@ -965,7 +965,7 @@ fn render_export_modal(
                                 "Warning: Moving files takes them out of their genre folders and removes those entries from the library database.",
                             )
                             .size(11.5)
-                            .color(ACCENT_AMBER),
+                            .color(accent_amber()),
                         );
                         ui.checkbox(
                             &mut state.export_move_confirmed,
@@ -1010,7 +1010,7 @@ fn render_export_modal(
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(can_run, |ui| {
                     if ui
-                        .button(RichText::new("📤 Export Set Now").strong().color(ACCENT_EMERALD))
+                        .button(RichText::new("📤 Export Set Now").strong().color(accent_emerald()))
                         .clicked()
                     {
                         if let Some(dest_parent_dir) = active_parent.clone() {

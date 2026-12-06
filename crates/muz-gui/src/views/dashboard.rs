@@ -8,9 +8,9 @@ use muz_core::{
 };
 
 use crate::theme::{
-    card_frame, format_bytes, responsive_split_bar, status_pill, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED,
-    TEXT_ON_ACCENT, TEXT_PRIMARY,
+    card_frame, format_bytes, prominent_search_bar, responsive_split_bar, status_pill,
+    accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_elevated,
+    border_subtle, text_muted, text_on_accent, text_primary,
 };
 use crate::views::genre_ui::group_genres_by_family;
 
@@ -38,6 +38,7 @@ pub fn render_dashboard(
     regene_pending_count: usize,
     activity: &[ActivityRecord],
     activity_filter: &mut String,
+    focus_activity_search_requested: &mut bool,
     engine: &EngineHandle,
 ) -> DashboardAction {
     let mut action = DashboardAction::None;
@@ -50,13 +51,13 @@ pub fn render_dashboard(
                 RichText::new("Welcome to DJ Tag-Only Mode")
                     .size(16.0)
                     .strong()
-                    .color(ACCENT_EMERALD),
+                    .color(accent_emerald()),
             );
             ui.label(
                 RichText::new(
                     "Select your existing Rekordbox / Serato / Traktor music library folder in the top bar, then click Scan Library. Files stay completely untouched in their original folders - only embedded audio tags are updated.",
                 )
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
         });
         ui.add_space(8.0);
@@ -66,13 +67,13 @@ pub fn render_dashboard(
                 RichText::new("Welcome to MuzJetter")
                     .size(16.0)
                     .strong()
-                    .color(ACCENT_CYAN),
+                    .color(accent_cyan()),
             );
             ui.label(
                 RichText::new(
                     "Select a Watch Folder (your music downloads) and an Output Folder in the top bar, then click Scan Now or enable Auto-Watch.",
                 )
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
         });
         ui.add_space(8.0);
@@ -82,9 +83,9 @@ pub fn render_dashboard(
     let kpi_single_row = ui.available_width() >= 700.0;
     if in_place {
         let pending_color = if regene_pending_count > 0 {
-            ACCENT_PURPLE
+            accent_purple()
         } else {
-            TEXT_MUTED
+            text_muted()
         };
         let pending_str = regene_pending_count.to_string();
         if kpi_single_row {
@@ -93,21 +94,21 @@ pub fn render_dashboard(
                     &mut cols[0],
                     "Tagged Tracks",
                     &stats.sorted_tracks.to_string(),
-                    ACCENT_EMERALD,
+                    accent_emerald(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[1],
                     "Genres Found",
                     &stats.distinct_genres.to_string(),
-                    ACCENT_CYAN,
+                    accent_cyan(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[2],
                     "Untagged",
                     &stats.unknown_tracks.to_string(),
-                    ACCENT_AMBER,
+                    accent_amber(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Unknown),
                 );
                 kpi_card(
@@ -124,14 +125,14 @@ pub fn render_dashboard(
                     &mut cols[0],
                     "Tagged Tracks",
                     &stats.sorted_tracks.to_string(),
-                    ACCENT_EMERALD,
+                    accent_emerald(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[1],
                     "Genres Found",
                     &stats.distinct_genres.to_string(),
-                    ACCENT_CYAN,
+                    accent_cyan(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
             });
@@ -141,7 +142,7 @@ pub fn render_dashboard(
                     &mut cols[0],
                     "Untagged",
                     &stats.unknown_tracks.to_string(),
-                    ACCENT_AMBER,
+                    accent_amber(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Unknown),
                 );
                 kpi_card(
@@ -160,9 +161,9 @@ pub fn render_dashboard(
             format_bytes(stats.pending_zips_bytes)
         );
         let pending_zips_col = if stats.pending_zips_count > 0 {
-            ACCENT_AMBER
+            accent_amber()
         } else {
-            TEXT_MUTED
+            text_muted()
         };
         if kpi_single_row {
             ui.columns(5, |cols| {
@@ -170,28 +171,28 @@ pub fn render_dashboard(
                     &mut cols[0],
                     "Sorted Tracks",
                     &stats.sorted_tracks.to_string(),
-                    ACCENT_EMERALD,
+                    accent_emerald(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[1],
                     "Genres Found",
                     &stats.distinct_genres.to_string(),
-                    ACCENT_CYAN,
+                    accent_cyan(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[2],
                     "UNKNOWN",
                     &stats.unknown_tracks.to_string(),
-                    ACCENT_AMBER,
+                    accent_amber(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Unknown),
                 );
                 kpi_card(
                     &mut cols[3],
                     "DUPES",
                     &stats.dupe_tracks.to_string(),
-                    ACCENT_PURPLE,
+                    accent_purple(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Dupe),
                 );
                 kpi_card(
@@ -208,21 +209,21 @@ pub fn render_dashboard(
                     &mut cols[0],
                     "Sorted Tracks",
                     &stats.sorted_tracks.to_string(),
-                    ACCENT_EMERALD,
+                    accent_emerald(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[1],
                     "Genres Found",
                     &stats.distinct_genres.to_string(),
-                    ACCENT_CYAN,
+                    accent_cyan(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Sorted),
                 );
                 kpi_card(
                     &mut cols[2],
                     "UNKNOWN",
                     &stats.unknown_tracks.to_string(),
-                    ACCENT_AMBER,
+                    accent_amber(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Unknown),
                 );
             });
@@ -232,7 +233,7 @@ pub fn render_dashboard(
                     &mut cols[0],
                     "DUPES",
                     &stats.dupe_tracks.to_string(),
-                    ACCENT_PURPLE,
+                    accent_purple(),
                     || action = DashboardAction::OpenLibraryFilter(TrackFilter::Dupe),
                 );
                 kpi_card(
@@ -257,13 +258,13 @@ pub fn render_dashboard(
                     RichText::new("Output Buckets:")
                         .size(12.5)
                         .strong()
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 let music_dir = out.join(MUSIC_ROOT_FOLDER);
                 if ui
                     .add_enabled(
                         music_dir.exists(),
-                        egui::Button::new(RichText::new("📁 MUSIC").strong().color(ACCENT_CYAN))
+                        egui::Button::new(RichText::new("📁 MUSIC").strong().color(accent_cyan()))
                             .small(),
                     )
                     .on_hover_text(if music_dir.exists() {
@@ -304,13 +305,13 @@ pub fn render_dashboard(
                         _ => format!("📁 {bucket}"),
                     };
                     let color = if bucket == "ERRORED" && errored_zip_count > 0 {
-                        ACCENT_RED
+                        accent_red()
                     } else if bucket == "UNKNOWN" && stats.unknown_tracks > 0 {
-                        ACCENT_AMBER
+                        accent_amber()
                     } else if bucket == "DUPES" && stats.dupe_tracks > 0 {
-                        ACCENT_PURPLE
+                        accent_purple()
                     } else {
-                        TEXT_PRIMARY
+                        text_primary()
                     };
                     if ui
                         .add_enabled(
@@ -358,6 +359,7 @@ pub fn render_dashboard(
                 &mut cols[1],
                 activity,
                 activity_filter,
+                focus_activity_search_requested,
                 in_place,
                 engine,
                 &mut action,
@@ -377,6 +379,7 @@ pub fn render_dashboard(
             ui,
             activity,
             activity_filter,
+            focus_activity_search_requested,
             in_place,
             engine,
             &mut action,
@@ -413,19 +416,19 @@ fn render_genre_breakdown_card(
                     })
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
                 );
             },
             |ui| {
                 let fam_btn = egui::Button::new(if fam_on {
-                    RichText::new("🌳 Families").strong().color(TEXT_ON_ACCENT)
+                    RichText::new("🌳 Families").strong().color(text_on_accent())
                 } else {
-                    RichText::new("🌳 Families").color(TEXT_MUTED)
+                    RichText::new("🌳 Families").color(text_muted())
                 })
-                .fill(if fam_on { ACCENT_CYAN } else { BG_ELEVATED })
+                .fill(if fam_on { accent_cyan() } else { bg_elevated() })
                 .stroke(egui::Stroke::new(
                     1.0_f32,
-                    if fam_on { ACCENT_CYAN } else { BORDER_SUBTLE },
+                    if fam_on { accent_cyan() } else { border_subtle() },
                 ))
                 .wrap_mode(egui::TextWrapMode::Extend);
                 if ui
@@ -473,13 +476,13 @@ fn render_genre_breakdown_card(
                         "{legacy_root_genre_count} older root genre folder(s) outside MUSIC\\"
                     ))
                     .size(11.5)
-                    .color(ACCENT_AMBER),
+                    .color(accent_amber()),
                 );
                 if ui
                     .small_button(
                         RichText::new("📁 Tidy into MUSIC\\")
                             .strong()
-                            .color(ACCENT_EMERALD),
+                            .color(accent_emerald()),
                     )
                     .on_hover_text(
                         "Move existing root genre folders into MUSIC\\ while keeping APPS/DUPES/ERRORED/LOOPS/SAMPLEPACKS/SETS/UNKNOWN separated at top level",
@@ -496,7 +499,7 @@ fn render_genre_breakdown_card(
             ui.add_space(12.0);
             ui.label(
                 RichText::new("No sorted genre folders yet. Run a scan to organize your tracks.")
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
             );
         } else {
             ScrollArea::vertical()
@@ -516,7 +519,7 @@ fn render_genre_breakdown_card(
                                     items.len()
                                 ))
                                 .strong()
-                                .color(ACCENT_CYAN),
+                                .color(accent_cyan()),
                             )
                             .id_salt(("genre_family", family_name))
                             .default_open(default_open)
@@ -562,6 +565,7 @@ fn render_activity_log_card(
     ui: &mut Ui,
     activity: &[ActivityRecord],
     activity_filter: &mut String,
+    focus_activity_search_requested: &mut bool,
     in_place: bool,
     engine: &EngineHandle,
     action: &mut DashboardAction,
@@ -584,7 +588,7 @@ fn render_activity_log_card(
                     })
                     .size(15.0)
                     .strong()
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
                 );
             },
             |ui| {
@@ -600,7 +604,7 @@ fn render_activity_log_card(
                 }
                 ui.add_enabled_ui(has_activity, |ui| {
                     if ui
-                        .button(RichText::new("Clear Log").color(ACCENT_AMBER))
+                        .button(RichText::new("Clear Log").color(accent_amber()))
                         .on_hover_text(
                             "Clear activity log entries (does not affect tracks or Undo Last Batch)",
                         )
@@ -619,18 +623,17 @@ fn render_activity_log_card(
             *action = DashboardAction::ClearActivityLog;
         }
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Filter:").size(12.0).color(TEXT_MUTED));
-            let filter_w = (ui.available_width() - 75.0).clamp(110.0, 220.0);
-            ui.add(
-                egui::TextEdit::singleline(activity_filter)
-                    .hint_text("Search activity…")
-                    .desired_width(filter_w),
-            );
-            if !activity_filter.is_empty() && ui.small_button("✕").clicked() {
-                activity_filter.clear();
-            }
-        });
+        ui.add_space(4.0);
+        prominent_search_bar(
+            ui,
+            "dashboard_activity_search",
+            activity_filter,
+            "Search activity log… (F3)",
+            focus_activity_search_requested,
+            180.0,
+            340.0,
+        );
+        ui.add_space(2.0);
         ui.separator();
 
         let needle = activity_filter.trim().to_lowercase();
@@ -648,9 +651,9 @@ fn render_activity_log_card(
                     }
                     shown += 1;
                     let color = match item.level.as_str() {
-                        "error" => ACCENT_RED,
-                        "warn" => ACCENT_AMBER,
-                        _ => ACCENT_EMERALD,
+                        "error" => accent_red(),
+                        "warn" => accent_amber(),
+                        _ => accent_emerald(),
                     };
                     let short_ts = item
                         .timestamp
@@ -662,7 +665,7 @@ fn render_activity_log_card(
                             RichText::new(short_ts)
                                 .monospace()
                                 .size(11.0)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                         ui.label(
                             RichText::new(format!("[{}]", item.action))
@@ -674,7 +677,7 @@ fn render_activity_log_card(
                     });
                 }
                 if shown == 0 {
-                    ui.label(RichText::new("No matching activity entries.").color(TEXT_MUTED));
+                    ui.label(RichText::new("No matching activity entries.").color(text_muted()));
                 }
             });
     });
@@ -690,7 +693,7 @@ fn kpi_card(
     let resp = card_frame()
         .show(ui, |ui| {
             ui.set_min_height(64.0);
-            ui.label(RichText::new(title).size(11.5).color(TEXT_MUTED));
+            ui.label(RichText::new(title).size(11.5).color(text_muted()));
             ui.add_space(4.0);
             ui.label(RichText::new(value).size(20.0).strong().color(accent));
         })
@@ -757,7 +760,7 @@ fn render_genre_row(
             status_pill(
                 ui,
                 &format!("{} track{}", g.count, if g.count == 1 { "" } else { "s" }),
-                ACCENT_CYAN,
+                accent_cyan(),
             );
         });
     });

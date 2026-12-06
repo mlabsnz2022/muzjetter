@@ -23,8 +23,8 @@ pub use ai_detect::{
     AiTrackAnalysis, AiVerdict, FakeprintOnnxAnalyzer, LIKELY_AI_THRESHOLD, UNCERTAIN_THRESHOLD,
 };
 pub use config::{
-    default_library_visible_columns, AmbiguousZipPolicy, AppConfig, DedupeMode, LibraryColumn,
-    LibraryMode, LibraryProfile, OutputSwitchBehavior, CURRENT_DISCLAIMER_VERSION,
+    default_library_visible_columns, AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode,
+    LibraryColumn, LibraryMode, LibraryProfile, OutputSwitchBehavior, CURRENT_DISCLAIMER_VERSION,
     CURRENT_TOUR_VERSION,
 };
 pub use db::{
