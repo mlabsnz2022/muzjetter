@@ -10,9 +10,10 @@ use muz_core::{
 
 use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    card_frame, format_bytes, prominent_search_bar, responsive_split_bar, status_pill,
-    styled_tab_button, toolbar_wrapped, accent_amber, accent_cyan, accent_emerald, accent_red,
-    bg_elevated, border_subtle, text_muted, text_primary,
+    adaptive_table_prepare, adaptive_table_record_widths, card_frame, format_bytes,
+    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, toolbar_wrapped,
+    accent_amber, accent_cyan, accent_emerald, accent_red, bg_elevated, border_subtle,
+    text_muted, text_primary, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -617,6 +618,55 @@ pub fn render_ai_detect_tab(
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
     card_frame().show(ui, |ui| {
+        let table_avail_w = ui.available_width();
+        let col_specs = [
+            TableColumnSpec {
+                fixed: true,
+                default_w: 28.0,
+                min_w: 28.0,
+                flex: 0.0,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 300.0,
+                min_w: 190.0,
+                flex: 3.5,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 105.0,
+                min_w: 70.0,
+                flex: 0.9,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 100.0,
+                min_w: 80.0,
+                flex: 0.6,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 112.0,
+                min_w: 88.0,
+                flex: 0.5,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 260.0,
+                min_w: 140.0,
+                flex: 2.5,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 205.0,
+                min_w: 170.0,
+                flex: 0.6,
+            },
+        ];
+        let (fitted, reset_cols) =
+            adaptive_table_prepare(ui, "ai_detect_adaptive_cols", 7, &col_specs, table_avail_w);
+        let mut actual_widths: Vec<f32> = Vec::new();
+
         ScrollArea::horizontal()
             .id_salt("ai_detect_table_hscroll")
             .auto_shrink([false, false])
@@ -625,14 +675,18 @@ pub fn render_ai_detect_tab(
                     .striped(true)
                     .resizable(true)
                     .sense(egui::Sense::click())
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::exact(28.0))
-                    .column(Column::remainder().at_least(280.0))
-                    .column(Column::initial(100.0).at_least(70.0))
-                    .column(Column::initial(95.0).at_least(80.0))
-                    .column(Column::initial(110.0).at_least(90.0))
-                    .column(Column::initial(260.0).at_least(150.0))
-                    .column(Column::initial(205.0).at_least(175.0));
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                for (idx, spec) in col_specs.iter().enumerate() {
+                    let col_spec = if spec.fixed {
+                        Column::exact(spec.default_w)
+                    } else {
+                        Column::initial(fitted[idx]).at_least(spec.min_w)
+                    };
+                    table = table.column(col_spec);
+                }
+                if reset_cols {
+                    table.reset();
+                }
                 if let Some(scroll_idx) = state.pending_scroll_row.take() {
                     table = table.scroll_to_row(scroll_idx, None);
                 }
@@ -673,6 +727,7 @@ pub fn render_ai_detect_tab(
                 });
             })
             .body(|body| {
+                actual_widths = body.widths().to_vec();
                 body.rows(30.0, sorted_rows.len(), |mut row| {
                     let r = sorted_rows[row.index()];
                     let is_playing_row = audio.current_track_id() == Some(r.track_id);
@@ -884,6 +939,14 @@ pub fn render_ai_detect_tab(
                 });
             });
         });
+        adaptive_table_record_widths(
+            ui,
+            "ai_detect_adaptive_cols",
+            7,
+            &col_specs,
+            &actual_widths,
+            reset_cols,
+        );
     });
 
     // Confirmation modal for Permanent Deletion

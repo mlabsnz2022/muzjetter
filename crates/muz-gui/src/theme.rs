@@ -1,3 +1,5 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::{
@@ -474,6 +476,90 @@ pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) {
     }
 }
 
+fn srgb_luminance(c: Color32) -> f32 {
+    let lin = |v: u8| -> f32 {
+        let s = v as f32 / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+pub fn best_text_on_fill(fill: Color32) -> Color32 {
+    let lum = srgb_luminance(fill);
+    let dark = Color32::from_rgb(12, 16, 23);
+    let light = Color32::from_rgb(248, 250, 252);
+    let dark_c = (lum + 0.05) / (srgb_luminance(dark) + 0.05);
+    let light_c = (srgb_luminance(light) + 0.05) / (lum + 0.05);
+    if dark_c >= light_c {
+        dark
+    } else {
+        light
+    }
+}
+
+pub fn primary_nav_tab_button(
+    ui: &mut Ui,
+    selected: bool,
+    label: &str,
+    tab_accent: Color32,
+) -> egui::Response {
+    let p = palette();
+    let pad = Vec2::new(15.0, 8.0);
+    if selected {
+        let fg = best_text_on_fill(tab_accent);
+        let ring = if p.is_light {
+            blend_color(tab_accent, Color32::BLACK, 0.28)
+        } else {
+            blend_color(tab_accent, Color32::WHITE, 0.42)
+        };
+        let text = RichText::new(label).size(15.0).strong().color(fg);
+        let r = ui.add(
+            egui::Button::new(text)
+                .fill(tab_accent)
+                .stroke(Stroke::new(2.0_f32, ring))
+                .rounding(Rounding::same(8.0))
+                .min_size(Vec2::new(0.0, 34.0))
+                .wrap_mode(TextWrapMode::Extend),
+        );
+        // Bottom indicator strip makes the active navigation tab unmistakably clear
+        let bar_col = if p.is_light {
+            blend_color(tab_accent, Color32::BLACK, 0.40)
+        } else {
+            Color32::WHITE
+        };
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(r.rect.left() + 8.0, r.rect.bottom() - 3.5),
+            egui::pos2(r.rect.right() - 8.0, r.rect.bottom() - 0.5),
+        );
+        ui.painter()
+            .rect_filled(bar_rect, Rounding::same(2.0), bar_col);
+        r
+    } else {
+        let fg = if tab_accent == p.text_primary {
+            p.text_primary
+        } else {
+            tab_accent
+        };
+        let text = RichText::new(label).size(14.0).color(fg);
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = pad;
+            ui.add(
+                egui::Button::new(text)
+                    .fill(p.bg_elevated)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(0.0, 34.0))
+                    .wrap_mode(TextWrapMode::Extend),
+            )
+        })
+        .inner
+    }
+}
+
 pub fn styled_tab_button(
     ui: &mut Ui,
     selected: bool,
@@ -481,25 +567,243 @@ pub fn styled_tab_button(
     inactive_color: Color32,
 ) -> egui::Response {
     let p = palette();
-    let text = if selected {
-        RichText::new(label).strong().color(p.text_on_accent)
-    } else {
-        RichText::new(label).color(inactive_color)
-    };
     let btn = if selected {
+        let fg = best_text_on_fill(p.accent_cyan);
+        let ring = if p.is_light {
+            blend_color(p.accent_cyan, Color32::BLACK, 0.25)
+        } else {
+            blend_color(p.accent_cyan, Color32::WHITE, 0.35)
+        };
+        let text = RichText::new(label).size(13.0).strong().color(fg);
         egui::Button::new(text)
             .fill(p.accent_cyan)
-            .stroke(Stroke::new(1.0_f32, p.accent_cyan))
-            .rounding(Rounding::same(6.0))
+            .stroke(Stroke::new(1.5_f32, ring))
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(0.0, 27.0))
             .wrap_mode(TextWrapMode::Extend)
     } else {
+        let text = RichText::new(label).size(13.0).color(inactive_color);
         egui::Button::new(text)
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .rounding(Rounding::same(6.0))
+            .fill(blend_color(p.bg_surface, p.bg_elevated, 0.7))
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(0.0, 27.0))
             .wrap_mode(TextWrapMode::Extend)
     };
     ui.add(btn)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TableColumnSpec {
+    pub fixed: bool,
+    pub default_w: f32,
+    pub min_w: f32,
+    pub flex: f32,
+}
+
+#[derive(Clone, Default)]
+struct AdaptiveTableState {
+    sig: u64,
+    last_usable_w: f32,
+    just_reset: bool,
+    user_widths: Vec<f32>,
+    fitted_widths: Vec<f32>,
+}
+
+/// Computes per-column widths that fit `usable_w` while keeping user-selected column
+/// widths as intact as possible, shedding space from high-flex columns first when shrinking.
+pub fn fit_column_widths(
+    specs: &[TableColumnSpec],
+    user_widths: &[f32],
+    usable_w: f32,
+) -> Vec<f32> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let mut w: Vec<f32> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if s.fixed {
+                s.default_w
+            } else {
+                user_widths.get(i).copied().unwrap_or(s.default_w).max(s.min_w)
+            }
+        })
+        .collect();
+
+    let total: f32 = w.iter().sum();
+    let delta = usable_w - total;
+
+    if delta > 0.5 {
+        let weight_sum: f32 = specs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.fixed)
+            .map(|(i, s)| {
+                let ratio = (w[i] / s.default_w.max(1.0)).clamp(0.4, 3.0);
+                s.flex.max(0.1) * (0.5 + 0.5 * ratio)
+            })
+            .sum();
+        if weight_sum > 1e-4 {
+            for (i, s) in specs.iter().enumerate() {
+                if !s.fixed {
+                    let ratio = (w[i] / s.default_w.max(1.0)).clamp(0.4, 3.0);
+                    let weight = s.flex.max(0.1) * (0.5 + 0.5 * ratio);
+                    w[i] += delta * (weight / weight_sum);
+                }
+            }
+        }
+    } else if delta < -0.5 {
+        let mut need = -delta;
+
+        // Stage 1: shed up to 75% of slack from primary high-flex columns (e.g. Track/Evidence)
+        let hi_slack: f32 = specs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.fixed && s.flex >= 2.0)
+            .map(|(i, s)| (w[i] - s.min_w).max(0.0) * 0.75)
+            .sum();
+        if hi_slack > 0.5 {
+            let take = need.min(hi_slack);
+            for (i, s) in specs.iter().enumerate() {
+                if !s.fixed && s.flex >= 2.0 {
+                    let s_i = (w[i] - s.min_w).max(0.0) * 0.75;
+                    if s_i > 0.0 {
+                        w[i] -= take * (s_i / hi_slack);
+                    }
+                }
+            }
+            need -= take;
+        }
+
+        // Stage 2: distribute remaining shrinkage proportionally across all resizable slack
+        for _ in 0..4 {
+            if need <= 0.5 {
+                break;
+            }
+            let total_slack: f32 = specs
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.fixed)
+                .map(|(i, s)| (w[i] - s.min_w).max(0.0))
+                .sum();
+            if total_slack <= 0.5 {
+                break;
+            }
+            let take = need.min(total_slack);
+            for (i, s) in specs.iter().enumerate() {
+                if !s.fixed {
+                    let slack = (w[i] - s.min_w).max(0.0);
+                    if slack > 0.0 {
+                        w[i] -= take * (slack / total_slack);
+                    }
+                }
+            }
+            need -= take;
+        }
+    }
+
+    for (i, s) in specs.iter().enumerate() {
+        if !s.fixed {
+            w[i] = w[i].max(s.min_w);
+        }
+    }
+    w
+}
+
+fn hash_table_key(id_salt: impl Hash, sig: u64) -> egui::Id {
+    let mut h = DefaultHasher::new();
+    id_salt.hash(&mut h);
+    sig.hash(&mut h);
+    egui::Id::new(("adaptive_table_state", h.finish()))
+}
+
+pub fn adaptive_table_prepare(
+    ui: &Ui,
+    id_salt: impl Hash,
+    sig: u64,
+    specs: &[TableColumnSpec],
+    avail_w: f32,
+) -> (Vec<f32>, bool) {
+    let id = hash_table_key(id_salt, sig);
+    let col_count = specs.len();
+    let overhead = ui.spacing().scroll.allocated_width()
+        + (col_count.saturating_sub(1) as f32) * ui.spacing().item_spacing.x
+        + 6.0;
+    let usable_w = (avail_w - overhead).max(120.0);
+
+    let mut st = ui
+        .data(|d| d.get_temp::<AdaptiveTableState>(id))
+        .unwrap_or_default();
+
+    let need_reinit = st.sig != sig || st.user_widths.len() != specs.len();
+    let width_changed = (usable_w - st.last_usable_w).abs() > 2.0;
+
+    if need_reinit {
+        st.sig = sig;
+        st.user_widths = specs.iter().map(|s| s.default_w.max(s.min_w)).collect();
+        st.fitted_widths = fit_column_widths(specs, &st.user_widths, usable_w);
+        st.last_usable_w = usable_w;
+        st.just_reset = true;
+        ui.data_mut(|d| d.insert_temp(id, st.clone()));
+        return (st.fitted_widths, true);
+    }
+
+    if width_changed {
+        st.fitted_widths = fit_column_widths(specs, &st.user_widths, usable_w);
+        st.last_usable_w = usable_w;
+        st.just_reset = true;
+        ui.data_mut(|d| d.insert_temp(id, st.clone()));
+        return (st.fitted_widths, true);
+    }
+
+    (st.fitted_widths, false)
+}
+
+pub fn adaptive_table_record_widths(
+    ui: &Ui,
+    id_salt: impl Hash,
+    sig: u64,
+    specs: &[TableColumnSpec],
+    actual_widths: &[f32],
+    was_reset: bool,
+) {
+    if was_reset || actual_widths.len() != specs.len() {
+        return;
+    }
+    let id = hash_table_key(id_salt, sig);
+    ui.data_mut(|d| {
+        if let Some(mut st) = d.get_temp::<AdaptiveTableState>(id) {
+            if st.just_reset {
+                // Settle post-reset rounding without treating initial sizing as a manual drag
+                st.fitted_widths = actual_widths.to_vec();
+                st.just_reset = false;
+                d.insert_temp(id, st);
+                return;
+            }
+            let mut changed = false;
+            for (i, s) in specs.iter().enumerate() {
+                if s.fixed {
+                    continue;
+                }
+                let prev_fitted = st.fitted_widths.get(i).copied().unwrap_or(s.default_w);
+                let actual = actual_widths[i].max(s.min_w);
+                if (actual - prev_fitted).abs() > 0.75 {
+                    if i < st.user_widths.len() {
+                        st.user_widths[i] = actual;
+                    }
+                    if i < st.fitted_widths.len() {
+                        st.fitted_widths[i] = actual;
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                d.insert_temp(id, st);
+            }
+        }
+    });
 }
 
 /// Renders a wrapping toolbar where individual widgets stay single-line and wrap
@@ -776,5 +1080,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn adaptive_table_widths_auto_fit_and_preserve_user_drag() {
+        let specs = [
+            TableColumnSpec {
+                fixed: true,
+                default_w: 28.0,
+                min_w: 28.0,
+                flex: 0.0,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 340.0,
+                min_w: 200.0,
+                flex: 4.0,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 120.0,
+                min_w: 80.0,
+                flex: 1.0,
+            },
+            TableColumnSpec {
+                fixed: false,
+                default_w: 180.0,
+                min_w: 140.0,
+                flex: 0.5,
+            },
+        ];
+
+        // 1. Widening viewport distributes extra room primarily to high-flex Track column
+        let wide = fit_column_widths(&specs, &[28.0, 340.0, 120.0, 180.0], 900.0);
+        assert!((wide.iter().sum::<f32>() - 900.0).abs() < 1.0);
+        assert_eq!(wide[0], 28.0);
+        assert!(wide[1] > 480.0);
+
+        // 2. User manually drags column 2 wider (200px) -> narrowing sheds high-flex Track first, preserving Genre
+        let user_custom = [28.0, 340.0, 200.0, 180.0];
+        let shrunk = fit_column_widths(&specs, &user_custom, 620.0);
+        assert!((shrunk.iter().sum::<f32>() - 620.0).abs() < 1.0);
+        assert!(shrunk[2] > 170.0, "expected user-widened column preserved, got {}", shrunk[2]);
+        assert!(shrunk[1] >= 200.0);
+
+        // 3. Very narrow viewport clamps safely at min_w
+        let cramped = fit_column_widths(&specs, &user_custom, 300.0);
+        assert_eq!(cramped[0], 28.0);
+        assert!((cramped[1] - 200.0).abs() < 0.01);
+        assert!((cramped[2] - 80.0).abs() < 0.01);
+        assert!((cramped[3] - 140.0).abs() < 0.01);
     }
 }

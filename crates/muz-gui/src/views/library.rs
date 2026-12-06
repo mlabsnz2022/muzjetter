@@ -11,10 +11,11 @@ use muz_core::{
 
 use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    card_frame, format_bytes, prominent_search_bar, responsive_split_bar, status_pill,
-    styled_tab_button, toolbar_wrapped, accent_amber, accent_cyan, accent_emerald, accent_pink,
-    accent_purple, accent_red, bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent,
-    text_primary,
+    adaptive_table_prepare, adaptive_table_record_widths, card_frame, format_bytes,
+    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, toolbar_wrapped,
+    accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple, accent_red,
+    bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent, text_primary,
+    TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -833,6 +834,48 @@ pub fn render_library(
     let col_mask: u32 = visible_cols.iter().fold(0u32, |acc, c| acc | c.bit());
 
     card_frame().show(ui, |ui| {
+        let table_avail_w = ui.available_width();
+        let mut col_specs = Vec::with_capacity(2 + visible_cols.len());
+        col_specs.push(TableColumnSpec {
+            fixed: true,
+            default_w: 28.0,
+            min_w: 28.0,
+            flex: 0.0,
+        });
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 340.0,
+            min_w: 210.0,
+            flex: 4.0,
+        });
+        for &col in &visible_cols {
+            let (default_w, min_w, flex) = match col {
+                LibraryColumn::Genre => (118.0, 78.0, 1.0),
+                LibraryColumn::Bpm => (64.0, 50.0, 0.35),
+                LibraryColumn::Key => (64.0, 48.0, 0.35),
+                LibraryColumn::Duration => (68.0, 54.0, 0.35),
+                LibraryColumn::Format => (60.0, 48.0, 0.30),
+                LibraryColumn::Album => (135.0, 80.0, 1.2),
+                LibraryColumn::Comment => (160.0, 85.0, 1.4),
+                LibraryColumn::Folder => (140.0, 85.0, 1.2),
+                LibraryColumn::Source => (92.0, 68.0, 0.6),
+                LibraryColumn::Size => (74.0, 56.0, 0.4),
+                LibraryColumn::DateAdded => (94.0, 76.0, 0.5),
+                LibraryColumn::Status => (138.0, 86.0, 0.9),
+                LibraryColumn::Actions => (178.0, 152.0, 0.5),
+            };
+            col_specs.push(TableColumnSpec {
+                fixed: false,
+                default_w,
+                min_w,
+                flex,
+            });
+        }
+        let sig = col_mask as u64;
+        let (fitted, reset_cols) =
+            adaptive_table_prepare(ui, "library_adaptive_cols", sig, &col_specs, table_avail_w);
+        let mut actual_widths: Vec<f32> = Vec::new();
+
         ScrollArea::horizontal()
             .id_salt("library_table_hscroll")
             .auto_shrink([false, false])
@@ -842,27 +885,18 @@ pub fn render_library(
                         .striped(true)
                         .resizable(true)
                         .sense(egui::Sense::click())
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::exact(28.0))
-                        .column(Column::remainder().at_least(300.0));
-            for &col in &visible_cols {
-                let col_spec = match col {
-                    LibraryColumn::Genre => Column::initial(115.0).at_least(80.0),
-                    LibraryColumn::Bpm => Column::initial(62.0).at_least(52.0),
-                    LibraryColumn::Key => Column::initial(64.0).at_least(50.0),
-                    LibraryColumn::Duration => Column::initial(68.0).at_least(56.0),
-                    LibraryColumn::Format => Column::initial(60.0).at_least(50.0),
-                    LibraryColumn::Album => Column::initial(130.0).at_least(80.0),
-                    LibraryColumn::Comment => Column::initial(160.0).at_least(90.0),
-                    LibraryColumn::Folder => Column::initial(135.0).at_least(85.0),
-                    LibraryColumn::Source => Column::initial(88.0).at_least(68.0),
-                    LibraryColumn::Size => Column::initial(72.0).at_least(58.0),
-                    LibraryColumn::DateAdded => Column::initial(92.0).at_least(78.0),
-                    LibraryColumn::Status => Column::initial(140.0).at_least(90.0),
-                    LibraryColumn::Actions => Column::initial(178.0).at_least(155.0),
-                };
-                table = table.column(col_spec);
-            }
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                    for (idx, spec) in col_specs.iter().enumerate() {
+                        let col_spec = if spec.fixed {
+                            Column::exact(spec.default_w)
+                        } else {
+                            Column::initial(fitted[idx]).at_least(spec.min_w)
+                        };
+                        table = table.column(col_spec);
+                    }
+                    if reset_cols {
+                        table.reset();
+                    }
             if let Some(scroll_idx) = state.pending_scroll_row.take() {
                 table = table.scroll_to_row(scroll_idx, None);
             }
@@ -915,6 +949,7 @@ pub fn render_library(
                     }
                 })
                 .body(|body| {
+                    actual_widths = body.widths().to_vec();
                     body.rows(28.0, sorted_tracks.len(), |mut row| {
                         let t = sorted_tracks[row.index()];
                         let is_playing_row = audio.current_track_id() == Some(t.id);
@@ -1242,6 +1277,14 @@ pub fn render_library(
                 });
             });
         });
+        adaptive_table_record_widths(
+            ui,
+            "library_adaptive_cols",
+            sig,
+            &col_specs,
+            &actual_widths,
+            reset_cols,
+        );
     });
 
     // Confirmation modal for Permanent Track Deletion

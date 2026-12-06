@@ -16,10 +16,10 @@ use muz_core::{
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    apply_theme, card_frame, format_bytes, responsive_split_bar, status_pill, styled_tab_button,
-    tint_surface, toolbar_wrapped, accent_amber, accent_cyan, accent_emerald, accent_lime,
-    accent_orange, accent_pink, accent_purple, accent_red, bg_elevated, bg_surface, border_subtle,
-    text_muted, text_on_accent, text_primary,
+    apply_theme, card_frame, format_bytes, primary_nav_tab_button, responsive_split_bar,
+    status_pill, styled_tab_button, tint_surface, toolbar_wrapped, accent_amber, accent_cyan,
+    accent_emerald, accent_lime, accent_orange, accent_pink, accent_purple, accent_red,
+    bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent, text_primary,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
@@ -1334,9 +1334,10 @@ impl MuzJetterApp {
         ui.add_space(6.0);
         let nav_resp = egui::Frame::none()
             .fill(bg_surface())
-            .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
             .rounding(egui::Rounding::same(8.0))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                 toolbar_wrapped(ui, |ui| {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Dashboard, "Dashboard");
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
@@ -2925,15 +2926,18 @@ impl eframe::App for MuzJetterApp {
                     }
                 }
                 ActiveTab::ReGenre => {
+                    let active_set_name = self.playlist_state.active_name.clone();
                     let rg_scope = ui.scope(|ui| {
                         render_regene_tab(
                             ui,
-                            &self.config,
+                            &mut self.config,
                             self.regene_model_installed,
                             self.is_scanning || !self.tasks.is_empty(),
                             &self.regene_counts,
                             &self.regene_proposals,
                             &self.genres,
+                            &self.playlists,
+                            &active_set_name,
                             &mut self.regene_state,
                             &mut self.audio,
                             &self.engine,
@@ -2941,8 +2945,101 @@ impl eframe::App for MuzJetterApp {
                     });
                     self.tour_anchors
                         .record(TourAnchor::ReGenreControls, rg_scope.response.rect);
-                    if rg_scope.inner {
+                    let rg_outcome = rg_scope.inner;
+                    if rg_outcome.filter_changed {
                         self.refresh_regene_only();
+                    }
+                    if rg_outcome.config_changed {
+                        self.engine
+                            .send(EngineCommand::UpdateConfig(self.config.clone()));
+                    }
+                    if !rg_outcome.edit_tags_track_ids.is_empty() {
+                        let recs = self
+                            .db
+                            .get_tracks_by_ids(&rg_outcome.edit_tags_track_ids)
+                            .unwrap_or_default();
+                        open_tag_editor(
+                            &mut self.regene_state.tag_editor,
+                            &recs,
+                            &rg_outcome.edit_tags_track_ids,
+                        );
+                    }
+                    if !rg_outcome.add_to_playlist_ids.is_empty() {
+                        let (added, skipped) = self
+                            .playlist_state
+                            .add_tracks(&rg_outcome.add_to_playlist_ids);
+                        let target_name = &self.playlist_state.active_name;
+                        let msg = match (added, skipped) {
+                            (0, _) => format!("Track(s) already in \"{target_name}\""),
+                            (a, 0) => format!("Added {a} track(s) -> \"{target_name}\""),
+                            (a, s) => format!(
+                                "Added {a} track(s) -> \"{target_name}\" ({s} already in set)"
+                            ),
+                        };
+                        self.playlist_state.status_banner = Some(msg.clone());
+                        self.last_summary_text = Some(msg);
+                        self.refresh_playlists_only();
+                    }
+                    if let Some((pl_id, pl_name, ids)) = rg_outcome.add_to_existing_playlist {
+                        match self.db.append_tracks_to_playlist(pl_id, &ids) {
+                            Ok((added, skipped)) => {
+                                if self.playlist_state.active_playlist_id == Some(pl_id)
+                                    && added > 0
+                                {
+                                    let was_dirty = self.playlist_state.dirty;
+                                    self.playlist_state.add_tracks(&ids);
+                                    self.playlist_state.dirty = was_dirty;
+                                }
+                                let msg = match (added, skipped) {
+                                    (0, _) => format!("Already in \"{pl_name}\""),
+                                    (a, 0) => format!("Added {a} track(s) -> \"{pl_name}\""),
+                                    (a, s) => format!(
+                                        "Added {a} track(s) -> \"{pl_name}\" ({s} skipped)"
+                                    ),
+                                };
+                                self.last_summary_text = Some(msg);
+                                self.refresh_playlists_only();
+                            }
+                            Err(err) => {
+                                self.last_error = Some(format!(
+                                    "Could not add to playlist \"{pl_name}\": {err}"
+                                ));
+                            }
+                        }
+                    }
+                    if let Some((pl_name, ids)) = rg_outcome.create_playlist_with_tracks {
+                        match self.db.create_playlist(&pl_name, &ids) {
+                            Ok(_) => {
+                                self.last_summary_text = Some(format!(
+                                    "Created playlist \"{pl_name}\" ({} track(s))",
+                                    ids.len()
+                                ));
+                                self.refresh_playlists_only();
+                            }
+                            Err(err) => {
+                                self.last_error = Some(format!(
+                                    "Could not create playlist \"{pl_name}\": {err}"
+                                ));
+                            }
+                        }
+                    }
+                    if !rg_outcome.analyze_ai_track_ids.is_empty() {
+                        if self.ai_model_installed {
+                            let count = rg_outcome.analyze_ai_track_ids.len();
+                            self.engine.send(EngineCommand::RunAiDetection {
+                                scope: ReGenreScope::TrackIds(rg_outcome.analyze_ai_track_ids),
+                                force_rescan: true,
+                            });
+                            self.last_summary_text =
+                                Some(format!("Scanning {count} track(s) in AI Detector..."));
+                        } else {
+                            self.onnx_setup_error = None;
+                            self.onnx_setup_modal_open = true;
+                            self.last_summary_text = Some(
+                                "Download the AI Detector ONNX model to scan tracks for AI."
+                                    .to_string(),
+                            );
+                        }
                     }
                 }
                 ActiveTab::AiDetector => {
@@ -3134,15 +3231,16 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
 
 fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str) {
     let selected = *current == target;
-    let inactive_color = match target {
+    let tab_accent = match target {
+        ActiveTab::Dashboard => accent_cyan(),
         ActiveTab::Library => accent_lime(),
         ActiveTab::SonicMap => accent_cyan(),
         ActiveTab::ZipCleanup => accent_orange(),
         ActiveTab::ReGenre => accent_purple(),
         ActiveTab::AiDetector => accent_pink(),
-        _ => text_primary(),
+        ActiveTab::Settings => text_primary(),
     };
-    if styled_tab_button(ui, selected, label, inactive_color).clicked() {
+    if primary_nav_tab_button(ui, selected, label, tab_accent).clicked() {
         *current = target;
     }
 }
