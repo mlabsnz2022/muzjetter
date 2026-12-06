@@ -11,9 +11,12 @@ pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(12, 16, 23);
 
 pub const ACCENT_CYAN: Color32 = Color32::from_rgb(34, 211, 238);
 pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
+pub const ACCENT_LIME: Color32 = Color32::from_rgb(163, 230, 53);
 pub const ACCENT_AMBER: Color32 = Color32::from_rgb(251, 191, 36);
+pub const ACCENT_ORANGE: Color32 = Color32::from_rgb(251, 146, 60);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(248, 113, 113);
 pub const ACCENT_PURPLE: Color32 = Color32::from_rgb(167, 139, 250);
+pub const ACCENT_PINK: Color32 = Color32::from_rgb(249, 168, 212);
 
 pub fn apply_studio_theme(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();

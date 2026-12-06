@@ -16,8 +16,8 @@ use muz_core::{
 use crate::audio::AudioPlayer;
 use crate::theme::{
     apply_studio_theme, card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
-    TEXT_ON_ACCENT, TEXT_PRIMARY,
+    ACCENT_EMERALD, ACCENT_LIME, ACCENT_ORANGE, ACCENT_PINK, ACCENT_PURPLE, ACCENT_RED,
+    BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
@@ -935,6 +935,7 @@ impl MuzJetterApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Dashboard, "Dashboard");
+                    tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
 
                     let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
                     let zip_label = if zip_badge_count == 0 {
@@ -944,9 +945,6 @@ impl MuzJetterApp {
                     };
                     tab_btn(ui, &mut self.active_tab, ActiveTab::ZipCleanup, &zip_label);
 
-                    tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
-
-                    tab_btn(ui, &mut self.active_tab, ActiveTab::Settings, "Settings & Genres");
                     let regene_label = if self.regene_counts.pending > 0 {
                         format!("Re-genre Lab ({})", self.regene_counts.pending)
                     } else {
@@ -1718,10 +1716,12 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
 
 fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str) {
     let selected = *current == target;
-    let inactive_color = if target == ActiveTab::ReGenre {
-        ACCENT_PURPLE
-    } else {
-        TEXT_PRIMARY
+    let inactive_color = match target {
+        ActiveTab::Library => ACCENT_LIME,
+        ActiveTab::ZipCleanup => ACCENT_ORANGE,
+        ActiveTab::ReGenre => ACCENT_PURPLE,
+        ActiveTab::AiDetector => ACCENT_PINK,
+        _ => TEXT_PRIMARY,
     };
     if styled_tab_button(ui, selected, label, inactive_color).clicked() {
         *current = target;

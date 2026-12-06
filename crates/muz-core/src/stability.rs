@@ -29,6 +29,7 @@ struct ObservedFile {
     size: u64,
     mtime: Option<SystemTime>,
     first_unchanged_at: Instant,
+    saw_unstable: bool,
 }
 
 /// Ensures newly added files are completely downloaded and unlocked before processing.
@@ -73,6 +74,7 @@ impl StabilityTracker {
                     size: 0,
                     mtime: meta.modified().ok(),
                     first_unchanged_at: Instant::now(),
+                    saw_unstable: true,
                 },
             );
             return FileStability::StillDownloading;
@@ -86,6 +88,7 @@ impl StabilityTracker {
                     size,
                     mtime: meta.modified().ok(),
                     first_unchanged_at: Instant::now(),
+                    saw_unstable: true,
                 },
             );
             return FileStability::StillDownloading;
@@ -102,16 +105,24 @@ impl StabilityTracker {
                 size,
                 mtime,
                 first_unchanged_at: now,
+                saw_unstable: false,
             });
 
         if entry.size != size || entry.mtime != mtime {
             entry.size = size;
             entry.mtime = mtime;
             entry.first_unchanged_at = now;
+            entry.saw_unstable = true;
             return FileStability::StillDownloading;
         }
 
-        if now.duration_since(entry.first_unchanged_at) < delay {
+        let settled_in_memory = now.duration_since(entry.first_unchanged_at) >= delay;
+        let settled_by_mtime = !entry.saw_unstable
+            && mtime
+                .and_then(|mt| SystemTime::now().duration_since(mt).ok())
+                .is_some_and(|age| age >= delay);
+
+        if !settled_in_memory && !settled_by_mtime {
             return FileStability::StillDownloading;
         }
 
@@ -139,6 +150,10 @@ impl StabilityTracker {
     pub fn tracked_count(&self) -> usize {
         self.observed.len()
     }
+
+    pub fn pending_paths(&self) -> Vec<PathBuf> {
+        self.observed.keys().cloned().collect()
+    }
 }
 
 /// Checks whether no other process holds an active write/exclusive lock on `path`.
@@ -161,4 +176,57 @@ fn is_valid_zip_structure(path: &Path) -> bool {
         return false;
     };
     zip::ZipArchive::new(file).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    #[test]
+    fn stability_tracker_passes_aged_file_on_first_scan_and_holds_fresh_or_previously_locked() {
+        let dir = TempDir::new().unwrap();
+        let mut tracker = StabilityTracker::new();
+
+        // 1. Brand-new unlocked file with delay=5s holds on first check
+        let fresh = dir.path().join("fresh.mp3");
+        fs::write(&fresh, b"audio payload").unwrap();
+        assert_eq!(tracker.check_path(&fresh, 5), FileStability::StillDownloading);
+
+        // 2. Existing file modified 60s ago with delay=5s passes immediately on first check
+        let aged = dir.path().join("aged.mp3");
+        {
+            let mut f = fs::File::create(&aged).unwrap();
+            f.write_all(b"aged audio payload").unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+        }
+        assert_eq!(tracker.check_path(&aged, 5), FileStability::Ready);
+
+        // 3. Aged file that was seen locked still holds after unlock until delay elapses
+        let locked_aged = dir.path().join("locked_aged.mp3");
+        {
+            let mut opts = OpenOptions::new();
+            opts.create(true).write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.share_mode(0);
+            }
+            let mut handle = opts.open(&locked_aged).unwrap();
+            handle.write_all(b"partial aged audio").unwrap();
+            handle
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+            assert_eq!(
+                tracker.check_path(&locked_aged, 5),
+                FileStability::StillDownloading
+            );
+        }
+        assert_eq!(
+            tracker.check_path(&locked_aged, 5),
+            FileStability::StillDownloading
+        );
+    }
 }

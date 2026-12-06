@@ -273,8 +273,27 @@ async fn run_engine_loop(
                             continue;
                         }
                         cancel_flag.store(false, Ordering::Relaxed);
-                        run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, dry_run_override, &event_tx, &repaint).await;
+                        let summary_opt = run_pass_in_blocking(
+                            &config,
+                            &db,
+                            &mut stability,
+                            &cancel_flag,
+                            dry_run_override,
+                            &event_tx,
+                            &repaint,
+                        )
+                        .await;
                         emit_disk_status(&config, &emit);
+                        let effective_dry_run = dry_run_override.unwrap_or(config.dry_run);
+                        if !effective_dry_run
+                            && summary_opt.is_some_and(|s| s.waiting_on_downloads > 0)
+                        {
+                            for p in stability.pending_paths() {
+                                if !pending_watch_files.contains(&p) {
+                                    pending_watch_files.push(p);
+                                }
+                            }
+                        }
                         seconds_until_scan = config.scan_interval_secs.max(10);
                     }
                     EngineCommand::RescanDatabase => {
@@ -941,7 +960,7 @@ async fn run_pass_in_blocking(
     dry_run_override: Option<bool>,
     event_tx: &UnboundedSender<EngineEvent>,
     repaint: &Arc<dyn Fn() + Send + Sync>,
-) {
+) -> Option<crate::events::PassSummary> {
     let cfg = config.clone();
     let db_clone = db.clone();
     let cancel = cancel_flag.clone();
@@ -960,19 +979,22 @@ async fn run_pass_in_blocking(
     .await;
 
     match res {
-        Ok((returned_stab, Ok(_summary))) => {
+        Ok((returned_stab, Ok(summary))) => {
             *stability = returned_stab;
+            Some(summary)
         }
         Ok((returned_stab, Err(err))) => {
             *stability = returned_stab;
             error!("Processing pass failed: {err}");
             let _ = event_tx.send(EngineEvent::Error(format!("{err}")));
             (repaint)();
+            None
         }
         Err(join_err) => {
             error!("Engine task panicked: {join_err}");
             let _ = event_tx.send(EngineEvent::Error(format!("Engine task error: {join_err}")));
             (repaint)();
+            None
         }
     }
 }

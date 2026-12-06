@@ -2258,3 +2258,39 @@ fn playlist_move_export_moves_files_and_removes_from_catalog() {
         .is_empty());
     assert!(db.get_playlist_tracks(pl_id).unwrap().is_empty());
 }
+
+#[test]
+fn first_scan_moves_aged_mp3_immediately_even_with_nonzero_stability_delay() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    let mp3 = watch.join("ready_already.mp3");
+    write_synthetic_mp3(&mp3, Some("Techno"), Some("Artist"), Some("Ready"), 0xC1);
+    {
+        let file = OpenOptions::new().write(true).open(&mp3).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+    }
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 5,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let summary =
+        run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(summary.sorted_count, 1);
+    assert_eq!(summary.waiting_on_downloads, 0);
+    assert!(!mp3.exists());
+    assert!(out.join("Techno").join("ready_already.mp3").is_file());
+}
