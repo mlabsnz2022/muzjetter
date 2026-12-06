@@ -35,7 +35,7 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.0.7"
+            "v1.1.0"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -68,15 +68,15 @@ jobs:
           Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
 
           ### What's New in $tag
-          - **DJ Tag-Only Mode (`InPlaceTagger`) + 5 DJ Audio Formats (`MP3`, `WAV`, `FLAC`, `AIFF`, `M4A`)**: Scan existing Rekordbox, Serato, Traktor, Engine DJ, and VirtualDJ libraries read-only and write updated Genre and ID3/RIFF/Vorbis/MP4 tags **IN PLACE** without moving or renaming any files (preserving Serato `GEOB` cues, Traktor `PRIV` frames, and artwork).
-          - **Multi-Field In-Place Tag Editor (`E`) & Quick Genre Tagging (`G`)**: Edit Genre, Artist, Title, Album, BPM, Key (`InitialKey`), and Comment on single tracks or in smart Bulk Edit mode.
-          - **Clean `MUSIC\` Genre Layout + 1-Click `Tidy into MUSIC\`**: Sorts tracks into `<Output>\MUSIC\<Genre>\` while isolating `SETS`, `DUPES`, `UNKNOWN`, `ERRORED`, `LOOPS`, `AI_GENERATED`, `SAMPLEPACKS`, and `APPS` at the root.
-          - **Broken ZIP Salvage (`ERRORED\`) & Clear Activity Log**: Recovers readable audio tracks from damaged or partial archives without stalling remaining files, quarantines problematic ZIPs into `<Output>\ERRORED\`, and adds a `Clear Log` button on Dashboard.
-          - **Live Interactive Spotlight Tours, Context Help (`F1`) & PDF User Manual**: Guided Downloads Organizer and DJ Tag-Only onboarding tours, searchable `F1` Context Help drawer, and downloadable `MuzJetter-User-Manual.pdf`.
-          - **Responsive Resize Layout & Clean Genre Filter Bar**: Toolbars auto-stack without overlapping when resized, side panels budget width dynamically, tables scroll horizontally cleanly, and Library genre filter buttons show colored text by default until toggled on.
-          - **One-Time Offline ONNX Setup & In-App Self-Updater**: First-run popup explains firewall access and 100% offline ONNX execution, plus startup update checks and SHA-256-verified in-app self-updates with clean auto-restart.
+          - **Interactive Sonic Map (`Sound Map` tab)**: Explore your entire music library visually by how tracks actually sound—offline in pure Rust! Combines Elemental Audio DNA (Sub-Bass, Bass Body, Kick Punch, Energy, Air & Shimmer, Organic vs. Electronic, Major/Minor brightness, onset BPM, and Camelot harmonic key) with optional Discogs-EffNet400 neural subculture fusion:
+            - **2 Interactive Lenses**: `Sonic Galaxy` (2D similarity clusters with floating genre territory labels) and `Sound Axes` (map any sonic characteristic onto X and Y axes).
+            - **4 Perceptual Color Modes**: `Sonic Energy` (indigo/violet for gentle organic tracks through cyan/amber up to hot orange/crimson for loud bassy club tracks), `Genre`, `BPM Heatmap`, and `Key Match`.
+            - **DJ Crate-Digging Tools**: Toggleable Hover Audition (25% needle-drop), Click-to-Focus + Top 10 Sonic Neighbors constellation, BPM Lock (`+/- 4/6/8`), Harmonic Key Match filter, pulsing `F3` search, Shift+Drag Lasso to Set Builder, full DJ right-click actions (Send to Current Set, Searchable Any-Playlist Picker + Create Playlist, Searchable Move/Re-genre, Edit All Tags, Analyze Genre / AI, Filter Lock, Locate in LIBRARY, Recycle / Permanent Delete), and **`P`** hotkey to add playing tracks seamlessly without shifting the map.
+          - **8 Curated Color Themes & Opaque WCAG Status Pills**: Instant live theme switching in Settings (`Studio Midnight`, `Ableton Slate` gray + darker pastels, `Daytime Studio` cool light gray, `Warm Paper`, `Catppuccin Mocha`, `Nord Booth`, `Tokyo Night`, and `Booth Night`), plus crisp opaque status pills that stay legible over selected rows.
+          - **Glitch-Free Audio Scrubbing (`DeclickSource`)**: Micro fade-out/fade-in and post-seek transient muting eliminate MP3 and audio clicks when dragging or jumping the playhead.
+          - **AI Detector & Library UX Upgrades**: Hides 0% non-AI tracks, sortable AI Detector columns, `Ignore` button to clear false positives, Library right-click `Analyze Genre` and `Analyze for AI`, prominent `F3` search bars across tabs, compact top-bar Drive Space indicator, and aligned Set Builder panel with pinned Export footer.
 
-          *Also includes Set Builder playlist panel & `SETS` exporter, sortable BPM/Duration/Key/Comment/Folder columns, DJ keyboard crate-digging, local Re-genre Lab & AI Detector ONNX engines, and multi-library profiles.*
+          *Also includes DJ Tag-Only in-place mode, interactive spotlight tours (`F1`) & PDF manual, Set Builder playlist & `SETS\` exporter, one-time ONNX firewall onboarding, and SHA-256-verified in-app self-updater.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release
