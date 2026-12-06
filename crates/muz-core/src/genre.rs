@@ -1,6 +1,167 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
+
+pub const MUSIC_ROOT_FOLDER: &str = "MUSIC";
+pub const UTILITY_BUCKETS: &[&str] = &[
+    "AI_GENERATED",
+    "APPS",
+    "DUPES",
+    "ERRORED",
+    "LOOPS",
+    "SAMPLEPACKS",
+    "SETS",
+    "UNKNOWN",
+];
+
+pub fn is_utility_bucket_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    UTILITY_BUCKETS
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn destination_dir_for_genre(output_dir: &Path, genre: &str) -> PathBuf {
+    let clean = genre.trim();
+    if is_utility_bucket_name(clean) {
+        output_dir.join(clean)
+    } else {
+        output_dir.join(MUSIC_ROOT_FOLDER).join(clean)
+    }
+}
+
+pub fn resolve_existing_genre_dir(output_dir: &Path, genre: &str) -> PathBuf {
+    let clean = genre.trim();
+    if is_utility_bucket_name(clean) {
+        return output_dir.join(clean);
+    }
+    let under_music = output_dir.join(MUSIC_ROOT_FOLDER).join(clean);
+    if under_music.exists() {
+        return under_music;
+    }
+    let legacy = output_dir.join(clean);
+    if legacy.exists() {
+        return legacy;
+    }
+    under_music
+}
+
+pub fn sanitize_windows_filename(name: &str) -> String {
+    let trimmed_input = name.trim();
+    let p = Path::new(trimmed_input);
+    let raw_ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    let raw_stem = match raw_ext {
+        Some(ext) => trimmed_input
+            .strip_suffix(&format!(".{ext}"))
+            .or_else(|| {
+                p.file_stem().and_then(|s| s.to_str())
+            })
+            .unwrap_or(trimmed_input),
+        None => trimmed_input,
+    };
+
+    let clean_part = |part: &str| -> String {
+        part.chars()
+            .map(|ch| match ch {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                c if c.is_control() => '_',
+                c => c,
+            })
+            .collect()
+    };
+
+    let mut clean_stem = clean_part(raw_stem)
+        .trim()
+        .trim_end_matches('.')
+        .trim()
+        .to_string();
+    if clean_stem.is_empty() {
+        clean_stem = "track".to_string();
+    }
+
+    let upper = clean_stem.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        clean_stem = format!("_{clean_stem}");
+    }
+
+    match raw_ext {
+        Some(ext) => {
+            let clean_ext = clean_part(ext).trim().trim_matches('.').to_string();
+            if clean_ext.is_empty() {
+                clean_stem
+            } else {
+                format!("{clean_stem}.{clean_ext}")
+            }
+        }
+        None => clean_stem,
+    }
+}
+
+pub fn count_legacy_root_genre_folders(output_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(output_dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".muzjetter_tmp"
+            || name_str.eq_ignore_ascii_case(MUSIC_ROOT_FOLDER)
+            || is_utility_bucket_name(&name_str)
+        {
+            continue;
+        }
+        count += 1;
+    }
+    count
+}
+
+pub fn count_files_in_dir(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
+        .count()
+}
 
 /// Built-in canonical genre dictionary (~65 genres).
 /// Sorted longest-first during matching so specific subgenres win over broad ones.

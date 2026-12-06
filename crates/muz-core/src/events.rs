@@ -6,6 +6,7 @@ use crate::ai_detect::AiScanSummary;
 use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
+use crate::organizer::TidyFoldersSummary;
 use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope};
 use crate::scanner::ZipKind;
@@ -23,6 +24,7 @@ pub enum TaskKind {
     DownloadingAiModel,
     DetectingAi,
     ExportingPlaylist,
+    TidyingFolders,
 }
 
 impl TaskKind {
@@ -39,6 +41,7 @@ impl TaskKind {
             Self::DownloadingAiModel => "Downloading AI Detector Model",
             Self::DetectingAi => "Scanning for AI-Generated Audio",
             Self::ExportingPlaylist => "Exporting Playlist Set",
+            Self::TidyingFolders => "Tidying Library Folders",
         }
     }
 }
@@ -73,6 +76,7 @@ pub struct PassSummary {
     pub sample_packs_extracted: usize,
     pub apps_extracted: usize,
     pub ambiguous_zips_queued: usize,
+    pub errored_zips_moved: usize,
     pub skipped_already_scanned: usize,
     pub waiting_on_downloads: usize,
     pub errors: Vec<String>,
@@ -114,6 +118,7 @@ pub enum EngineEvent {
     AiDetectorModelStatusChanged { installed: bool },
     AiDetectionFinished(AiScanSummary),
     PlaylistExportFinished(PlaylistExportSummary),
+    TidyFoldersFinished(TidyFoldersSummary),
     CatalogChanged,
     Error(String),
 }
@@ -165,5 +170,7 @@ pub enum EngineCommand {
         track_ids: Vec<i64>,
     },
     ExportPlaylist(PlaylistExportOptions),
+    ClearActivityLog,
+    TidyOutputFolders,
     Shutdown,
 }

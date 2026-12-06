@@ -126,14 +126,27 @@ impl StabilityTracker {
             return FileStability::StillDownloading;
         }
 
-        // Extra structural check for ZIP archives: ensure EOCD parses cleanly.
+        // Extra structural check for ZIP archives: hold brand-new/active downloads until EOCD parses,
+        // but allow aged/settled unreadable ZIPs through so the organizer can move them to ERRORED.
         if path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
             && !is_valid_zip_structure(path)
         {
-            return FileStability::StillDownloading;
+            let zip_grace = if delay_secs == 0 {
+                Duration::ZERO
+            } else {
+                delay.max(Duration::from_secs(15))
+            };
+            let zip_settled_mem = now.duration_since(entry.first_unchanged_at) >= zip_grace;
+            let zip_settled_mtime = !entry.saw_unstable
+                && mtime
+                    .and_then(|mt| SystemTime::now().duration_since(mt).ok())
+                    .is_some_and(|age| age >= zip_grace);
+            if !zip_settled_mem && !zip_settled_mtime {
+                return FileStability::StillDownloading;
+            }
         }
 
         FileStability::Ready

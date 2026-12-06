@@ -4,13 +4,13 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, ProgressBar, RichText, Ui};
 use muz_core::{
-    inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
-    is_watch_dir_acknowledged, normalize_db_path, ActivityRecord, AiDetectionCounts,
-    AiDetectionRow, AiVerdict, AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats,
-    DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount,
-    OutputSwitchBehavior, PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow,
-    ReGenreScope, RiskLevel, TaskKind, TaskProgress, TrackRecord, WatchFolderSafetyReport,
-    CURRENT_DISCLAIMER_VERSION,
+    count_files_in_dir, count_legacy_root_genre_folders, inspect_watch_folder_safety,
+    is_ai_detector_model_installed, is_model_installed, is_watch_dir_acknowledged,
+    normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AiVerdict,
+    AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
+    EngineCommand, EngineEvent, EngineHandle, GenreCount, OutputSwitchBehavior, PendingZipRecord,
+    PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel, TaskKind,
+    TaskProgress, TrackRecord, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION,
 };
 
 use crate::audio::AudioPlayer;
@@ -73,6 +73,8 @@ pub struct MuzJetterApp {
     ai_badges: HashMap<i64, (AiVerdict, f32)>,
     playlists: Vec<PlaylistSummary>,
     playlist_draft_tracks: Vec<TrackRecord>,
+    legacy_root_genre_count: usize,
+    errored_zip_count: usize,
 
     // View states
     activity_filter: String,
@@ -148,6 +150,8 @@ impl MuzJetterApp {
             ai_badges: HashMap::new(),
             playlists: Vec::new(),
             playlist_draft_tracks: Vec::new(),
+            legacy_root_genre_count: 0,
+            errored_zip_count: 0,
             activity_filter: String::new(),
             zip_state: ZipCleanupState::default(),
             library_state: LibraryViewState::default(),
@@ -174,6 +178,18 @@ impl MuzJetterApp {
         self.pending_zips = self.db.list_pending_zips().unwrap_or_default();
         self.ambiguous_zips = self.db.list_ambiguous_zips().unwrap_or_default();
         self.activity = self.db.list_activity(150).unwrap_or_default();
+        self.legacy_root_genre_count = self
+            .config
+            .output_dir
+            .as_deref()
+            .map(count_legacy_root_genre_folders)
+            .unwrap_or(0);
+        self.errored_zip_count = self
+            .config
+            .output_dir
+            .as_deref()
+            .map(|d| count_files_in_dir(&d.join("ERRORED")))
+            .unwrap_or(0);
         self.refresh_scanned_history_count();
         self.refresh_tracks_only();
         self.refresh_playlists_only();
@@ -323,6 +339,9 @@ impl MuzJetterApp {
                         if summary.ambiguous_zips_queued > 0 {
                             parts.push(format!("Needs Review: {}", summary.ambiguous_zips_queued));
                         }
+                        if summary.errored_zips_moved > 0 {
+                            parts.push(format!("Errored ZIPs: {}", summary.errored_zips_moved));
+                        }
                         if summary.skipped_already_scanned > 0 {
                             parts.push(format!("Skipped: {}", summary.skipped_already_scanned));
                         }
@@ -412,6 +431,16 @@ impl MuzJetterApp {
                     self.last_summary_text = Some(msg.clone());
                     self.playlist_state.last_exported_dir = Some(summary.export_dir);
                     self.playlist_state.status_banner = Some(msg);
+                    if let Some(first_err) = summary.errors.first() {
+                        self.last_error = Some(first_err.clone());
+                    }
+                    need_refresh = true;
+                }
+                EngineEvent::TidyFoldersFinished(summary) => {
+                    self.last_summary_text = Some(format!(
+                        "Tidied {} genre folder(s) ({} file(s), {} DB record(s) updated) into MUSIC\\",
+                        summary.folders_moved, summary.files_moved, summary.db_rows_updated
+                    ));
                     if let Some(first_err) = summary.errors.first() {
                         self.last_error = Some(first_err.clone());
                     }
@@ -1416,6 +1445,8 @@ impl eframe::App for MuzJetterApp {
                         &self.config,
                         &self.stats,
                         &self.genres,
+                        self.legacy_root_genre_count,
+                        self.errored_zip_count,
                         &self.activity,
                         &mut self.activity_filter,
                         &self.engine,
@@ -1452,6 +1483,13 @@ impl eframe::App for MuzJetterApp {
                                 !self.config.group_genres_by_family;
                             self.engine
                                 .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                        DashboardAction::TidyOutputFolders => {
+                            self.audio.stop();
+                            self.engine.send(EngineCommand::TidyOutputFolders);
+                        }
+                        DashboardAction::ClearActivityLog => {
+                            self.engine.send(EngineCommand::ClearActivityLog);
                         }
                     }
                 }
@@ -1572,12 +1610,18 @@ impl eframe::App for MuzJetterApp {
                         &mut self.config,
                         &mut self.settings_state,
                         self.scanned_history_count,
+                        self.legacy_root_genre_count,
                         is_rescanning_db,
                         !self.is_scanning,
                         &mut self.audio,
                         &self.engine,
                     ) {
                         self.refresh_catalog_views();
+                    }
+                    if self.settings_state.tidy_folders_requested {
+                        self.settings_state.tidy_folders_requested = false;
+                        self.audio.stop();
+                        self.engine.send(EngineCommand::TidyOutputFolders);
                     }
                     if let Some(pid) = self.settings_state.switch_library_id_requested.take() {
                         if !self.is_scanning {

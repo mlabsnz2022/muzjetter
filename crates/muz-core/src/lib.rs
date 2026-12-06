@@ -32,7 +32,11 @@ pub use db::{
 };
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
-pub use genre::{sanitize_windows_folder_name, GenreEngine};
+pub use genre::{
+    count_files_in_dir, count_legacy_root_genre_folders, destination_dir_for_genre,
+    is_utility_bucket_name, resolve_existing_genre_dir, sanitize_windows_filename,
+    sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER, UTILITY_BUCKETS,
+};
 pub use metadata::{
     extract_bpm_from_filename, extract_metadata, parse_bpm_tag, GenreSource, MetadataHints,
     TrackMetadata,
@@ -40,7 +44,8 @@ pub use metadata::{
 pub use organizer::{
     delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
     reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
-    run_processing_pass, undo_last_batch, TrackDeleteResult, TrackReassignResult, ZipDeleteResult,
+    run_processing_pass, tidy_output_folders_into_music, undo_last_batch, TidyFoldersSummary,
+    TrackDeleteResult, TrackReassignResult, ZipDeleteResult,
 };
 pub use playlist::{
     export_playlist, format_numbered_export_filename, PlaylistExportMode, PlaylistExportOptions,

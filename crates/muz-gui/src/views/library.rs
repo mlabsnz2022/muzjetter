@@ -6,8 +6,8 @@ use std::time::Duration;
 use egui::{RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
 use muz_core::{
-    AiVerdict, AppConfig, EngineCommand, EngineHandle, GenreCount, GenreEngine, LibraryColumn,
-    TrackFilter, TrackRecord, TrackStatus,
+    resolve_existing_genre_dir, AiVerdict, AppConfig, EngineCommand, EngineHandle, GenreCount,
+    GenreEngine, LibraryColumn, TrackFilter, TrackRecord, TrackStatus,
 };
 
 use crate::audio::AudioPlayer;
@@ -290,7 +290,7 @@ pub fn render_library(
                             ui.close_menu();
                         }
                         if let Some(ref out) = config.output_dir {
-                            let folder = out.join(pill_genre);
+                            let folder = resolve_existing_genre_dir(out, pill_genre);
                             if ui.button("📁 Open Genre Folder").clicked() {
                                 open_in_explorer(&folder);
                                 ui.close_menu();

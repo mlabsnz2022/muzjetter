@@ -1396,6 +1396,12 @@ impl CatalogDb {
         Ok(out)
     }
 
+    pub fn clear_activity_log(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = conn.execute("DELETE FROM activity_log", [])?;
+        Ok(deleted)
+    }
+
     /// Returns tracks from the most recent loose-file processing batch eligible for undo.
     pub fn last_undoable_batch_tracks(&self) -> Result<Vec<TrackRecord>> {
         let conn = self.conn.lock().unwrap();
@@ -1765,6 +1771,79 @@ impl CatalogDb {
             params![bpm, duration_secs, id],
         )?;
         Ok(())
+    }
+
+    pub fn update_track_paths_for_moved_dir(&self, old_dir: &Path, new_dir: &Path) -> Result<usize> {
+        let norm_old = normalize_maybe_moved_path(old_dir);
+        let old_comp_count = Path::new(&norm_old).components().count();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let candidates: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, file_path FROM tracks")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        let mut updated = 0usize;
+        for (id, fp) in candidates {
+            let fp_clean = fp.strip_prefix(r"\\?\").unwrap_or(&fp);
+            let norm_fp = normalize_maybe_moved_path(Path::new(fp_clean));
+            if path_is_under(&norm_fp, &norm_old) {
+                let mut rel = PathBuf::new();
+                for comp in Path::new(fp_clean).components().skip(old_comp_count) {
+                    rel.push(comp.as_os_str());
+                }
+                let updated_path = new_dir.join(rel);
+                tx.execute(
+                    "UPDATE tracks SET file_path = ?1 WHERE id = ?2",
+                    params![updated_path.to_string_lossy().to_string(), id],
+                )?;
+                updated += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn update_track_path_by_old_path(&self, old_path: &Path, new_path: &Path) -> Result<usize> {
+        let norm_old = normalize_maybe_moved_path(old_path);
+        let new_file_name = new_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let new_path_str = new_path.to_string_lossy().to_string();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let candidates: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, file_path FROM tracks")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        let mut updated = 0usize;
+        for (id, fp) in candidates {
+            let fp_clean = fp.strip_prefix(r"\\?\").unwrap_or(&fp);
+            if normalize_maybe_moved_path(Path::new(fp_clean)) == norm_old {
+                tx.execute(
+                    "UPDATE tracks SET file_path = ?1, file_name = ?2 WHERE id = ?3",
+                    params![new_path_str, new_file_name, id],
+                )?;
+                updated += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
     }
 
     pub fn list_tracks_for_ai_scan(
@@ -2148,6 +2227,29 @@ fn row_to_pending_zip(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingZipRecor
 
 pub fn normalize_zip_entry_key(entry_path: &str) -> String {
     entry_path.replace('\\', "/").to_ascii_lowercase()
+}
+
+fn normalize_maybe_moved_path(path: &Path) -> String {
+    let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur: Option<&Path> = Some(path);
+    while let Some(p) = cur {
+        if p.exists() {
+            if let Ok(canon) = fs::canonicalize(p) {
+                let mut rebuilt = canon;
+                for part in missing_tail.iter().rev() {
+                    rebuilt.push(part);
+                }
+                return normalize_path_str(&rebuilt.to_string_lossy());
+            }
+            break;
+        }
+        let Some(name) = p.file_name() else {
+            break;
+        };
+        missing_tail.push(name.to_os_string());
+        cur = p.parent();
+    }
+    normalize_path_str(&path.to_string_lossy())
 }
 
 fn path_is_under(norm_child: &str, norm_root: &str) -> bool {

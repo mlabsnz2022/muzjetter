@@ -94,5 +94,6 @@ pub fn task_kind_key(kind: TaskKind) -> u8 {
         TaskKind::DownloadingAiModel => 8,
         TaskKind::DetectingAi => 9,
         TaskKind::ExportingPlaylist => 10,
+        TaskKind::TidyingFolders => 11,
     }
 }

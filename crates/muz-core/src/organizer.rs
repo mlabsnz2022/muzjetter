@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zip::ZipArchive;
 
@@ -18,7 +19,10 @@ use crate::dedupe::{
 };
 use crate::disk::{check_disk_status, has_enough_space, DiskHealth};
 use crate::events::{EngineEvent, PassSummary, TaskKind, TaskProgress};
-use crate::genre::{sanitize_windows_folder_name, GenreEngine};
+use crate::genre::{
+    destination_dir_for_genre, is_utility_bucket_name, sanitize_windows_filename,
+    sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER,
+};
 use crate::metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
 use crate::scanner::{
     inspect_zip_archive, scan_watch_directory, AudioFormat, DiscoveredItem, ZipAudioEntry,
@@ -48,6 +52,14 @@ pub struct TrackReassignResult {
     pub success: bool,
     pub new_path: Option<PathBuf>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TidyFoldersSummary {
+    pub folders_moved: usize,
+    pub files_moved: usize,
+    pub db_rows_updated: usize,
+    pub errors: Vec<String>,
 }
 
 /// Runs one full scan-and-organize pass on `config.watch_dir` -> `config.output_dir`.
@@ -207,7 +219,7 @@ where
     let total_units: u64 = ready_items
         .iter()
         .map(|it| match it {
-            DiscoveredItem::LooseAudio { .. } => 1,
+            DiscoveredItem::LooseAudio { .. } | DiscoveredItem::UnreadableZip { .. } => 1,
             DiscoveredItem::ZipArchive {
                 kind: ZipKind::MusicTracks,
                 audio_entries,
@@ -304,6 +316,75 @@ where
                 completed_units += 1;
             }
 
+            DiscoveredItem::UnreadableZip {
+                path,
+                size,
+                mtime_epoch,
+                error,
+            } => {
+                let zip_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("broken.zip")
+                    .to_string();
+                emit(EngineEvent::TaskUpdated(TaskProgress {
+                    kind: TaskKind::Organizing,
+                    completed: completed_units,
+                    total: total_units,
+                    current_item: zip_name.clone(),
+                    detail: if dry_run {
+                        "Previewing unreadable ZIP quarantine (Dry Run)".to_string()
+                    } else {
+                        "Moving unreadable ZIP to ERRORED".to_string()
+                    },
+                }));
+
+                if dry_run {
+                    let msg = format!("[DRY RUN] Unreadable ZIP {zip_name} -> ERRORED\\ ({error})");
+                    let _ = db.log_activity(
+                        "warn",
+                        "dry_run_errored_zip",
+                        &msg,
+                        Some(&path),
+                        Some(&output_dir.join("ERRORED")),
+                        Some(&batch_id),
+                    );
+                    summary.errors.push(msg);
+                } else {
+                    match quarantine_errored_zip(&path, output_dir, db, &error, &batch_id) {
+                        Ok(_) => {
+                            summary.errored_zips_moved += 1;
+                            stability.forget(&path);
+                        }
+                        Err(move_err) => {
+                            let msg = format!(
+                                "Unreadable ZIP ({error}); also failed moving {} to ERRORED: {move_err}",
+                                path.display()
+                            );
+                            summary.errors.push(msg.clone());
+                            let _ = db.record_scanned_source_file(
+                                watch_dir,
+                                &path,
+                                "zip_archive",
+                                size,
+                                mtime_epoch,
+                                "partial_error",
+                                Some(&msg),
+                            );
+                            let _ = db.log_activity(
+                                "error",
+                                "zip_error",
+                                &msg,
+                                Some(&path),
+                                None,
+                                Some(&batch_id),
+                            );
+                        }
+                    }
+                }
+                completed_units += 1;
+            }
+
             DiscoveredItem::ZipArchive {
                 path,
                 size,
@@ -315,6 +396,7 @@ where
                 total_uncompressed_bytes,
                 classification_reason,
                 avg_audio_duration_secs,
+                unreadable_entries,
             } => {
                 let zip_display = path
                     .file_name()
@@ -426,7 +508,28 @@ where
                                 summary.sorted_count += zip_res.sorted;
                                 summary.unknown_count += zip_res.unknown;
                                 summary.dupe_count += zip_res.dupes;
-                                if zip_res.verified_all && !dry_run {
+                                let total_failed = zip_res.failed_entries + unreadable_entries;
+                                if total_failed > 0 && !dry_run && !cancel_flag.load(Ordering::Relaxed) {
+                                    let reason = format!(
+                                        "Salvaged {}/{} audio file(s); {} broken entry(ies)",
+                                        zip_res.verified_count,
+                                        audio_entries.len(),
+                                        total_failed
+                                    );
+                                    summary.errors.push(format!("{zip_display}: {reason}"));
+                                    if quarantine_errored_zip(
+                                        &path,
+                                        output_dir,
+                                        db,
+                                        &reason,
+                                        &batch_id,
+                                    )
+                                    .is_ok()
+                                    {
+                                        summary.errored_zips_moved += 1;
+                                        stability.forget(&path);
+                                    }
+                                } else if zip_res.verified_all && !dry_run {
                                     summary.zips_extracted += 1;
                                     stability.forget(&path);
                                     emit(EngineEvent::ZipReadyForCleanup {
@@ -439,24 +542,37 @@ where
                                 let msg = format!("ZIP processing error ({}): {err}", path.display());
                                 summary.errors.push(msg.clone());
                                 if !dry_run && !cancel_flag.load(Ordering::Relaxed) {
-                                    let _ = db.record_scanned_source_file(
-                                        watch_dir,
+                                    if quarantine_errored_zip(
                                         &path,
-                                        "zip_archive",
-                                        size,
-                                        mtime_epoch,
-                                        "partial_error",
-                                        Some(&msg),
-                                    );
+                                        output_dir,
+                                        db,
+                                        &err.to_string(),
+                                        &batch_id,
+                                    )
+                                    .is_ok()
+                                    {
+                                        summary.errored_zips_moved += 1;
+                                        stability.forget(&path);
+                                    } else {
+                                        let _ = db.record_scanned_source_file(
+                                            watch_dir,
+                                            &path,
+                                            "zip_archive",
+                                            size,
+                                            mtime_epoch,
+                                            "partial_error",
+                                            Some(&msg),
+                                        );
+                                        let _ = db.log_activity(
+                                            "error",
+                                            "zip_error",
+                                            &msg,
+                                            Some(&path),
+                                            None,
+                                            Some(&batch_id),
+                                        );
+                                    }
                                 }
-                                let _ = db.log_activity(
-                                    "error",
-                                    "zip_error",
-                                    &msg,
-                                    Some(&path),
-                                    None,
-                                    Some(&batch_id),
-                                );
                             }
                         }
                     }
@@ -477,8 +593,29 @@ where
                             total_units,
                             &mut emit,
                         ) {
-                            Ok(verified_count) => {
-                                if !dry_run && verified_count == all_entries.len() {
+                            Ok(bundle_stats) => {
+                                let total_failed = bundle_stats.failed_entries + unreadable_entries;
+                                if !dry_run && total_failed > 0 && !cancel_flag.load(Ordering::Relaxed) {
+                                    let reason = format!(
+                                        "Salvaged {}/{} file(s); {} broken entry(ies)",
+                                        bundle_stats.verified_count,
+                                        all_entries.len(),
+                                        total_failed
+                                    );
+                                    summary.errors.push(format!("{zip_display}: {reason}"));
+                                    if quarantine_errored_zip(
+                                        &path,
+                                        output_dir,
+                                        db,
+                                        &reason,
+                                        &batch_id,
+                                    )
+                                    .is_ok()
+                                    {
+                                        summary.errored_zips_moved += 1;
+                                        stability.forget(&path);
+                                    }
+                                } else if !dry_run && bundle_stats.verified_count == all_entries.len() {
                                     summary.zips_extracted += 1;
                                     match kind {
                                         ZipKind::SamplePack => summary.sample_packs_extracted += 1,
@@ -488,7 +625,7 @@ where
                                     stability.forget(&path);
                                     emit(EngineEvent::ZipReadyForCleanup {
                                         zip_path: path.clone(),
-                                        verified_count,
+                                        verified_count: bundle_stats.verified_count,
                                     });
                                 }
                             }
@@ -504,28 +641,41 @@ where
                                 );
                                 summary.errors.push(msg.clone());
                                 if !dry_run && !cancel_flag.load(Ordering::Relaxed) {
-                                    let _ = db.record_scanned_source_file(
-                                        watch_dir,
+                                    if quarantine_errored_zip(
                                         &path,
-                                        if kind == ZipKind::SamplePack {
-                                            "sample_pack_zip"
-                                        } else {
-                                            "app_zip"
-                                        },
-                                        size,
-                                        mtime_epoch,
-                                        "partial_error",
-                                        Some(&msg),
-                                    );
+                                        output_dir,
+                                        db,
+                                        &err.to_string(),
+                                        &batch_id,
+                                    )
+                                    .is_ok()
+                                    {
+                                        summary.errored_zips_moved += 1;
+                                        stability.forget(&path);
+                                    } else {
+                                        let _ = db.record_scanned_source_file(
+                                            watch_dir,
+                                            &path,
+                                            if kind == ZipKind::SamplePack {
+                                                "sample_pack_zip"
+                                            } else {
+                                                "app_zip"
+                                            },
+                                            size,
+                                            mtime_epoch,
+                                            "partial_error",
+                                            Some(&msg),
+                                        );
+                                        let _ = db.log_activity(
+                                            "error",
+                                            "zip_error",
+                                            &msg,
+                                            Some(&path),
+                                            None,
+                                            Some(&batch_id),
+                                        );
+                                    }
                                 }
-                                let _ = db.log_activity(
-                                    "error",
-                                    "zip_error",
-                                    &msg,
-                                    Some(&path),
-                                    None,
-                                    Some(&batch_id),
-                                );
                             }
                         }
                     }
@@ -650,7 +800,7 @@ where
         ZipKind::SamplePack | ZipKind::AppPackage => {
             let total_units = all_entries.len() as u64;
             let mut completed = 0u64;
-            let verified = process_bundle_zip_archive(
+            let bundle_stats = process_bundle_zip_archive(
                 watch_root,
                 &zip_path,
                 size,
@@ -666,10 +816,10 @@ where
                 total_units,
                 &mut emit,
             )?;
-            if verified == all_entries.len() {
+            if bundle_stats.failed_entries == 0 && bundle_stats.verified_count == all_entries.len() {
                 emit(EngineEvent::ZipReadyForCleanup {
                     zip_path: zip_path.clone(),
-                    verified_count: verified,
+                    verified_count: bundle_stats.verified_count,
                 });
             }
             Ok(())
@@ -777,7 +927,7 @@ fn process_loose_audio(
         }
     };
 
-    let target_dir = output_dir.join(&folder_name);
+    let target_dir = destination_dir_for_genre(output_dir, &folder_name);
     let dest_path = if dry_run {
         target_dir.join(&file_name)
     } else {
@@ -862,7 +1012,41 @@ struct ZipProcessStats {
     unknown: usize,
     dupes: usize,
     verified_count: usize,
+    failed_entries: usize,
     verified_all: bool,
+}
+
+struct BundleZipStats {
+    verified_count: usize,
+    failed_entries: usize,
+}
+
+fn quarantine_errored_zip(
+    zip_path: &Path,
+    output_dir: &Path,
+    db: &CatalogDb,
+    reason: &str,
+    batch_id: &str,
+) -> Result<PathBuf> {
+    let errored_dir = output_dir.join("ERRORED");
+    fs::create_dir_all(&errored_dir)?;
+    let file_name = zip_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("broken.zip");
+    let safe_name = sanitize_windows_filename(file_name);
+    let dest = unique_destination_path(&errored_dir, &safe_name, false);
+    let size = fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
+    safe_move_file(zip_path, &dest, size, None)?;
+    let _ = db.log_activity(
+        "warn",
+        "zip_errored",
+        &format!("Moved broken ZIP {file_name} -> ERRORED\\ ({reason})"),
+        Some(zip_path),
+        Some(&dest),
+        Some(batch_id),
+    );
+    Ok(dest)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -913,6 +1097,7 @@ where
             unknown: 0,
             dupes: 0,
             verified_count: 0,
+            failed_entries: 0,
             verified_all: false,
         });
     }
@@ -929,6 +1114,7 @@ where
             unknown: 0,
             dupes: 0,
             verified_count: 0,
+            failed_entries: 0,
             verified_all: false,
         };
         let mut dest_folders = BTreeSet::new();
@@ -957,149 +1143,178 @@ where
                 detail: format!("Extracting from {zip_name}"),
             }));
 
-            let staged_path = tmp_dir.join(format!("{}_{}", idx, sanitize_temp_filename(&entry_info.file_name)));
+            let staged_path = tmp_dir.join(format!(
+                "{}_{}",
+                idx,
+                sanitize_temp_filename(&entry_info.file_name)
+            ));
 
-            // Stream extract while computing size + CRC32 + BLAKE3 in one pass
-            let (written_bytes, computed_crc, computed_blake3) = {
-                let mut entry = archive.by_index(entry_info.index)?;
-                let mut out_file = File::create(&staged_path)?;
-                let mut crc_hasher = crc32fast::Hasher::new();
-                let mut b3_hasher = blake3::Hasher::new();
-                let mut buf = [0u8; 64 * 1024];
-                let mut total_written = 0u64;
+            let entry_res = (|| -> Result<()> {
+                let (written_bytes, computed_crc, computed_blake3) = {
+                    let mut entry = archive.by_index(entry_info.index)?;
+                    let mut out_file = File::create(&staged_path)?;
+                    let mut crc_hasher = crc32fast::Hasher::new();
+                    let mut b3_hasher = blake3::Hasher::new();
+                    let mut buf = [0u8; 64 * 1024];
+                    let mut total_written = 0u64;
 
-                loop {
-                    let n = entry.read(&mut buf)?;
-                    if n == 0 {
-                        break;
+                    loop {
+                        let n = entry.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        out_file.write_all(&buf[..n])?;
+                        crc_hasher.update(&buf[..n]);
+                        b3_hasher.update(&buf[..n]);
+                        total_written += n as u64;
                     }
-                    out_file.write_all(&buf[..n])?;
-                    crc_hasher.update(&buf[..n]);
-                    b3_hasher.update(&buf[..n]);
-                    total_written += n as u64;
+                    out_file.sync_all()?;
+                    (
+                        total_written,
+                        crc_hasher.finalize(),
+                        b3_hasher.finalize().to_hex().to_string(),
+                    )
+                };
+
+                emit(EngineEvent::TaskUpdated(TaskProgress {
+                    kind: TaskKind::VerifyingZip,
+                    completed: idx as u64 + 1,
+                    total: audio_entries.len() as u64,
+                    current_item: entry_info.file_name.clone(),
+                    detail: format!("CRC32 & size check ({}/{})", idx + 1, audio_entries.len()),
+                }));
+
+                if written_bytes != entry_info.uncompressed_size {
+                    return Err(anyhow!(
+                        "Size mismatch for {} in {}: expected {} bytes, got {}",
+                        entry_info.file_name,
+                        zip_name,
+                        entry_info.uncompressed_size,
+                        written_bytes
+                    ));
                 }
-                out_file.sync_all()?;
-                (
-                    total_written,
-                    crc_hasher.finalize(),
-                    b3_hasher.finalize().to_hex().to_string(),
-                )
-            };
+                if computed_crc != entry_info.crc32 {
+                    return Err(anyhow!(
+                        "CRC32 mismatch for {} in {}: expected {:#010x}, got {:#010x}",
+                        entry_info.file_name,
+                        zip_name,
+                        entry_info.crc32,
+                        computed_crc
+                    ));
+                }
 
-            emit(EngineEvent::TaskUpdated(TaskProgress {
-                kind: TaskKind::VerifyingZip,
-                completed: idx as u64 + 1,
-                total: audio_entries.len() as u64,
-                current_item: entry_info.file_name.clone(),
-                detail: format!("CRC32 & size check ({}/{})", idx + 1, audio_entries.len()),
-            }));
+                let meta = extract_metadata(
+                    &staged_path,
+                    genre_engine,
+                    MetadataHints {
+                        display_filename: Some(&entry_info.file_name),
+                        parent_folder_name: entry_info.parent_folder_name.as_deref(),
+                        zip_name: Some(&zip_name),
+                    },
+                );
 
-            if written_bytes != entry_info.uncompressed_size {
-                return Err(anyhow!(
-                    "Size mismatch for {} in {}: expected {} bytes, got {}",
-                    entry_info.file_name,
-                    zip_name,
+                let dup_res = check_duplicate(
+                    &staged_path,
+                    written_bytes,
+                    Some(computed_blake3.clone()),
+                    config.dedupe_mode,
+                    db,
+                    batch_index,
+                )?;
+
+                let (status, folder_name, matched_dupe) = match dup_res {
+                    DuplicateCheckResult::Duplicate { matched_path, .. } => {
+                        (TrackStatus::Dupe, "DUPES".to_string(), Some(matched_path))
+                    }
+                    DuplicateCheckResult::Unique { .. } => {
+                        if let Some(ref genre) = meta.resolved_genre {
+                            (TrackStatus::Sorted, genre.clone(), None)
+                        } else {
+                            (TrackStatus::Unknown, "UNKNOWN".to_string(), None)
+                        }
+                    }
+                };
+
+                let target_dir = destination_dir_for_genre(output_dir, &folder_name);
+                fs::create_dir_all(&target_dir)?;
+                let safe_dest_name = sanitize_windows_filename(&entry_info.file_name);
+                let dest_path = unique_destination_path(
+                    &target_dir,
+                    &safe_dest_name,
+                    status == TrackStatus::Dupe,
+                );
+                safe_move_file(&staged_path, &dest_path, written_bytes, Some(&computed_blake3))?;
+
+                let dest_meta = fs::metadata(&dest_path)?;
+                if dest_meta.len() != entry_info.uncompressed_size {
+                    return Err(anyhow!(
+                        "Destination size check failed for {}",
+                        dest_path.display()
+                    ));
+                }
+
+                let dest_str = dest_path.to_string_lossy().to_string();
+                if status != TrackStatus::Dupe {
+                    batch_index.record(written_bytes, dest_str.clone(), Some(computed_blake3.clone()));
+                }
+
+                let stored_file_name = dest_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&safe_dest_name)
+                    .to_string();
+
+                insert_track_record(
+                    db,
+                    &dest_path,
+                    zip_path,
+                    Some(zip_path),
+                    &stored_file_name,
+                    entry_info.format,
+                    written_bytes,
+                    Some(computed_blake3),
+                    &folder_name,
+                    &meta,
+                    status,
+                    matched_dupe,
+                    batch_id,
+                )?;
+
+                db.record_scanned_zip_entry(
+                    watch_dir,
+                    zip_path,
+                    &entry_info.enclosed_path.to_string_lossy(),
                     entry_info.uncompressed_size,
-                    written_bytes
-                ));
-            }
-            if computed_crc != entry_info.crc32 {
-                return Err(anyhow!(
-                    "CRC32 mismatch for {} in {}: expected {:#010x}, got {:#010x}",
-                    entry_info.file_name,
-                    zip_name,
                     entry_info.crc32,
-                    computed_crc
-                ));
-            }
+                    &dest_path,
+                )?;
 
-            let meta = extract_metadata(
-                &staged_path,
-                genre_engine,
-                MetadataHints {
-                    display_filename: Some(&entry_info.file_name),
-                    parent_folder_name: entry_info.parent_folder_name.as_deref(),
-                    zip_name: Some(&zip_name),
-                },
-            );
-
-            let dup_res = check_duplicate(
-                &staged_path,
-                written_bytes,
-                Some(computed_blake3.clone()),
-                config.dedupe_mode,
-                db,
-                batch_index,
-            )?;
-
-            let (status, folder_name, matched_dupe) = match dup_res {
-                DuplicateCheckResult::Duplicate { matched_path, .. } => {
-                    (TrackStatus::Dupe, "DUPES".to_string(), Some(matched_path))
+                dest_folders.insert(folder_name);
+                match status {
+                    TrackStatus::Sorted => stats.sorted += 1,
+                    TrackStatus::Unknown => stats.unknown += 1,
+                    TrackStatus::Dupe => stats.dupes += 1,
                 }
-                DuplicateCheckResult::Unique { .. } => {
-                    if let Some(ref genre) = meta.resolved_genre {
-                        (TrackStatus::Sorted, genre.clone(), None)
-                    } else {
-                        (TrackStatus::Unknown, "UNKNOWN".to_string(), None)
-                    }
-                }
-            };
+                stats.verified_count += 1;
+                Ok(())
+            })();
 
-            let target_dir = output_dir.join(&folder_name);
-            fs::create_dir_all(&target_dir)?;
-            let dest_path = unique_destination_path(
-                &target_dir,
-                &entry_info.file_name,
-                status == TrackStatus::Dupe,
-            );
-            safe_move_file(&staged_path, &dest_path, written_bytes, Some(&computed_blake3))?;
-
-            // Final verification on destination file
-            let dest_meta = fs::metadata(&dest_path)?;
-            if dest_meta.len() != entry_info.uncompressed_size {
-                return Err(anyhow!(
-                    "Destination size check failed for {}",
-                    dest_path.display()
-                ));
+            if let Err(entry_err) = entry_res {
+                let _ = fs::remove_file(&staged_path);
+                stats.failed_entries += 1;
+                let _ = db.log_activity(
+                    "warn",
+                    "zip_entry_error",
+                    &format!(
+                        "Skipped broken entry {} in {}: {}",
+                        entry_info.file_name, zip_name, entry_err
+                    ),
+                    Some(zip_path),
+                    None,
+                    Some(batch_id),
+                );
             }
 
-            let dest_str = dest_path.to_string_lossy().to_string();
-            if status != TrackStatus::Dupe {
-                batch_index.record(written_bytes, dest_str.clone(), Some(computed_blake3.clone()));
-            }
-
-            insert_track_record(
-                db,
-                &dest_path,
-                zip_path,
-                Some(zip_path),
-                &entry_info.file_name,
-                entry_info.format,
-                written_bytes,
-                Some(computed_blake3),
-                &folder_name,
-                &meta,
-                status,
-                matched_dupe,
-                batch_id,
-            )?;
-
-            db.record_scanned_zip_entry(
-                watch_dir,
-                zip_path,
-                &entry_info.enclosed_path.to_string_lossy(),
-                entry_info.uncompressed_size,
-                entry_info.crc32,
-                &dest_path,
-            )?;
-
-            dest_folders.insert(folder_name);
-            match status {
-                TrackStatus::Sorted => stats.sorted += 1,
-                TrackStatus::Unknown => stats.unknown += 1,
-                TrackStatus::Dupe => stats.dupes += 1,
-            }
-            stats.verified_count += 1;
             *completed_units += 1;
 
             emit(EngineEvent::TaskUpdated(TaskProgress {
@@ -1107,11 +1322,14 @@ where
                 completed: *completed_units,
                 total: total_units,
                 current_item: entry_info.file_name.clone(),
-                detail: format!("Extracted & verified from {zip_name}"),
+                detail: format!("Extracted from {zip_name}"),
             }));
         }
 
-        if stats.verified_count == audio_entries.len() && !audio_entries.is_empty() {
+        if stats.failed_entries == 0
+            && stats.verified_count == audio_entries.len()
+            && !audio_entries.is_empty()
+        {
             stats.verified_all = true;
             let dests_vec: Vec<String> = dest_folders.into_iter().collect();
             db.upsert_pending_zip(
@@ -1170,7 +1388,7 @@ fn process_bundle_zip_archive<F>(
     completed_units: &mut u64,
     total_units: u64,
     emit: &mut F,
-) -> Result<usize>
+) -> Result<BundleZipStats>
 where
     F: FnMut(EngineEvent),
 {
@@ -1221,7 +1439,10 @@ where
             Some(batch_id),
         );
         *completed_units += all_entries.len() as u64;
-        return Ok(0);
+        return Ok(BundleZipStats {
+            verified_count: 0,
+            failed_entries: 0,
+        });
     }
 
     let tmp_dir = output_dir.join(".muzjetter_tmp").join(Uuid::new_v4().to_string());
@@ -1229,17 +1450,24 @@ where
 
     let common_root = single_wrapper_root(all_entries);
 
-    let extract_res = (|| -> Result<(usize, PathBuf, String)> {
+    struct BundleExtractOut {
+        verified_count: usize,
+        failed_entries: usize,
+        moved_dest: Option<(PathBuf, String)>,
+    }
+
+    let extract_res = (|| -> Result<BundleExtractOut> {
         let zip_file = File::open(zip_path)?;
         let mut archive = ZipArchive::new(zip_file)?;
         let mut verified_count = 0usize;
+        let mut failed_entries = 0usize;
 
         for (idx, entry_info) in all_entries.iter().enumerate() {
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(anyhow!("Cancelled during archive extraction"));
             }
 
-            let rel_path = match &common_root {
+            let raw_rel_path = match &common_root {
                 Some(prefix) => entry_info
                     .enclosed_path
                     .strip_prefix(prefix)
@@ -1247,6 +1475,15 @@ where
                     .to_path_buf(),
                 None => entry_info.enclosed_path.clone(),
             };
+            let rel_path: PathBuf = raw_rel_path
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(os) => {
+                        Some(sanitize_windows_filename(&os.to_string_lossy()))
+                    }
+                    _ => None,
+                })
+                .collect();
 
             let display_entry = rel_path.to_string_lossy().to_string();
             emit(EngineEvent::TaskUpdated(TaskProgress {
@@ -1258,60 +1495,82 @@ where
             }));
 
             let staged_path = tmp_dir.join(&rel_path);
-            if let Some(parent) = staged_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
 
-            let (written_bytes, computed_crc) = {
-                let mut entry = archive.by_index(entry_info.index)?;
-                let mut out_file = File::create(&staged_path)?;
-                let mut crc_hasher = crc32fast::Hasher::new();
-                let mut buf = [0u8; 64 * 1024];
-                let mut total_written = 0u64;
-
-                loop {
-                    let n = entry.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
-                    out_file.write_all(&buf[..n])?;
-                    crc_hasher.update(&buf[..n]);
-                    total_written += n as u64;
+            let entry_res = (|| -> Result<()> {
+                if let Some(parent) = staged_path.parent() {
+                    fs::create_dir_all(parent)?;
                 }
-                out_file.sync_all()?;
-                (total_written, crc_hasher.finalize())
-            };
 
-            emit(EngineEvent::TaskUpdated(TaskProgress {
-                kind: TaskKind::VerifyingZip,
-                completed: idx as u64 + 1,
-                total: all_entries.len() as u64,
-                current_item: display_entry.clone(),
-                detail: format!("CRC32 & size check ({}/{})", idx + 1, all_entries.len()),
-            }));
+                let (written_bytes, computed_crc) = {
+                    let mut entry = archive.by_index(entry_info.index)?;
+                    let mut out_file = File::create(&staged_path)?;
+                    let mut crc_hasher = crc32fast::Hasher::new();
+                    let mut buf = [0u8; 64 * 1024];
+                    let mut total_written = 0u64;
 
-            if written_bytes != entry_info.uncompressed_size {
-                return Err(anyhow!(
-                    "Size mismatch for {} in {}: expected {} bytes, got {}",
-                    display_entry,
-                    zip_name,
-                    entry_info.uncompressed_size,
-                    written_bytes
-                ));
+                    loop {
+                        let n = entry.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        out_file.write_all(&buf[..n])?;
+                        crc_hasher.update(&buf[..n]);
+                        total_written += n as u64;
+                    }
+                    out_file.sync_all()?;
+                    (total_written, crc_hasher.finalize())
+                };
+
+                emit(EngineEvent::TaskUpdated(TaskProgress {
+                    kind: TaskKind::VerifyingZip,
+                    completed: idx as u64 + 1,
+                    total: all_entries.len() as u64,
+                    current_item: display_entry.clone(),
+                    detail: format!("CRC32 & size check ({}/{})", idx + 1, all_entries.len()),
+                }));
+
+                if written_bytes != entry_info.uncompressed_size {
+                    return Err(anyhow!(
+                        "Size mismatch for {} in {}: expected {} bytes, got {}",
+                        display_entry,
+                        zip_name,
+                        entry_info.uncompressed_size,
+                        written_bytes
+                    ));
+                }
+                if computed_crc != entry_info.crc32 {
+                    return Err(anyhow!(
+                        "CRC32 mismatch for {} in {}: expected {:#010x}, got {:#010x}",
+                        display_entry,
+                        zip_name,
+                        entry_info.crc32,
+                        computed_crc
+                    ));
+                }
+
+                Ok(())
+            })();
+
+            match entry_res {
+                Ok(()) => verified_count += 1,
+                Err(entry_err) => {
+                    let _ = fs::remove_file(&staged_path);
+                    failed_entries += 1;
+                    let _ = db.log_activity(
+                        "warn",
+                        "zip_entry_error",
+                        &format!(
+                            "Skipped broken entry {} in {}: {}",
+                            display_entry, zip_name, entry_err
+                        ),
+                        Some(zip_path),
+                        None,
+                        Some(batch_id),
+                    );
+                }
             }
-            if computed_crc != entry_info.crc32 {
-                return Err(anyhow!(
-                    "CRC32 mismatch for {} in {}: expected {:#010x}, got {:#010x}",
-                    display_entry,
-                    zip_name,
-                    entry_info.crc32,
-                    computed_crc
-                ));
-            }
 
-            verified_count += 1;
             *completed_units += 1;
-
             emit(EngineEvent::TaskUpdated(TaskProgress {
                 kind: TaskKind::Organizing,
                 completed: *completed_units,
@@ -1321,51 +1580,72 @@ where
             }));
         }
 
-        let bucket_root = output_dir.join(bucket_name);
-        fs::create_dir_all(&bucket_root)?;
-        let (dest_folder, final_folder_name) = unique_folder_path(&bucket_root, &sanitized_folder);
-        move_directory_verified(&tmp_dir, &dest_folder)?;
+        let moved_dest = if verified_count > 0 {
+            let bucket_root = output_dir.join(bucket_name);
+            fs::create_dir_all(&bucket_root)?;
+            let (dest_folder, final_folder_name) =
+                unique_folder_path(&bucket_root, &sanitized_folder);
+            move_directory_verified(&tmp_dir, &dest_folder)?;
+            Some((dest_folder, final_folder_name))
+        } else {
+            None
+        };
 
-        Ok((verified_count, dest_folder, final_folder_name))
+        Ok(BundleExtractOut {
+            verified_count,
+            failed_entries,
+            moved_dest,
+        })
     })();
 
     let _ = fs::remove_dir_all(&tmp_dir);
-    let (verified_count, dest_folder, final_folder_name) = extract_res?;
-
-    let dest_label = format!("{bucket_name}\\{final_folder_name}");
-    db.upsert_pending_zip(
-        zip_path,
-        zip_size,
-        zip_mtime,
-        all_entries.len(),
+    let BundleExtractOut {
         verified_count,
-        &[],
-        std::slice::from_ref(&dest_label),
-    )?;
-    db.record_scanned_source_file(
-        watch_dir,
-        zip_path,
-        file_kind,
-        zip_size,
-        zip_mtime,
-        "processed",
-        Some(&dest_label),
-    )?;
-    let _ = db.log_activity(
-        "info",
-        action_name,
-        &format!(
-            "Extracted & CRC-verified {verified_count}/{} files from {} -> {}",
-            all_entries.len(),
-            zip_name,
-            dest_label
-        ),
-        Some(zip_path),
-        Some(&dest_folder),
-        Some(batch_id),
-    );
+        failed_entries,
+        moved_dest,
+    } = extract_res?;
 
-    Ok(verified_count)
+    if failed_entries == 0 {
+        if let Some((dest_folder, final_folder_name)) = moved_dest {
+            let dest_label = format!("{bucket_name}\\{final_folder_name}");
+            db.upsert_pending_zip(
+                zip_path,
+                zip_size,
+                zip_mtime,
+                all_entries.len(),
+                verified_count,
+                &[],
+                std::slice::from_ref(&dest_label),
+            )?;
+            db.record_scanned_source_file(
+                watch_dir,
+                zip_path,
+                file_kind,
+                zip_size,
+                zip_mtime,
+                "processed",
+                Some(&dest_label),
+            )?;
+            let _ = db.log_activity(
+                "info",
+                action_name,
+                &format!(
+                    "Extracted & CRC-verified {verified_count}/{} files from {} -> {}",
+                    all_entries.len(),
+                    zip_name,
+                    dest_label
+                ),
+                Some(zip_path),
+                Some(&dest_folder),
+                Some(batch_id),
+            );
+        }
+    }
+
+    Ok(BundleZipStats {
+        verified_count,
+        failed_entries,
+    })
 }
 
 /// If all ZIP entries live inside a single top-level directory (e.g. `MyPack/perc_01.wav`),
@@ -1771,7 +2051,7 @@ pub fn reassign_track_genre(
         return Err(anyhow!("File does not exist on disk: {}", src.display()));
     }
 
-    let target_dir = output_dir.join(&clean_genre);
+    let target_dir = destination_dir_for_genre(output_dir, &clean_genre);
     fs::create_dir_all(&target_dir)?;
     let dest = if src.parent() == Some(target_dir.as_path()) {
         src.clone()
@@ -1921,6 +2201,151 @@ pub fn rescan_library_database(
     }
 
     Ok(summary)
+}
+
+/// Moves legacy root-level genre folders under `<output_dir>\MUSIC\<Genre>\` while leaving
+/// utility buckets (`AI_GENERATED`, `APPS`, `DUPES`, `ERRORED`, `LOOPS`, `SAMPLEPACKS`, `SETS`, `UNKNOWN`)
+/// at the root of `output_dir`, updating SQLite track paths to match.
+pub fn tidy_output_folders_into_music(
+    db: &CatalogDb,
+    output_dir: &Path,
+) -> Result<TidyFoldersSummary> {
+    if !output_dir.exists() {
+        return Err(anyhow!(
+            "Output folder does not exist: {}",
+            output_dir.display()
+        ));
+    }
+
+    let music_root = output_dir.join(MUSIC_ROOT_FOLDER);
+    fs::create_dir_all(&music_root)?;
+
+    let mut legacy_dirs: Vec<PathBuf> = fs::read_dir(output_dir)?
+        .filter_map(|res| res.ok())
+        .filter(|e| e.file_type().is_ok_and(|ft| ft.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            !name.is_empty()
+                && name != ".muzjetter_tmp"
+                && !name.eq_ignore_ascii_case(MUSIC_ROOT_FOLDER)
+                && !is_utility_bucket_name(name)
+        })
+        .collect();
+    legacy_dirs.sort();
+
+    let mut summary = TidyFoldersSummary::default();
+
+    for src_dir in legacy_dirs {
+        let Some(folder_name) = src_dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let dest_dir = music_root.join(folder_name);
+
+        if !dest_dir.exists() {
+            match fs::rename(&src_dir, &dest_dir) {
+                Ok(()) => {
+                    let moved_files = walkdir::WalkDir::new(&dest_dir)
+                        .follow_links(false)
+                        .into_iter()
+                        .filter_map(|e| e.ok())
+                        .filter(|e| e.file_type().is_file())
+                        .count();
+                    let db_updated = db
+                        .update_track_paths_for_moved_dir(&src_dir, &dest_dir)
+                        .unwrap_or(0);
+                    summary.folders_moved += 1;
+                    summary.files_moved += moved_files;
+                    summary.db_rows_updated += db_updated;
+                    continue;
+                }
+                Err(rename_err) => {
+                    // Fall through to recursive file-by-file merge if direct directory rename failed.
+                    let _ = rename_err;
+                }
+            }
+        }
+
+        // Merge directory contents file-by-file into existing `MUSIC\<folder_name>\`
+        fs::create_dir_all(&dest_dir)?;
+        let files: Vec<PathBuf> = walkdir::WalkDir::new(&src_dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .map(|e| e.path().to_path_buf())
+            .collect();
+
+        let mut any_error = false;
+        for src_file in files {
+            let rel = src_file.strip_prefix(&src_dir).unwrap_or(&src_file);
+            let target_parent = match rel.parent() {
+                Some(p) if !p.as_os_str().is_empty() => dest_dir.join(p),
+                _ => dest_dir.clone(),
+            };
+            if let Err(err) = fs::create_dir_all(&target_parent) {
+                any_error = true;
+                summary
+                    .errors
+                    .push(format!("Failed creating {}: {err}", target_parent.display()));
+                continue;
+            }
+            let file_name = src_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file");
+            let dest_file = unique_destination_path(&target_parent, file_name, false);
+            let fsize = fs::metadata(&src_file).map(|m| m.len()).unwrap_or(0);
+            match safe_move_file(&src_file, &dest_file, fsize, None) {
+                Ok(()) => {
+                    let db_updated = db
+                        .update_track_path_by_old_path(&src_file, &dest_file)
+                        .unwrap_or(0);
+                    summary.files_moved += 1;
+                    summary.db_rows_updated += db_updated;
+                }
+                Err(err) => {
+                    any_error = true;
+                    summary
+                        .errors
+                        .push(format!("Failed moving {}: {err}", src_file.display()));
+                }
+            }
+        }
+        if !any_error {
+            remove_empty_dirs_recursive(&src_dir);
+            summary.folders_moved += 1;
+        }
+    }
+
+    let _ = db.log_activity(
+        "info",
+        "tidy_folders",
+        &format!(
+            "Moved {} genre folder(s) ({} file(s), {} DB record(s) updated) into MUSIC\\",
+            summary.folders_moved, summary.files_moved, summary.db_rows_updated
+        ),
+        Some(output_dir),
+        Some(&music_root),
+        None,
+    );
+
+    Ok(summary)
+}
+
+fn remove_empty_dirs_recursive(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                remove_empty_dirs_recursive(&p);
+            }
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 fn sanitize_temp_filename(name: &str) -> String {

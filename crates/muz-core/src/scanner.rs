@@ -84,13 +84,22 @@ pub enum DiscoveredItem {
         total_uncompressed_bytes: u64,
         classification_reason: String,
         avg_audio_duration_secs: Option<f64>,
+        unreadable_entries: usize,
+    },
+    UnreadableZip {
+        path: PathBuf,
+        size: u64,
+        mtime_epoch: i64,
+        error: String,
     },
 }
 
 impl DiscoveredItem {
     pub fn path(&self) -> &Path {
         match self {
-            Self::LooseAudio { path, .. } | Self::ZipArchive { path, .. } => path,
+            Self::LooseAudio { path, .. }
+            | Self::ZipArchive { path, .. }
+            | Self::UnreadableZip { path, .. } => path,
         }
     }
 }
@@ -257,10 +266,16 @@ pub fn scan_watch_directory(
                     }
                 }
                 Err(err) => {
-                    warn!("Skipping unreadable ZIP {}: {err}", path.display());
-                    result
-                        .errors
-                        .push(format!("Could not inspect ZIP {}: {err}", path.display()));
+                    warn!(
+                        "Unreadable or corrupt ZIP {}: {err} (queuing for ERRORED)",
+                        path.display()
+                    );
+                    result.items.push(DiscoveredItem::UnreadableZip {
+                        path,
+                        size,
+                        mtime_epoch,
+                        error: err.to_string(),
+                    });
                 }
             }
         }
@@ -292,9 +307,18 @@ pub fn inspect_zip_archive(
     let mut non_audio_names = Vec::new();
     let mut audio_uncompressed_bytes = 0u64;
     let mut all_uncompressed_bytes = 0u64;
+    let mut unreadable_entries = 0usize;
+    let mut last_entry_err: Option<String> = None;
 
     for i in 0..archive.len() {
-        let entry = archive.by_index(i)?;
+        let entry = match archive.by_index(i) {
+            Ok(e) => e,
+            Err(err) => {
+                unreadable_entries += 1;
+                last_entry_err = Some(err.to_string());
+                continue;
+            }
+        };
         if entry.is_dir() {
             continue;
         }
@@ -355,6 +379,15 @@ pub fn inspect_zip_archive(
     }
 
     if all_entries.is_empty() {
+        if unreadable_entries > 0 {
+            return Ok(Some(DiscoveredItem::UnreadableZip {
+                path: path.to_path_buf(),
+                size,
+                mtime_epoch,
+                error: last_entry_err
+                    .unwrap_or_else(|| "ZIP entries could not be read".to_string()),
+            }));
+        }
         return Ok(None);
     }
 
@@ -392,6 +425,7 @@ pub fn inspect_zip_archive(
         total_uncompressed_bytes,
         classification_reason: decision.reason,
         avg_audio_duration_secs: peek.avg_duration_secs,
+        unreadable_entries,
     }))
 }
 

@@ -21,7 +21,7 @@ use crate::genre::GenreEngine;
 use crate::organizer::{
     delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
     reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
-    run_processing_pass, undo_last_batch,
+    run_processing_pass, tidy_output_folders_into_music, undo_last_batch,
 };
 use crate::playlist::export_playlist;
 use crate::regene::{
@@ -796,6 +796,67 @@ async fn run_engine_loop(
                             }
                             (rp)();
                         });
+                    }
+                    EngineCommand::ClearActivityLog => {
+                        match db.clear_activity_log() {
+                            Ok(_) => {
+                                emit(EngineEvent::CatalogChanged);
+                            }
+                            Err(err) => {
+                                emit(EngineEvent::Error(format!(
+                                    "Failed clearing activity log: {err}"
+                                )));
+                            }
+                        }
+                    }
+                    EngineCommand::TidyOutputFolders => {
+                        if let Some(out_dir) = config.output_dir.clone() {
+                            let db_clone = db.clone();
+                            let tx = event_tx.clone();
+                            let rp = repaint.clone();
+                            tokio::spawn(async move {
+                                let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                    kind: TaskKind::TidyingFolders,
+                                    completed: 0,
+                                    total: 0,
+                                    current_item: out_dir.display().to_string(),
+                                    detail: "Moving legacy genre folders into MUSIC\\..."
+                                        .to_string(),
+                                }));
+                                (rp)();
+
+                                let res = tokio::task::spawn_blocking(move || {
+                                    tidy_output_folders_into_music(&db_clone, &out_dir)
+                                })
+                                .await;
+
+                                let _ = tx.send(EngineEvent::TaskCleared(
+                                    TaskKind::TidyingFolders,
+                                ));
+                                match res {
+                                    Ok(Ok(summary)) => {
+                                        let _ = tx.send(EngineEvent::CatalogChanged);
+                                        let _ = tx.send(EngineEvent::TidyFoldersFinished(summary));
+                                    }
+                                    Ok(Err(err)) => {
+                                        let _ = tx.send(EngineEvent::Error(format!(
+                                            "Tidy folders failed: {err}"
+                                        )));
+                                    }
+                                    Err(join_err) => {
+                                        error!("Tidy folders task panicked: {join_err}");
+                                        let _ = tx.send(EngineEvent::Error(format!(
+                                            "Tidy folders task error: {join_err}"
+                                        )));
+                                    }
+                                }
+                                (rp)();
+                            });
+                        } else {
+                            emit(EngineEvent::Error(
+                                "Output folder is not configured".to_string(),
+                            ));
+                        }
                     }
                 }
             }

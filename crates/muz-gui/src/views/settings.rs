@@ -20,6 +20,7 @@ pub struct SettingsViewState {
     pub audio_devices_loaded: bool,
     pub open_safety_modal_requested: bool,
     pub switch_library_id_requested: Option<String>,
+    pub tidy_folders_requested: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -28,6 +29,7 @@ pub fn render_settings(
     config: &mut AppConfig,
     state: &mut SettingsViewState,
     scanned_history_count: usize,
+    legacy_root_genre_count: usize,
     is_rescanning_db: bool,
     can_switch_library: bool,
     audio: &mut AudioPlayer,
@@ -313,6 +315,43 @@ pub fn render_settings(
                     changed = true;
                 }
             }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(RichText::new("Output Folder Layout (MUSIC\\):").strong());
+            ui.label(
+                RichText::new(
+                    "Sorted music genres are saved under <Output>\\MUSIC\\<Genre>\\ so APPS, DUPES, ERRORED, LOOPS, SAMPLEPACKS, SETS, AI_GENERATED, and UNKNOWN stay neatly separated at the root.",
+                )
+                .size(11.5)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let can_tidy = config.output_dir.is_some()
+                    && can_switch_library
+                    && !is_rescanning_db
+                    && legacy_root_genre_count > 0;
+                ui.add_enabled_ui(can_tidy, |ui| {
+                    if ui
+                        .button(
+                            RichText::new(format!(
+                                "📁 Tidy {legacy_root_genre_count} Legacy Genre Folder(s) into MUSIC\\"
+                            ))
+                            .color(ACCENT_EMERALD),
+                        )
+                        .on_hover_text(
+                            "Move root-level genre folders into MUSIC\\ and update SQLite catalog paths cleanly",
+                        )
+                        .clicked()
+                    {
+                        state.tidy_folders_requested = true;
+                    }
+                });
+                if legacy_root_genre_count == 0 && config.output_dir.is_some() {
+                    status_pill(ui, "All genres inside MUSIC\\", ACCENT_EMERALD);
+                }
+            });
         });
 
         ui.add_space(8.0);

@@ -699,7 +699,7 @@ pub fn apply_approved_regene_proposals(
             let new_size = fs::metadata(&src_path)?.len();
             let new_hash = compute_blake3(&src_path)?;
 
-            let target_dir = output_dir.join(&target_genre);
+            let target_dir = crate::genre::destination_dir_for_genre(output_dir, &target_genre);
             fs::create_dir_all(&target_dir)?;
 
             // If already inside target_dir, keep its path; otherwise move cleanly without collisions

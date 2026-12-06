@@ -3,7 +3,8 @@ use std::process::Command;
 
 use egui::{Color32, RichText, ScrollArea, Ui};
 use muz_core::{
-    ActivityRecord, AppConfig, DashboardStats, EngineCommand, EngineHandle, GenreCount, TrackFilter,
+    is_utility_bucket_name, resolve_existing_genre_dir, ActivityRecord, AppConfig, DashboardStats,
+    EngineCommand, EngineHandle, GenreCount, TrackFilter, MUSIC_ROOT_FOLDER,
 };
 
 use crate::theme::{
@@ -21,6 +22,8 @@ pub enum DashboardAction {
     OpenReGenreForGenre(String),
     OpenAiDetectForGenre(String),
     ToggleGroupByFamily,
+    TidyOutputFolders,
+    ClearActivityLog,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -29,6 +32,8 @@ pub fn render_dashboard(
     config: &AppConfig,
     stats: &DashboardStats,
     genres: &[GenreCount],
+    legacy_root_genre_count: usize,
+    errored_zip_count: usize,
     activity: &[ActivityRecord],
     activity_filter: &mut String,
     engine: &EngineHandle,
@@ -103,21 +108,116 @@ pub fn render_dashboard(
 
     ui.add_space(10.0);
 
+    // Quick-access bar separating Utility Folders from Genre Folders
+    if let Some(ref out) = config.output_dir {
+        card_frame().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Output Buckets:")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                let music_dir = out.join(MUSIC_ROOT_FOLDER);
+                if ui
+                    .add_enabled(
+                        music_dir.exists(),
+                        egui::Button::new(RichText::new("📁 MUSIC").strong().color(ACCENT_CYAN))
+                            .small(),
+                    )
+                    .on_hover_text(if music_dir.exists() {
+                        format!("Open {}", music_dir.display())
+                    } else {
+                        "Created automatically when sorting tracks".to_string()
+                    })
+                    .clicked()
+                {
+                    open_in_explorer(&music_dir);
+                }
+
+                for bucket in [
+                    "SETS",
+                    "DUPES",
+                    "UNKNOWN",
+                    "ERRORED",
+                    "LOOPS",
+                    "AI_GENERATED",
+                    "SAMPLEPACKS",
+                    "APPS",
+                ] {
+                    let dir = out.join(bucket);
+                    let count_opt = if bucket == "ERRORED" {
+                        Some(errored_zip_count)
+                    } else if bucket == "DUPES" {
+                        Some(stats.dupe_tracks)
+                    } else if bucket == "UNKNOWN" {
+                        Some(stats.unknown_tracks)
+                    } else {
+                        genres
+                            .iter()
+                            .find(|g| g.genre.eq_ignore_ascii_case(bucket))
+                            .map(|g| g.count)
+                    };
+                    let lbl = match count_opt {
+                        Some(n) if n > 0 => format!("📁 {bucket} ({n})"),
+                        _ => format!("📁 {bucket}"),
+                    };
+                    let color = if bucket == "ERRORED" && errored_zip_count > 0 {
+                        ACCENT_RED
+                    } else if bucket == "UNKNOWN" && stats.unknown_tracks > 0 {
+                        ACCENT_AMBER
+                    } else if bucket == "DUPES" && stats.dupe_tracks > 0 {
+                        ACCENT_PURPLE
+                    } else {
+                        TEXT_PRIMARY
+                    };
+                    if ui
+                        .add_enabled(
+                            dir.exists(),
+                            egui::Button::new(RichText::new(lbl).color(color)).small(),
+                        )
+                        .on_hover_text(if dir.exists() {
+                            format!("Open {}", dir.display())
+                        } else {
+                            format!("{bucket} folder not created yet")
+                        })
+                        .clicked()
+                    {
+                        open_in_explorer(&dir);
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+    }
+
+    let music_genres: Vec<GenreCount> = genres
+        .iter()
+        .filter(|g| !is_utility_bucket_name(&g.genre))
+        .cloned()
+        .collect();
+
     // Split main dashboard into Genre Folders (left) & Activity Feed (right)
     ui.columns(2, |cols| {
         // Left: Genre Folders Breakdown
         card_frame().show(&mut cols[0], |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Genre Folders")
+                    RichText::new("Genre Folders (MUSIC)")
                         .size(15.0)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(ref out) = config.output_dir {
-                        if ui.small_button("Open Output Folder").clicked() {
-                            open_in_explorer(out);
+                        let music_dir = out.join(MUSIC_ROOT_FOLDER);
+                        let target = if music_dir.exists() {
+                            &music_dir
+                        } else {
+                            out.as_path()
+                        };
+                        if ui.small_button("Open MUSIC Folder").clicked() {
+                            open_in_explorer(target);
                         }
                     }
                     let fam_on = config.group_genres_by_family;
@@ -134,7 +234,7 @@ pub fn render_dashboard(
                     if ui
                         .add(fam_btn)
                         .on_hover_text(
-                            "Virtual UI grouping by Genre Family (keeps flat genre folders untouched on disk)",
+                            "Virtual UI grouping by Genre Family (keeps flat genre folders untouched inside MUSIC\\)",
                         )
                         .clicked()
                     {
@@ -142,9 +242,35 @@ pub fn render_dashboard(
                     }
                 });
             });
+
+            if legacy_root_genre_count > 0 {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{legacy_root_genre_count} older root genre folder(s) outside MUSIC\\"
+                        ))
+                        .size(11.5)
+                        .color(ACCENT_AMBER),
+                    );
+                    if ui
+                        .small_button(
+                            RichText::new("📁 Tidy into MUSIC\\")
+                                .strong()
+                                .color(ACCENT_EMERALD),
+                        )
+                        .on_hover_text(
+                            "Move existing root genre folders into MUSIC\\ while keeping APPS/DUPES/ERRORED/LOOPS/SAMPLEPACKS/SETS/UNKNOWN separated at top level",
+                        )
+                        .clicked()
+                    {
+                        action = DashboardAction::TidyOutputFolders;
+                    }
+                });
+            }
             ui.separator();
 
-            if genres.is_empty() {
+            if music_genres.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new("No sorted genre folders yet. Run a scan to organize your tracks.")
@@ -156,7 +282,7 @@ pub fn render_dashboard(
                     .max_height(380.0)
                     .show(ui, |ui| {
                         if config.group_genres_by_family {
-                            let families = group_genres_by_family(genres);
+                            let families = group_genres_by_family(&music_genres);
                             let default_open = families.len() <= 4;
                             for (family_name, total_tracks, items) in families {
                                 let all_subgenres: Vec<String> =
@@ -194,7 +320,7 @@ pub fn render_dashboard(
                                 });
                             }
                         } else {
-                            for g in genres {
+                            for g in &music_genres {
                                 render_genre_row(
                                     ui,
                                     g,
@@ -207,7 +333,7 @@ pub fn render_dashboard(
             }
         });
 
-        // Right: Live Activity Feed + Undo
+        // Right: Live Activity Feed + Undo + Clear Log
         card_frame().show(&mut cols[1], |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -217,6 +343,17 @@ pub fn render_dashboard(
                         .color(TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(!activity.is_empty(), |ui| {
+                        if ui
+                            .button(RichText::new("Clear Log").color(ACCENT_AMBER))
+                            .on_hover_text(
+                                "Clear activity log entries (does not affect tracks or Undo Last Batch)",
+                            )
+                            .clicked()
+                        {
+                            action = DashboardAction::ClearActivityLog;
+                        }
+                    });
                     if ui
                         .button("Undo Last Batch")
                         .on_hover_text("Restore loose audio files moved in the most recent batch")
@@ -330,7 +467,7 @@ fn render_genre_row(
                 ui.close_menu();
             }
             if let Some(out) = output_dir {
-                let folder = out.join(&g.genre);
+                let folder = resolve_existing_genre_dir(out, &g.genre);
                 if ui.button("📁 Open Genre Folder").clicked() {
                     open_in_explorer(&folder);
                     ui.close_menu();
@@ -350,7 +487,7 @@ fn render_genre_row(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(out) = output_dir {
-                let folder = out.join(&g.genre);
+                let folder = resolve_existing_genre_dir(out, &g.genre);
                 if ui
                     .small_button("📁")
                     .on_hover_text(format!("Open {}", folder.display()))

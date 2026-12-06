@@ -253,15 +253,15 @@ fn end_to_end_sorting_zips_dupes_unknowns_reassign_and_undo() {
     assert_eq!(summary.zips_extracted, 2);
 
     // Check expected destination folders & files
-    assert!(output_dir.join("Drum & Bass").join("alpha.mp3").exists());
-    assert!(output_dir.join("Deep House").join("beta.wav").exists());
-    assert!(output_dir.join("Techno").join("gamma_techno.wav").exists());
+    assert!(output_dir.join("MUSIC").join("Drum & Bass").join("alpha.mp3").exists());
+    assert!(output_dir.join("MUSIC").join("Deep House").join("beta.wav").exists());
+    assert!(output_dir.join("MUSIC").join("Techno").join("gamma_techno.wav").exists());
     assert!(output_dir.join("UNKNOWN").join("mystery_track.mp3").exists());
     assert!(output_dir.join("DUPES").join("alpha_copy.mp3").exists());
-    assert!(output_dir.join("Melodic Techno").join("pack_track.mp3").exists());
-    assert!(output_dir.join("Trance").join("pack_loop [Trance].wav").exists());
+    assert!(output_dir.join("MUSIC").join("Melodic Techno").join("pack_track.mp3").exists());
+    assert!(output_dir.join("MUSIC").join("Trance").join("pack_loop [Trance].wav").exists());
     // ZIP2 fell back to ZIP name -> Dubstep!
-    assert!(output_dir.join("Dubstep").join("untitled_banger.mp3").exists());
+    assert!(output_dir.join("MUSIC").join("Dubstep").join("untitled_banger.mp3").exists());
 
     // Loose files were moved (removed from watch_dir), while ZIPs remain awaiting confirmation
     assert!(!mp3_dnb.exists());
@@ -310,9 +310,14 @@ fn end_to_end_sorting_zips_dupes_unknowns_reassign_and_undo() {
     write_synthetic_wav(&strict_wav, None, 0x88);
     assert_eq!(
         fs::metadata(&strict_wav).unwrap().len(),
-        fs::metadata(output_dir.join("Trance").join("pack_loop [Trance].wav"))
-            .unwrap()
-            .len()
+        fs::metadata(
+            output_dir
+                .join("MUSIC")
+                .join("Trance")
+                .join("pack_loop [Trance].wav")
+        )
+        .unwrap()
+        .len()
     );
     let s2 = run_processing_pass(&config, &db, &mut stability, &cancel, Some(false), |_| {})
         .unwrap();
@@ -387,7 +392,14 @@ fn subsequent_scans_skip_already_scanned_files_and_only_process_new_additions() 
 
     // Simulate a loose file still existing in WatchA (e.g. restored or read-only copy at original path)
     // alongside the un-deleted ZIP InitialPack.zip
-    fs::copy(output_dir.join("House").join("initial_loose.mp3"), &loose_a).unwrap();
+    fs::copy(
+        output_dir
+            .join("MUSIC")
+            .join("House")
+            .join("initial_loose.mp3"),
+        &loose_a,
+    )
+    .unwrap();
     // Preserve exact mtime by updating scanned ledger only if mtime changed? Wait:
     // If copied back with current mtime, let's check what happens when mtime is recorded vs unchanged:
     // Actually, for a file whose mtime didn't change (like the un-deleted ZIP or an untouched file),
@@ -439,8 +451,9 @@ fn subsequent_scans_skip_already_scanned_files_and_only_process_new_additions() 
     assert_eq!(s3.dupe_count, 0);
     assert_eq!(s3.zips_extracted, 1);
     assert_eq!(s3.skipped_already_scanned, 2);
-    assert!(output_dir.join("Trance").join("brand_new.wav").exists());
+    assert!(output_dir.join("MUSIC").join("Trance").join("brand_new.wav").exists());
     assert!(output_dir
+        .join("MUSIC")
         .join("Dubstep")
         .join("brand_new_from_zip.mp3")
         .exists());
@@ -912,14 +925,28 @@ fn regene_analysis_review_retag_and_relocate_end_to_end() {
     assert!(results.iter().all(|r| r.success));
 
     // Verify files moved to new folders and kept track stays in Trance
-    let new_mp3_path = output_dir.join("Drum & Bass").join("wrong_mp3.mp3");
-    let new_wav_path = output_dir.join("Melodic Techno").join("wrong_wav.wav");
-    let kept_mp3_path = output_dir.join("Trance").join("keep_me.mp3");
+    let new_mp3_path = output_dir
+        .join("MUSIC")
+        .join("Drum & Bass")
+        .join("wrong_mp3.mp3");
+    let new_wav_path = output_dir
+        .join("MUSIC")
+        .join("Melodic Techno")
+        .join("wrong_wav.wav");
+    let kept_mp3_path = output_dir.join("MUSIC").join("Trance").join("keep_me.mp3");
     assert!(new_mp3_path.exists());
     assert!(new_wav_path.exists());
     assert!(kept_mp3_path.exists());
-    assert!(!output_dir.join("Pop").join("wrong_mp3.mp3").exists());
-    assert!(!output_dir.join("Jazz").join("wrong_wav.wav").exists());
+    assert!(!output_dir
+        .join("MUSIC")
+        .join("Pop")
+        .join("wrong_mp3.mp3")
+        .exists());
+    assert!(!output_dir
+        .join("MUSIC")
+        .join("Jazz")
+        .join("wrong_wav.wav")
+        .exists());
 
     // Verify embedded ID3v2 and RIFF INFO genre tags were actually rewritten on disk, preserving Artist & Title
     let mp3_probe = Probe::open(&new_mp3_path).unwrap().read().unwrap();
@@ -1032,15 +1059,32 @@ fn reassign_tracks_genre_moves_multiple_selected_tracks_and_keeps_already_placed
     assert!(results.iter().all(|r| r.success));
 
     // All 3 tracks live under Techno without unnecessary (2) rename for already_techno.mp3
-    assert!(output_dir.join("Techno").join("unknown_one.mp3").exists());
-    assert!(output_dir.join("Techno").join("wrong_pop.mp3").exists());
-    assert!(output_dir.join("Techno").join("already_techno.mp3").exists());
+    assert!(output_dir
+        .join("MUSIC")
+        .join("Techno")
+        .join("unknown_one.mp3")
+        .exists());
+    assert!(output_dir
+        .join("MUSIC")
+        .join("Techno")
+        .join("wrong_pop.mp3")
+        .exists());
+    assert!(output_dir
+        .join("MUSIC")
+        .join("Techno")
+        .join("already_techno.mp3")
+        .exists());
     assert!(!output_dir
+        .join("MUSIC")
         .join("Techno")
         .join("already_techno (2).mp3")
         .exists());
     assert!(!output_dir.join("UNKNOWN").join("unknown_one.mp3").exists());
-    assert!(!output_dir.join("Pop").join("wrong_pop.mp3").exists());
+    assert!(!output_dir
+        .join("MUSIC")
+        .join("Pop")
+        .join("wrong_pop.mp3")
+        .exists());
 
     let sorted = db.list_tracks(TrackFilter::Sorted, "", None, 50).unwrap();
     assert_eq!(sorted.len(), 3);
@@ -1113,10 +1157,13 @@ fn rescan_library_database_prunes_externally_deleted_files_and_syncs_new_ones() 
     assert_eq!(db.list_regene_proposals(None).unwrap().len(), 1);
 
     // Simulate user deleting house_one.mp3 and TrancePack.zip outside the app,
-    // and manually placing a new MP3 directly into <output_dir>/Techno/
+    // and manually placing a new MP3 directly into <output_dir>/MUSIC/Techno/
     fs::remove_file(&house_row.file_path).unwrap();
     fs::remove_file(&zip_path).unwrap();
-    let external_track = output_dir.join("Techno").join("external_added.mp3");
+    let external_track = output_dir
+        .join("MUSIC")
+        .join("Techno")
+        .join("external_added.mp3");
     write_synthetic_mp3(&external_track, Some("Techno"), Some("Ext"), Some("Added"), 0x44);
 
     let genre_engine = GenreEngine::new(&default_genre_aliases());
@@ -1349,6 +1396,7 @@ fn ai_detection_scan_db_persistence_cascade_and_move_to_ai_folder() {
         .join("suno_house_banger.mp3")
         .exists());
     assert!(!output_dir
+        .join("MUSIC")
         .join("House")
         .join("suno_house_banger.mp3")
         .exists());
@@ -1512,6 +1560,7 @@ fn copy_mode_copies_loose_tracks_without_deleting_originals_and_skips_on_rescan(
     assert!(src1.is_file());
     assert!(src2.is_file());
     assert!(output_dir
+        .join("MUSIC")
         .join("Deep House")
         .join("deep_groove.mp3")
         .is_file());
@@ -1624,7 +1673,7 @@ fn pack_and_app_mode_ignores_loose_audio_and_routes_all_zips_to_packs_or_apps() 
 
     // Loose MP3 stays untouched in Watch Folder and zero tracks enter music library
     assert!(loose_mp3.is_file());
-    assert!(!output_dir.join("Tech House").exists());
+    assert!(!output_dir.join("MUSIC").join("Tech House").exists());
     assert!(db
         .list_tracks(TrackFilter::All, "", None, 100)
         .unwrap()
@@ -1665,6 +1714,7 @@ fn pack_and_app_mode_ignores_loose_audio_and_routes_all_zips_to_packs_or_apps() 
     assert_eq!(music_pass.zips_extracted, 0);
     assert!(!loose_mp3.exists());
     assert!(output_dir
+        .join("MUSIC")
         .join("Tech House")
         .join("LooseTrack.mp3")
         .is_file());
@@ -1779,6 +1829,7 @@ fn smart_zip_classifier_handles_24bit_wav_loops_subfolders_tags_and_ambiguous_re
         .join("Alpha_Loop.wav")
         .is_file());
     assert!(output_dir
+        .join("MUSIC")
         .join("Tech House")
         .join("DJ Nova - Warehouse (Extended Mix).mp3")
         .is_file());
@@ -2154,9 +2205,9 @@ fn playlist_crud_copy_export_numbered_m3u8_and_sets_ignored_by_rescan() {
     assert!(summary.export_dir.join("03 - opener.mp3").is_file());
 
     // Original library tracks remain intact in their genre folders
-    assert!(out.join("House").join("opener.mp3").is_file());
-    assert!(out.join("Techno").join("peak.mp3").is_file());
-    assert!(out.join("Trance").join("closer.mp3").is_file());
+    assert!(out.join("MUSIC").join("House").join("opener.mp3").is_file());
+    assert!(out.join("MUSIC").join("Techno").join("peak.mp3").is_file());
+    assert!(out.join("MUSIC").join("Trance").join("closer.mp3").is_file());
 
     // Verify .m3u8 file order matches exact playlist order
     let m3u8_path = summary.m3u8_path.unwrap();
@@ -2250,8 +2301,8 @@ fn playlist_move_export_moves_files_and_removes_from_catalog() {
     assert_eq!(summary.exported_count, 2);
     assert!(summary.export_dir.join("01 - beta.mp3").is_file());
     assert!(summary.export_dir.join("02 - alpha.mp3").is_file());
-    assert!(!out.join("House").join("alpha.mp3").exists());
-    assert!(!out.join("Techno").join("beta.mp3").exists());
+    assert!(!out.join("MUSIC").join("House").join("alpha.mp3").exists());
+    assert!(!out.join("MUSIC").join("Techno").join("beta.mp3").exists());
     assert!(db
         .list_tracks(TrackFilter::All, "", None, 100)
         .unwrap()
@@ -2292,5 +2343,199 @@ fn first_scan_moves_aged_mp3_immediately_even_with_nonzero_stability_delay() {
     assert_eq!(summary.sorted_count, 1);
     assert_eq!(summary.waiting_on_downloads, 0);
     assert!(!mp3.exists());
-    assert!(out.join("Techno").join("ready_already.mp3").is_file());
+    assert!(out
+        .join("MUSIC")
+        .join("Techno")
+        .join("ready_already.mp3")
+        .is_file());
+}
+
+#[test]
+fn broken_and_unreadable_zips_salvage_valid_tracks_move_to_errored_and_dont_block_others() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    let stage = tmp.path().join("stage");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(&stage).unwrap();
+
+    // 1. Unreadable / truncated ZIP file
+    let corrupt_zip = watch.join("01_unreadable.zip");
+    fs::write(&corrupt_zip, b"NOT A REAL ZIP FILE CORRUPT HEADER").unwrap();
+
+    // 2. Partially broken music ZIP (entry 1 valid Techno, entry 2 corrupted payload)
+    let good_in_zip = stage.join("good_track.mp3");
+    let bad_in_zip = stage.join("corrupt_track.mp3");
+    write_synthetic_mp3(&good_in_zip, Some("Techno"), Some("OkArt"), Some("Good"), 0x1A);
+    write_synthetic_mp3(&bad_in_zip, Some("House"), Some("BadArt"), Some("Broken"), 0x7E);
+
+    let partial_zip = watch.join("02_partial_broken.zip");
+    {
+        let f = File::create(&partial_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zw.start_file("good_track.mp3", opts).unwrap();
+        zw.write_all(&fs::read(&good_in_zip).unwrap()).unwrap();
+        zw.start_file("corrupt_track.mp3", opts).unwrap();
+        zw.write_all(&fs::read(&bad_in_zip).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+    // Flip a payload byte inside the 2nd stored entry (`0x7E` repeated) so CRC32 fails on entry 2 only
+    {
+        let mut raw = fs::read(&partial_zip).unwrap();
+        let marker = [0x7Eu8; 16];
+        let pos = raw
+            .windows(marker.len())
+            .rposition(|w| w == marker)
+            .expect("stored entry payload marker should exist in test ZIP");
+        raw[pos + 4] ^= 0xFF;
+        fs::write(&partial_zip, raw).unwrap();
+    }
+
+    // 3. Valid ZIP containing a Beatport-style track name with illegal Windows `?` character
+    let illegal_name_track = stage.join("safe_source.mp3");
+    write_synthetic_mp3(&illegal_name_track, Some("Deep House"), Some("DJ Q"), Some("What"), 0x2C);
+    let beatport_zip = watch.join("03_beatport_question_mark.zip");
+    {
+        let f = File::create(&beatport_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("DJ Q - Ready? (Original Mix).mp3", opts).unwrap();
+        zw.write_all(&fs::read(&illegal_name_track).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    // 4. Healthy sibling loose MP3 that must NOT be blocked by broken ZIPs
+    let sibling_mp3 = watch.join("04_healthy_sibling.mp3");
+    write_synthetic_mp3(&sibling_mp3, Some("Trance"), Some("Sibling"), Some("Healthy"), 0x3D);
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch.clone()),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+
+    let summary =
+        run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    // Unreadable ZIP + partial ZIP both quarantined to ERRORED; valid tracks & healthy ZIP extracted cleanly
+    assert_eq!(summary.errored_zips_moved, 2);
+    assert_eq!(summary.sorted_count, 3); // good_track + Beatport track + sibling_mp3
+    assert!(!corrupt_zip.exists());
+    assert!(!partial_zip.exists());
+    assert!(out.join("ERRORED").join("01_unreadable.zip").is_file());
+    assert!(out.join("ERRORED").join("02_partial_broken.zip").is_file());
+
+    // Salvaged entry from partial ZIP + sanitized Beatport track + sibling loose MP3 all landed in MUSIC\
+    assert!(out.join("MUSIC").join("Techno").join("good_track.mp3").is_file());
+    assert!(!out.join("MUSIC").join("House").join("corrupt_track.mp3").exists());
+    assert!(out
+        .join("MUSIC")
+        .join("Deep House")
+        .join("DJ Q - Ready_ (Original Mix).mp3")
+        .is_file());
+    assert!(out
+        .join("MUSIC")
+        .join("Trance")
+        .join("04_healthy_sibling.mp3")
+        .is_file());
+    assert!(!sibling_mp3.exists());
+
+    // Only the clean ZIP enters ZIP Cleanup; broken ones went straight to ERRORED
+    let pending = db.list_pending_zips().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].zip_path.ends_with("03_beatport_question_mark.zip"));
+
+    // Subsequent DB rescan must NOT index ERRORED\ files
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    let rescan = rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+    assert_eq!(rescan.added_tracks, 0);
+}
+
+#[test]
+fn tidy_output_folders_moves_legacy_genres_into_music_merges_and_updates_db() {
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let legacy_techno = out.join("Techno");
+    let legacy_house = out.join("House");
+    let music_house = out.join("MUSIC").join("House");
+    let dupes_dir = out.join("DUPES");
+    let loops_dir = out.join("LOOPS");
+    let sets_dir = out.join("SETS");
+    let apps_dir = out.join("APPS");
+    for d in [&legacy_techno, &legacy_house, &music_house, &dupes_dir, &loops_dir, &sets_dir, &apps_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+
+    let p_techno = legacy_techno.join("peak.mp3");
+    let p_house_legacy = legacy_house.join("classic.mp3");
+    let p_house_music = music_house.join("modern.mp3");
+    let p_dupe = dupes_dir.join("dupe_cut.mp3");
+    write_synthetic_mp3(&p_techno, Some("Techno"), Some("A"), Some("Peak"), 0x41);
+    write_synthetic_mp3(&p_house_legacy, Some("House"), Some("B"), Some("Classic"), 0x42);
+    write_synthetic_mp3(&p_house_music, Some("House"), Some("C"), Some("Modern"), 0x43);
+    write_synthetic_mp3(&p_dupe, Some("House"), Some("D"), Some("Dupe"), 0x44);
+    fs::write(loops_dir.join("kick.wav"), b"RIFF0000").unwrap();
+    fs::write(sets_dir.join("set.m3u8"), b"#EXTM3U\n").unwrap();
+    fs::write(apps_dir.join("readme.txt"), b"app").unwrap();
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    rescan_library_database(&db, Some(&out), &genre_engine, true).unwrap();
+
+    // Save a playlist before tidying to confirm track IDs & playlist links survive (5 synced files incl. LOOPS/kick.wav)
+    let all_before = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    assert_eq!(all_before.len(), 5);
+    let techno_id = all_before
+        .iter()
+        .find(|t| t.file_name == "peak.mp3")
+        .unwrap()
+        .id;
+    let pl_id = db.create_playlist("Afterhours", &[techno_id]).unwrap();
+    assert_eq!(muz_core::count_legacy_root_genre_folders(&out), 2);
+    assert!(!db.list_activity(50).unwrap().is_empty());
+
+    let tidy = muz_core::tidy_output_folders_into_music(&db, &out).unwrap();
+    assert_eq!(tidy.folders_moved, 2);
+    assert_eq!(tidy.files_moved, 2);
+    assert_eq!(tidy.db_rows_updated, 2);
+    assert!(tidy.errors.is_empty());
+    assert_eq!(muz_core::count_legacy_root_genre_folders(&out), 0);
+
+    // Legacy genre folders moved under MUSIC\ (House merged alongside existing modern.mp3)
+    assert!(!legacy_techno.exists());
+    assert!(!legacy_house.exists());
+    assert!(out.join("MUSIC").join("Techno").join("peak.mp3").is_file());
+    assert!(out.join("MUSIC").join("House").join("classic.mp3").is_file());
+    assert!(out.join("MUSIC").join("House").join("modern.mp3").is_file());
+
+    // Utility folders stayed untouched at root
+    assert!(dupes_dir.join("dupe_cut.mp3").is_file());
+    assert!(loops_dir.join("kick.wav").is_file());
+    assert!(sets_dir.join("set.m3u8").is_file());
+    assert!(apps_dir.join("readme.txt").is_file());
+
+    // DB track paths updated & playlist preserved; subsequent DB rescan finds 0 broken tracks
+    let peak_after = db.get_track_by_id(techno_id).unwrap().unwrap();
+    assert_eq!(
+        Path::new(&peak_after.file_path),
+        out.join("MUSIC").join("Techno").join("peak.mp3").as_path()
+    );
+    assert_eq!(db.get_playlist_tracks(pl_id).unwrap().len(), 1);
+    let post_rescan = rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+    assert_eq!(post_rescan.removed_tracks, 0);
+    assert_eq!(post_rescan.added_tracks, 0);
+
+    // Clear Activity Log empties activity_log without touching tracks or Undo tracking
+    let cleared = db.clear_activity_log().unwrap();
+    assert!(cleared > 0);
+    assert!(db.list_activity(50).unwrap().is_empty());
+    assert_eq!(db.list_tracks(TrackFilter::All, "", None, 100).unwrap().len(), 5);
 }

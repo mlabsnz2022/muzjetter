@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 
 use crate::config::DedupeMode;
 use crate::db::{CatalogDb, NewTrack, TrackStatus};
-use crate::genre::{sanitize_windows_folder_name, GenreEngine};
+use crate::genre::{sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER};
 use crate::metadata::{extract_metadata, MetadataHints};
 use crate::scanner::AudioFormat;
 
@@ -172,11 +172,12 @@ pub fn sync_existing_output_library(
             if name == ".muzjetter_tmp" {
                 return false;
             }
-            // Skip top-level SAMPLEPACKS, APPS, and SETS buckets so sample loops / app demos / exported DJ sets aren't re-indexed as music tracks
+            // Skip top-level SAMPLEPACKS, APPS, SETS, and ERRORED buckets so sample loops / app demos / exported sets / quarantined archives aren't re-indexed as music tracks
             if e.depth() == 1
                 && (name.eq_ignore_ascii_case("SAMPLEPACKS")
                     || name.eq_ignore_ascii_case("APPS")
-                    || name.eq_ignore_ascii_case("SETS"))
+                    || name.eq_ignore_ascii_case("SETS")
+                    || name.eq_ignore_ascii_case("ERRORED"))
             {
                 return false;
             }
@@ -200,16 +201,26 @@ pub fn sync_existing_output_library(
 
         let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let rel = path.strip_prefix(output_dir).unwrap_or(path);
-        let top_folder = rel
-            .components()
+        let mut comps = rel.components();
+        let top_folder = comps
             .next()
             .and_then(|c| c.as_os_str().to_str())
             .unwrap_or("UNKNOWN");
+        let second_folder = comps.next().and_then(|c| c.as_os_str().to_str());
 
-        let (status, genre_name) = if top_folder.eq_ignore_ascii_case("DUPES") {
+        let (status, genre_name) = if top_folder.eq_ignore_ascii_case(MUSIC_ROOT_FOLDER) {
+            match second_folder {
+                Some(sub) => (TrackStatus::Sorted, sanitize_windows_folder_name(sub)),
+                None => (TrackStatus::Unknown, "UNKNOWN".to_string()),
+            }
+        } else if top_folder.eq_ignore_ascii_case("DUPES") {
             (TrackStatus::Dupe, "DUPES".to_string())
         } else if top_folder.eq_ignore_ascii_case("UNKNOWN") {
             (TrackStatus::Unknown, "UNKNOWN".to_string())
+        } else if top_folder.eq_ignore_ascii_case("LOOPS") {
+            (TrackStatus::Sorted, "LOOPS".to_string())
+        } else if top_folder.eq_ignore_ascii_case("AI_GENERATED") {
+            (TrackStatus::Sorted, "AI_GENERATED".to_string())
         } else {
             (TrackStatus::Sorted, sanitize_windows_folder_name(top_folder))
         };
