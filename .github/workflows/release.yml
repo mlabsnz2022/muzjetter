@@ -35,7 +35,7 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.0.5"
+            "v1.0.6"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -56,13 +56,11 @@ jobs:
           Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies.
 
           ### What's New in $tag
-          - **DJ Set / Playlist Builder & `SETS` Exporter**: Collapsible right-side Set Builder panel in `LIBRARY` with SQLite load/save/rename/delete, `+ Add to Set`, right-click add, `P` shortcut, runtime/size/BPM telemetry & BPM-jump alerts, and background export to `<OutputDir>/SETS/<Playlist Name>` or any custom/USB folder with Copy or Move, playlist-order filename numbering (`01 - ...`), and `.m3u8` export.
-          - **Sortable BPM & Duration Columns + Customizable Headers**: Added sortable `BPM` and `Duration` columns (plus optional `Format`, `Album`, and `Date Added`) with missing-last sorting, right-click column header menus to add/remove categories, resilient BPM tag/filename parsing, and automatic DB rescan backfill.
-          - **DJ Keyboard Controls, Virtual Genre Families, Multi-Select Genre Pills & Context Menus**: Full crate-digging shortcuts (`W`/`S`/`↑`/`↓`, `Space`, `Enter`, `←`/`→`/`A`/`D` seek, `0`-`9` needle-drop, `M` mute, `X`, `G`, `P`, `Del`, `/`, `?`), `Auto-play ↑↓/WS` & `Needle-drop 25%` toggles, UI-only `🌳 Families` grouping on Dashboard, colored multi-select genre pills with `Exclude` mode, and live type-to-filter right-click genre menus.
-          - **Packs & Apps Mode, Smart ZIP Classifier, Auto-Watch & Multi-Output Libraries**: Dedicated `Music` / `Packs & Apps` mode toggle, smarter sample-pack/app ZIP classification with ambiguous-ZIP review, Shift/Ctrl multi-select checkboxes, unified `Auto-Watch` instant watcher, and remembered multi-output library profiles.
-          - **GPLv3 License**: Added GNU GPLv3 license and ONNX model license attribution.
+          - **Instant First-Scan Detection (`StabilityTracker` Fix)**: Existing unlocked files whose modification time is older than the stability delay now process immediately on the very first `Scan Now` click, while newly downloaded or locked files still wait the full settle window.
+          - **Automatic Follow-Up on Manual `Scan Now`**: If `Scan Now` encounters brand-new or still-downloading files, MuzJetter automatically queues them and finishes processing as soon as the settle window expires (even with Auto-Watch disabled).
+          - **Cleaner Color-Coded Navigation Tabs**: Moved `LIBRARY` next to `Dashboard`, removed the redundant `Settings & Genres` tab button (using the top-bar Settings button), and gave tabs distinct accent colors (`LIBRARY` lime green, `ZIP Cleanup` orange, `Re-genre Lab` purple, `AI Detector` pastel pink).
 
-          *Also includes everything from `v1.0.4`: MuzJetter branding, 4-Layer DJ Library Safety Guard, Copy Mode, AI-Generated Music Detector (`lofcz/ai-music-detector` ONNX), Re-genre Lab (Discogs-EffNet400), and DB rescan.*
+          *Also includes everything from `v1.0.5`: DJ Set / Playlist Builder & `SETS` folder exporter, sortable BPM & Duration columns with customizable headers, DJ keyboard controls, virtual Genre Families, multi-select genre pills, right-click context menus, Packs & Apps mode, smart ZIP classifier, and multi-output libraries.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release
