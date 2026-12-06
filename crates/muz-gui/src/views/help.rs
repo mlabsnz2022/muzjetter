@@ -411,6 +411,14 @@ fn screen_guide(active_tab: ActiveTab, in_place: bool) -> (&'static str, &'stati
                 "Press P or open Set Builder on the right to build ordered DJ sets and export numbered files + .m3u8 playlists into SETS\\.",
             ],
         ),
+        (ActiveTab::SonicMap, _) => (
+            "Sound Map (Interactive Sonic Galaxy & Axes)",
+            &[
+                "Maps tracks by how they actually sound (Sub-Bass, Kick Punch, Air/Shimmer, Energy, Organic vs Electronic, Major/Minor) plus optional Discogs-EffNet subcultures.",
+                "Scroll to zoom, drag to pan, double-click to reset, enable Hover Audition to needle-drop as you glide, or click any dot to inspect Elemental DNA & Top 10 Sonic Neighbors.",
+                "Shift+Drag to lasso any pocket of tracks and send them straight into Set Builder, or narrow dots live with BPM Lock, Harmonic Key Match, Genre, and F3 search.",
+            ],
+        ),
         (ActiveTab::ZipCleanup, _) => (
             "ZIP Cleanup & Archive Review",
             &[

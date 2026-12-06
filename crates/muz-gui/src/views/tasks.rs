@@ -96,5 +96,6 @@ pub fn task_kind_key(kind: TaskKind) -> u8 {
         TaskKind::ExportingPlaylist => 10,
         TaskKind::TidyingFolders => 11,
         TaskKind::DownloadingUpdate => 12,
+        TaskKind::AnalyzingSonicMap => 13,
     }
 }

@@ -389,6 +389,54 @@ impl DiscogsEffNetAnalyzer {
         let slice = plain.as_slice::<f32>()?;
         Ok(slice.to_vec())
     }
+
+    /// Extracts the top 16 raw Discogs-EffNet400 class activations `(class_idx, avg_score)`
+    /// from an already-decoded 16 kHz mono buffer.
+    pub fn extract_style_profile_from_16k(
+        &self,
+        samples_16k: &[f32],
+        max_patches: usize,
+    ) -> Result<Vec<(u16, f32)>> {
+        let patches = extract_effnet_mel_patches(samples_16k, max_patches.max(1));
+        if patches.is_empty() {
+            return Err(anyhow!("Could not extract mel patches from audio"));
+        }
+
+        let num_classes = self.classes.len();
+        let mut accum = vec![0.0f64; num_classes];
+        let mut ran_patches = 0usize;
+
+        for patch in patches {
+            let scores = self.infer_patch(patch)?;
+            if scores.len() == num_classes {
+                for (i, &s) in scores.iter().enumerate() {
+                    accum[i] += s as f64;
+                }
+                ran_patches += 1;
+            }
+        }
+
+        if ran_patches == 0 {
+            return Err(anyhow!("ONNX model produced no valid class scores"));
+        }
+
+        let mut ranked: Vec<(u16, f32)> = accum
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, sum)| {
+                let avg = (sum / ran_patches as f64) as f32;
+                if avg.is_finite() && avg > 0.0 && idx <= u16::MAX as usize {
+                    Some((idx as u16, avg))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(16);
+        Ok(ranked)
+    }
 }
 
 impl GenreAnalyzer for DiscogsEffNetAnalyzer {

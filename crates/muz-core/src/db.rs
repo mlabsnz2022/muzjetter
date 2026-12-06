@@ -7,11 +7,13 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use crate::ai_detect::{AiTrackAnalysis, AiVerdict};
 use crate::regene::{GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope};
+use crate::sonic_map::{SonicFeatures, SonicMapPoint};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 pub type MissingTrackTiming = (i64, String, Option<f64>, Option<f64>);
 pub type TrackStampMap = HashMap<String, (i64, u64, Option<i64>)>;
+pub type SonicStampMap = HashMap<i64, (Option<i64>, u32, bool)>;
 
 const EXCLUDE_LOOPS_SQL: &str =
     " AND LOWER(genre) != 'loops' AND LOWER(REPLACE(file_path, '/', '\\')) NOT LIKE '%\\loops\\%'";
@@ -411,6 +413,7 @@ impl CatalogDb {
             DELETE FROM playlist_items;
             DELETE FROM playlists;
             DELETE FROM ai_detections;
+            DELETE FROM track_sonic_features;
             DELETE FROM regene_proposals;
             DELETE FROM tracks;
             DELETE FROM pending_zips;
@@ -597,6 +600,17 @@ impl CatalogDb {
             );
             CREATE INDEX IF NOT EXISTS idx_playlist_items_playlist_pos
                 ON playlist_items(playlist_id, position);
+
+            CREATE TABLE IF NOT EXISTS track_sonic_features (
+                track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                file_mtime INTEGER,
+                analyzer_version INTEGER NOT NULL,
+                used_neural_fusion INTEGER NOT NULL DEFAULT 0,
+                features_json TEXT NOT NULL,
+                galaxy_x REAL NOT NULL DEFAULT 0.0,
+                galaxy_y REAL NOT NULL DEFAULT 0.0,
+                analyzed_at TEXT NOT NULL
+            );
             "#,
         )?;
 
@@ -2340,6 +2354,53 @@ impl CatalogDb {
         Ok(())
     }
 
+    pub fn append_tracks_to_playlist(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+    ) -> Result<(usize, usize)> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut existing: HashSet<i64> = HashSet::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1")?;
+            let rows = stmt.query_map(params![playlist_id], |r| r.get::<_, i64>(0))?;
+            for row in rows {
+                existing.insert(row?);
+            }
+        }
+        let max_pos: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(position), -1) FROM playlist_items WHERE playlist_id = ?1",
+            params![playlist_id],
+            |r| r.get(0),
+        )?;
+        let mut next_pos = max_pos + 1;
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for &tid in track_ids {
+            if existing.insert(tid) {
+                tx.execute(
+                    "INSERT INTO playlist_items (playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![playlist_id, tid, next_pos, now],
+                )?;
+                next_pos += 1;
+                added += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        if added > 0 {
+            tx.execute(
+                "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+                params![now, playlist_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok((added, skipped))
+    }
+
     pub fn rename_playlist(&self, playlist_id: i64, new_name: &str) -> Result<()> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
@@ -2359,6 +2420,179 @@ impl CatalogDb {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
         Ok(())
+    }
+
+    pub fn sonic_feature_stamps(&self) -> Result<SonicStampMap> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT track_id, file_mtime, analyzer_version, used_neural_fusion FROM track_sonic_features",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)? as u32,
+                r.get::<_, i64>(3)? != 0,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id, mtime, ver, neural) = row?;
+            out.insert(id, (mtime, ver, neural));
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_sonic_feature(
+        &self,
+        track_id: i64,
+        file_mtime: Option<i64>,
+        analyzer_version: u32,
+        features: &SonicFeatures,
+        galaxy_x: f32,
+        galaxy_y: f32,
+    ) -> Result<()> {
+        let features_json = serde_json::to_string(features)?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO track_sonic_features (
+                track_id, file_mtime, analyzer_version, used_neural_fusion,
+                features_json, galaxy_x, galaxy_y, analyzed_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(track_id) DO UPDATE SET
+                file_mtime = excluded.file_mtime,
+                analyzer_version = excluded.analyzer_version,
+                used_neural_fusion = excluded.used_neural_fusion,
+                features_json = excluded.features_json,
+                galaxy_x = excluded.galaxy_x,
+                galaxy_y = excluded.galaxy_y,
+                analyzed_at = excluded.analyzed_at
+            "#,
+            params![
+                track_id,
+                file_mtime,
+                analyzer_version as i64,
+                i32::from(features.used_neural_fusion),
+                features_json,
+                galaxy_x as f64,
+                galaxy_y as f64,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_sonic_map_layout(&self, coords: &[(i64, f32, f32)]) -> Result<()> {
+        if coords.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE track_sonic_features SET galaxy_x = ?1, galaxy_y = ?2 WHERE track_id = ?3",
+            )?;
+            for &(track_id, x, y) in coords {
+                stmt.execute(params![x as f64, y as f64, track_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_all_tracks_for_sonic_map(&self, hide_loops: bool) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from("SELECT * FROM tracks WHERE 1=1");
+        if hide_loops {
+            sql.push_str(EXCLUDE_LOOPS_SQL);
+        }
+        sql.push_str(" ORDER BY id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn count_sonic_map_coverage(&self, hide_loops: bool) -> Result<(usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        let mut total_sql = String::from("SELECT COUNT(*) FROM tracks WHERE 1=1");
+        if hide_loops {
+            total_sql.push_str(EXCLUDE_LOOPS_SQL);
+        }
+        let total: i64 = conn.query_row(&total_sql, [], |r| r.get(0))?;
+
+        let mut mapped_sql = String::from(
+            "SELECT COUNT(*) FROM track_sonic_features s JOIN tracks t ON t.id = s.track_id WHERE 1=1",
+        );
+        if hide_loops {
+            mapped_sql.push_str(
+                " AND LOWER(t.genre) != 'loops' AND LOWER(REPLACE(t.file_path, '/', '\\')) NOT LIKE '%\\loops\\%'",
+            );
+        }
+        let mapped: i64 = conn.query_row(&mapped_sql, [], |r| r.get(0))?;
+        Ok((mapped.max(0) as usize, total.max(0) as usize))
+    }
+
+    pub fn list_sonic_map_points(&self, hide_loops: bool) -> Result<Vec<SonicMapPoint>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from(
+            r#"
+            SELECT t.id, t.file_path, t.file_name, t.artist, t.title, t.genre,
+                   t.bpm, t.musical_key, t.duration_secs, t.file_mtime,
+                   s.features_json, s.galaxy_x, s.galaxy_y, s.analyzer_version
+            FROM track_sonic_features s
+            JOIN tracks t ON t.id = s.track_id
+            WHERE 1=1
+            "#,
+        );
+        if hide_loops {
+            sql.push_str(
+                " AND LOWER(t.genre) != 'loops' AND LOWER(REPLACE(t.file_path, '/', '\\')) NOT LIKE '%\\loops\\%'",
+            );
+        }
+        sql.push_str(" ORDER BY t.id ASC");
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let features_json: String = r.get(10)?;
+            let features: SonicFeatures =
+                serde_json::from_str(&features_json).unwrap_or_default();
+            let tag_bpm: Option<f64> = r.get(6)?;
+            let tag_key: Option<String> = r.get(7)?;
+            let bpm = tag_bpm.or_else(|| features.estimated_bpm.map(|b| b as f64));
+            let musical_key = tag_key
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| features.estimated_key.clone());
+
+            Ok(SonicMapPoint {
+                track_id: r.get(0)?,
+                file_path: r.get(1)?,
+                file_name: r.get(2)?,
+                artist: r.get(3)?,
+                title: r.get(4)?,
+                genre: r.get(5)?,
+                bpm,
+                musical_key,
+                duration_secs: r.get(8)?,
+                features,
+                galaxy_x: r.get::<_, f64>(11)? as f32,
+                galaxy_y: r.get::<_, f64>(12)? as f32,
+                file_mtime: r.get(9)?,
+                analyzer_version: r.get::<_, i64>(13)? as u32,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 }
 

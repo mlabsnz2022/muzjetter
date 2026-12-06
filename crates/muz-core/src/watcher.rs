@@ -30,6 +30,7 @@ use crate::regene::{
     run_regene_analysis, DiscogsEffNetAnalyzer,
 };
 use crate::scanner::AudioFormat;
+use crate::sonic_map::run_sonic_map_build;
 use crate::stability::{FileStability, StabilityTracker};
 use crate::updater::{
     check_latest_release, download_and_install_update, UpdateInfo, CURRENT_APP_VERSION,
@@ -808,6 +809,46 @@ async fn run_engine_loop(
                             .await;
                             if let Err(err) = res {
                                 error!("Self-update task failed: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::RunSonicMapAnalysis {
+                        force_reanalyze,
+                        use_neural_fusion,
+                    } => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        let db_clone = db.clone();
+                        let hide_loops = config.hide_loops_in_library;
+                        let aliases = config.genre_aliases.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                if let Err(err) = run_sonic_map_build(
+                                    &db_clone,
+                                    hide_loops,
+                                    force_reanalyze,
+                                    use_neural_fusion,
+                                    &aliases,
+                                    &cancel,
+                                    |evt| {
+                                        let _ = tx.send(evt);
+                                        (rp)();
+                                    },
+                                ) {
+                                    let _ = tx.send(EngineEvent::TaskCleared(
+                                        TaskKind::AnalyzingSonicMap,
+                                    ));
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Sonic Map build failed: {err}"
+                                    )));
+                                    (rp)();
+                                }
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("Sonic Map task panicked: {err}");
                             }
                         });
                     }

@@ -12,6 +12,7 @@ pub mod playlist;
 pub mod regene;
 pub mod safety;
 pub mod scanner;
+pub mod sonic_map;
 pub mod stability;
 pub mod updater;
 pub mod watcher;
@@ -69,6 +70,12 @@ pub use safety::{
     WatchFolderSafetyReport,
 };
 pub use scanner::ZipKind;
+pub use sonic_map::{
+    camelot_compatibility, compute_galaxy_layout, extract_sonic_features_from_file,
+    extract_sonic_features_from_samples, feature_vector, find_sonic_neighbors, format_camelot,
+    parse_camelot_key, run_sonic_map_build, sonic_similarity, CamelotKey, KeyMatchLevel,
+    SonicFeatures, SonicMapBuildSummary, SonicMapPoint, SONIC_ANALYZER_VERSION,
+};
 pub use updater::{
     check_latest_release, cleanup_old_update_artifacts, download_and_install_update,
     UpdateCheckOutcome, UpdateInfo, CURRENT_APP_VERSION, GITHUB_RELEASES_PAGE_URL,

@@ -8,10 +8,11 @@ use rustfft::FftPlanner;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 pub const FRAME_SIZE: usize = 512;
@@ -150,6 +151,154 @@ pub fn decode_audio_to_mono_native(
     Ok((mono_samples, src_sample_rate, duration_secs))
 }
 
+fn decode_mono_samples_loop(
+    format: &mut Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: &mut Box<dyn symphonia::core::codecs::Decoder>,
+    track_id: u32,
+    max_native_samples: Option<usize>,
+) -> Vec<f32> {
+    let mut mono_samples: Vec<f32> = Vec::new();
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+
+    loop {
+        if max_native_samples.is_some_and(|cap| mono_samples.len() >= cap) {
+            break;
+        }
+
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymphoniaError::IoError(ref e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(SymphoniaError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(_) => break,
+        };
+
+        if packet.track_id() != track_id {
+            continue;
+        }
+
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(_) => break,
+        };
+
+        let spec = *decoded.spec();
+        let channels = spec.channels.count().max(1);
+        let frames = decoded.frames();
+        if frames == 0 {
+            continue;
+        }
+
+        let buf = sample_buf
+            .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+        if buf.capacity() < frames * channels {
+            *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        }
+        buf.copy_interleaved_ref(decoded);
+
+        let interleaved = buf.samples();
+        let inv_ch = 1.0 / channels as f32;
+        for frame in interleaved.chunks_exact(channels) {
+            let sum: f32 = frame.iter().copied().sum();
+            mono_samples.push(sum * inv_ch);
+            if max_native_samples.is_some_and(|cap| mono_samples.len() >= cap) {
+                break;
+            }
+        }
+    }
+
+    mono_samples
+}
+
+/// Decodes the representative core window (`target_window_secs`, e.g. 30s) of an audio track
+/// at its native sample rate, seeking past quiet DJ intros when container seek is available.
+pub fn decode_audio_core_window(
+    path: &Path,
+    target_window_secs: f64,
+) -> Result<(Vec<f32>, u32, f64)> {
+    let target_window_secs = target_window_secs.max(1.0);
+    let file = File::open(path)
+        .with_context(|| format!("Failed to open audio file {}", path.display()))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .with_context(|| format!("Unsupported or unreadable audio format: {}", path.display()))?;
+
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .ok_or_else(|| anyhow!("No audio track found in {}", path.display()))?;
+    let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+    let src_sample_rate = codec_params
+        .sample_rate
+        .ok_or_else(|| anyhow!("Unknown sample rate in {}", path.display()))?;
+    let header_duration_secs = codec_params
+        .n_frames
+        .filter(|&n| n > 0)
+        .map(|n| n as f64 / src_sample_rate as f64);
+
+    if let Some(total_dur) = header_duration_secs.filter(|&d| d >= target_window_secs * 1.5) {
+        let start_secs = (total_dur * 0.30).floor() as u64;
+        if format
+            .seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time: Time::new(start_secs, 0.0),
+                    track_id: Some(track_id),
+                },
+            )
+            .is_ok()
+        {
+            let mut decoder = symphonia::default::get_codecs()
+                .make(&codec_params, &DecoderOptions::default())
+                .with_context(|| format!("Unsupported audio codec in {}", path.display()))?;
+            decoder.reset();
+            let cap = (target_window_secs * src_sample_rate as f64).ceil() as usize;
+            let samples = decode_mono_samples_loop(&mut format, &mut decoder, track_id, Some(cap));
+            if !samples.is_empty() {
+                return Ok((samples, src_sample_rate, total_dur));
+            }
+        }
+    }
+
+    // Fallback: sequential decode from start up to max(target_window_secs * 2.5, 75s) and slice middle
+    let seq_cap_secs = (target_window_secs * 2.5).max(75.0);
+    let (all_samples, sr, dur) = decode_audio_to_mono_native(path, Some(seq_cap_secs))?;
+    let min_slice_samples = (15.0 * sr as f64) as usize;
+    if all_samples.len() <= min_slice_samples {
+        return Ok((all_samples, sr, dur));
+    }
+
+    let q1 = all_samples.len() / 4;
+    let q3 = (all_samples.len() * 3) / 4;
+    let mut mid = &all_samples[q1..q3];
+    let target_len = (target_window_secs * sr as f64).round() as usize;
+    if mid.len() > target_len && target_len > 0 {
+        let offset = (mid.len() - target_len) / 2;
+        mid = &mid[offset..offset + target_len];
+    }
+    Ok((mid.to_vec(), sr, dur))
+}
+
 /// Decodes an MP3 or WAV file into mono `f32` samples resampled to 16 kHz,
 /// returning `(samples_16khz, duration_secs)`.
 pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
@@ -158,7 +307,7 @@ pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
     Ok((resampled, duration_secs))
 }
 
-fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
+pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     if src_rate == dst_rate || input.is_empty() {
         return input.to_vec();
     }

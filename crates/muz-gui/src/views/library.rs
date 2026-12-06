@@ -1539,7 +1539,7 @@ fn build_quick_genre_pills(
     pills
 }
 
-fn collect_all_genres(
+pub(crate) fn collect_all_genres(
     genre_aliases: &std::collections::BTreeMap<String, String>,
     library_genres: &[GenreCount],
 ) -> BTreeSet<String> {
@@ -1553,7 +1553,7 @@ fn collect_all_genres(
     all_genres
 }
 
-fn filter_genres_by_query(
+pub(crate) fn filter_genres_by_query(
     all_genres: &BTreeSet<String>,
     recent_genres: &[String],
     needle_lower: &str,
@@ -2444,7 +2444,7 @@ where
     }
 }
 
-fn open_tag_editor(
+pub(crate) fn open_tag_editor(
     slot: &mut Option<TagEditorState>,
     all_tracks: &[TrackRecord],
     target_ids: &[i64],
@@ -2529,9 +2529,31 @@ fn render_tag_editor_modal(
     engine: &EngineHandle,
     outcome: &mut LibraryRenderOutcome,
 ) {
-    let Some(mut ed) = state.tag_editor.take() else {
-        return;
+    if render_shared_tag_editor_modal(
+        ctx,
+        config,
+        library_genres,
+        &mut state.tag_editor,
+        audio,
+        engine,
+    ) {
+        outcome.config_changed = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_shared_tag_editor_modal(
+    ctx: &egui::Context,
+    config: &mut AppConfig,
+    library_genres: &[GenreCount],
+    slot: &mut Option<TagEditorState>,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+) -> bool {
+    let Some(mut ed) = slot.take() else {
+        return false;
     };
+    let mut config_changed = false;
 
     let mut close_modal = false;
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2776,7 +2798,7 @@ fn render_tag_editor_modal(
                         };
                         if let TagFieldEdit::Set(ref g) = patch.genre {
                             config.record_recent_genre(g);
-                            outcome.config_changed = true;
+                            config_changed = true;
                         }
                         engine.send(EngineCommand::EditTracksTags {
                             track_ids: ed.target_ids.clone(),
@@ -2792,8 +2814,9 @@ fn render_tag_editor_modal(
         });
 
     if !close_modal {
-        state.tag_editor = Some(ed);
+        *slot = Some(ed);
     }
+    config_changed
 }
 
 #[cfg(test)]

@@ -203,6 +203,7 @@ pub fn render_playlist_panel(
 
     // Load / Save Bar
     card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new("Set:").size(12.0).color(text_muted()));
             let selected_text = if let Some(pid) = state.active_playlist_id {
@@ -377,6 +378,7 @@ pub fn render_playlist_panel(
     }
 
     card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -433,17 +435,60 @@ pub fn render_playlist_panel(
 
     ui.add_space(4.0);
 
-    // Track list area (leave space at bottom for export footer)
-    let footer_reserve = if state.last_exported_dir.is_some() || state.status_banner.is_some() {
-        86.0
-    } else {
-        48.0
-    };
-    let list_height = (ui.available_height() - footer_reserve).max(120.0);
+    // Export & feedback footer pinned cleanly at the bottom before sizing the track list
+    egui::TopBottomPanel::bottom("playlist_export_footer")
+        .frame(egui::Frame::none())
+        .show_separator_line(false)
+        .show_inside(ui, |ui| {
+            ui.add_space(4.0);
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let can_open_export = !draft_tracks.is_empty() && !is_exporting;
+                    ui.add_enabled_ui(can_open_export, |ui| {
+                        let btn_text = if is_exporting {
+                            "📤 Exporting Set…"
+                        } else {
+                            "📤 Export Set Folder…"
+                        };
+                        if ui
+                            .button(RichText::new(btn_text).strong().color(accent_emerald()))
+                            .on_hover_text(
+                                "Copy or move ordered tracks into a SETS folder or USB drive",
+                            )
+                            .clicked()
+                        {
+                            state.export_move_confirmed = false;
+                            state.export_modal_open = true;
+                        }
+                    });
+
+                    if let Some(ref exported_dir) = state.last_exported_dir {
+                        if exported_dir.exists()
+                            && ui
+                                .small_button("📁 Open Exported")
+                                .on_hover_text(format!("Open {}", exported_dir.display()))
+                                .clicked()
+                        {
+                            open_in_explorer(exported_dir);
+                        }
+                    }
+                });
+
+                if let Some(ref msg) = state.status_banner {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(msg).size(11.0).color(accent_cyan()));
+                }
+            });
+        });
+
+    // Track list area fills the remaining height cleanly
+    let list_height = (ui.available_height() - 28.0).max(90.0);
 
     let mut pending_op: Option<TrackListOp> = None;
 
     card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         if draft_tracks.is_empty() {
             ui.set_min_height(list_height);
             ui.vertical_centered(|ui| {
@@ -456,7 +501,7 @@ pub fn render_playlist_panel(
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Select tracks in Library and click '+ Add to Set', right-click -> Add to Set, or press P.",
+                        "Select tracks in Library or Sound Map and click '+ Add to Set', right-click -> Add to Set, or press P.",
                     )
                     .size(11.5)
                     .color(text_muted()),
@@ -611,46 +656,6 @@ pub fn render_playlist_panel(
         }
         outcome.reload_playlists = true;
     }
-
-    ui.add_space(4.0);
-
-    // Export & feedback footer
-    card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let can_open_export = !draft_tracks.is_empty() && !is_exporting;
-            ui.add_enabled_ui(can_open_export, |ui| {
-                let btn_text = if is_exporting {
-                    "📤 Exporting Set…"
-                } else {
-                    "📤 Export Set Folder…"
-                };
-                if ui
-                    .button(RichText::new(btn_text).strong().color(accent_emerald()))
-                    .on_hover_text("Copy or move ordered tracks into a SETS folder or USB drive")
-                    .clicked()
-                {
-                    state.export_move_confirmed = false;
-                    state.export_modal_open = true;
-                }
-            });
-
-            if let Some(ref exported_dir) = state.last_exported_dir {
-                if exported_dir.exists()
-                    && ui
-                        .small_button("📁 Open Exported")
-                        .on_hover_text(format!("Open {}", exported_dir.display()))
-                        .clicked()
-                {
-                    open_in_explorer(exported_dir);
-                }
-            }
-        });
-
-        if let Some(ref msg) = state.status_banner {
-            ui.add_space(2.0);
-            ui.label(RichText::new(msg).size(11.0).color(accent_cyan()));
-        }
-    });
 
     render_save_as_modal(ui.ctx(), db, playlists, state, &mut outcome);
     render_rename_modal(ui.ctx(), db, state, &mut outcome);

@@ -10,6 +10,7 @@ use crate::organizer::TidyFoldersSummary;
 use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope, TagEditPatch};
 use crate::scanner::ZipKind;
+use crate::sonic_map::SonicMapBuildSummary;
 use crate::updater::{UpdateCheckOutcome, UpdateInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,7 @@ pub enum TaskKind {
     ExportingPlaylist,
     TidyingFolders,
     DownloadingUpdate,
+    AnalyzingSonicMap,
 }
 
 impl TaskKind {
@@ -45,6 +47,7 @@ impl TaskKind {
             Self::ExportingPlaylist => "Exporting Playlist Set",
             Self::TidyingFolders => "Tidying Library Folders",
             Self::DownloadingUpdate => "Downloading App Update",
+            Self::AnalyzingSonicMap => "Building Sonic Map",
         }
     }
 }
@@ -120,6 +123,7 @@ pub enum EngineEvent {
     ReGenreApplyFinished { applied: usize, failed: usize },
     AiDetectorModelStatusChanged { installed: bool },
     AiDetectionFinished(AiScanSummary),
+    SonicMapAnalysisFinished(SonicMapBuildSummary),
     PlaylistExportFinished(PlaylistExportSummary),
     TidyFoldersFinished(TidyFoldersSummary),
     TagEditFinished {
@@ -187,6 +191,10 @@ pub enum EngineCommand {
     RunAiDetection {
         scope: ReGenreScope,
         force_rescan: bool,
+    },
+    RunSonicMapAnalysis {
+        force_reanalyze: bool,
+        use_neural_fusion: bool,
     },
     MoveTracksToAiFolder {
         track_ids: Vec<i64>,

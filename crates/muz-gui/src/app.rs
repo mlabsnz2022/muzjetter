@@ -10,8 +10,8 @@ use muz_core::{
     AmbiguousZipRecord, AppConfig, AppTheme, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
     EngineCommand, EngineEvent, EngineHandle, GenreCount, LibraryMode, OutputSwitchBehavior,
     PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel,
-    TaskKind, TaskProgress, TrackRecord, UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport,
-    CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
+    SonicMapPoint, TaskKind, TaskProgress, TrackFilter, TrackRecord, UpdateCheckOutcome,
+    UpdateInfo, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 
 use crate::audio::AudioPlayer;
@@ -27,10 +27,11 @@ use crate::views::help::{
     open_uri_or_path, render_help_drawer, render_tour_overlay, ActiveTour, HelpAction,
     HelpViewState, TourAnchor, TourAnchors, TourTrack,
 };
-use crate::views::library::{render_library, LibraryViewState};
+use crate::views::library::{open_tag_editor, render_library, LibraryViewState};
 use crate::views::playlist::{render_playlist_panel, PlaylistViewState};
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
+use crate::views::sonic_map::{render_sonic_map, SonicMapViewState};
 use crate::views::tasks::{render_active_tasks_drawer, task_kind_key};
 use crate::views::zip_cleanup::{render_zip_cleanup, ZipCleanupState};
 
@@ -39,8 +40,9 @@ const DUAL_RIGHT_PANEL_MIN_WIDTH: f32 = 1280.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     Dashboard,
-    ZipCleanup,
     Library,
+    SonicMap,
+    ZipCleanup,
     Settings,
     ReGenre,
     AiDetector,
@@ -81,6 +83,8 @@ pub struct MuzJetterApp {
     ai_badges: HashMap<i64, (AiVerdict, f32)>,
     playlists: Vec<PlaylistSummary>,
     playlist_draft_tracks: Vec<TrackRecord>,
+    sonic_map_points: Vec<SonicMapPoint>,
+    sonic_map_coverage: (usize, usize),
     legacy_root_genre_count: usize,
     errored_zip_count: usize,
 
@@ -93,6 +97,7 @@ pub struct MuzJetterApp {
     settings_state: SettingsViewState,
     regene_state: ReGenreViewState,
     ai_state: AiDetectViewState,
+    sonic_map_state: SonicMapViewState,
     help_state: HelpViewState,
     tour_anchors: TourAnchors,
     audio: AudioPlayer,
@@ -178,6 +183,8 @@ impl MuzJetterApp {
             ai_badges: HashMap::new(),
             playlists: Vec::new(),
             playlist_draft_tracks: Vec::new(),
+            sonic_map_points: Vec::new(),
+            sonic_map_coverage: (0, 0),
             legacy_root_genre_count: 0,
             errored_zip_count: 0,
             activity_filter: String::new(),
@@ -188,6 +195,7 @@ impl MuzJetterApp {
             settings_state: SettingsViewState::default(),
             regene_state: ReGenreViewState::default(),
             ai_state: AiDetectViewState::default(),
+            sonic_map_state: SonicMapViewState::default(),
             help_state: HelpViewState::default(),
             tour_anchors: TourAnchors::default(),
             audio,
@@ -238,6 +246,19 @@ impl MuzJetterApp {
         self.refresh_playlists_only();
         self.refresh_regene_only();
         self.refresh_ai_only();
+        self.refresh_sonic_map_only();
+    }
+
+    fn refresh_sonic_map_only(&mut self) {
+        let hide_loops = self.config.hide_loops_in_library;
+        self.sonic_map_coverage = self
+            .db
+            .count_sonic_map_coverage(hide_loops)
+            .unwrap_or((0, 0));
+        self.sonic_map_points = self
+            .db
+            .list_sonic_map_points(hide_loops)
+            .unwrap_or_default();
     }
 
     fn refresh_playlists_only(&mut self) {
@@ -487,6 +508,18 @@ impl MuzJetterApp {
                     ));
                     need_refresh = true;
                 }
+                EngineEvent::SonicMapAnalysisFinished(summary) => {
+                    let cancel_note = if summary.cancelled {
+                        " (paused early)"
+                    } else {
+                        ""
+                    };
+                    self.last_summary_text = Some(format!(
+                        "Sonic Map: {} analyzed • {} cached • {} tracks plotted{cancel_note}",
+                        summary.analyzed, summary.skipped_cached, summary.layout_points
+                    ));
+                    need_refresh = true;
+                }
                 EngineEvent::PlaylistExportFinished(summary) => {
                     let msg = format!(
                         "Set \"{}\" exported: {} track(s) -> {}",
@@ -588,6 +621,8 @@ impl MuzJetterApp {
             let is_settings_tab = self.active_tab == ActiveTab::Settings;
             let help_is_open = self.help_state.open;
             let summary_opt = self.last_summary_text.clone();
+            let output_disk_opt = self.output_disk.clone();
+            let watch_disk_opt = self.watch_disk.clone();
             let update_badge_ver = if !self.update_modal_open {
                 self.available_update
                     .as_ref()
@@ -894,6 +929,31 @@ impl MuzJetterApp {
                     }
                 },
                 |ui| {
+                    let mut rendered_disk = false;
+                    if let Some(ref d) = output_disk_opt {
+                        let lbl = if is_in_place {
+                            "Library Drive"
+                        } else {
+                            "Output Drive"
+                        };
+                        render_disk_gauge(ui, lbl, d);
+                        rendered_disk = true;
+                    }
+                    if let Some(ref wd) = watch_disk_opt {
+                        let same_drive = output_disk_opt
+                            .as_ref()
+                            .is_some_and(|od| od.mount_point == wd.mount_point);
+                        if !same_drive {
+                            if rendered_disk {
+                                ui.separator();
+                            }
+                            render_disk_gauge(ui, "Watch Drive", wd);
+                            rendered_disk = true;
+                        }
+                    }
+                    if rendered_disk && summary_opt.is_some() {
+                        ui.separator();
+                    }
                     if let Some(ref txt) = summary_opt {
                         ui.label(RichText::new(txt).size(12.0).color(text_muted()));
                     }
@@ -1167,10 +1227,13 @@ impl MuzJetterApp {
             }
         }
 
+        let is_muted = self.audio.is_muted();
+        let pending_count = self.pending_zips.len();
+        let ambiguous_count = self.ambiguous_zips.len();
+        let has_right_alerts = is_muted || pending_count > 0 || ambiguous_count > 0;
+
         let has_telemetry = show_new_files
-            || self.output_disk.is_some()
-            || self.watch_disk.is_some()
-            || !self.pending_zips.is_empty()
+            || has_right_alerts
             || self.low_disk_pause_msg.is_some()
             || self.last_error.is_some();
 
@@ -1180,11 +1243,11 @@ impl MuzJetterApp {
 
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
-            let has_right_alerts = self.audio.is_muted()
-                || !self.pending_zips.is_empty()
-                || !self.ambiguous_zips.is_empty();
+            let mut open_zip_tab = false;
+            let mut toggle_mute = false;
+
             let render_left = |ui: &mut Ui| {
-                // 1. Pulsing New Files Detected badge
+                // Pulsing New Files Detected badge
                 if show_new_files {
                     let t = ui.input(|i| i.time);
                     let pulse = ((t * 4.0).sin() * 0.5 + 0.5) as f32;
@@ -1219,88 +1282,32 @@ impl MuzJetterApp {
                         }
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(90));
-                    ui.separator();
-                }
-
-                // 2. Disk Space Health Gauges
-                if let Some(ref d) = self.output_disk {
-                    let lbl = if self.config.is_in_place_mode() {
-                        "Library Drive"
-                    } else {
-                        "Output Drive"
-                    };
-                    render_disk_gauge(ui, lbl, d);
-                }
-                if let Some(ref wd) = self.watch_disk {
-                    let same_drive = self
-                        .output_disk
-                        .as_ref()
-                        .is_some_and(|od| od.mount_point == wd.mount_point);
-                    if !same_drive {
-                        ui.separator();
-                        render_disk_gauge(ui, "Watch Drive", wd);
-                    }
                 }
             };
 
-            if has_right_alerts {
-                let is_muted = self.audio.is_muted();
-                let pending_count = self.pending_zips.len();
-                let ambiguous_count = self.ambiguous_zips.len();
-                let mut open_zip_tab = false;
-                let mut toggle_mute = false;
-
+            if show_new_files && has_right_alerts {
                 responsive_split_bar(ui, "telemetry_strip", 760.0, render_left, |ui| {
-                    if is_muted
-                        && ui
-                            .button(
-                                RichText::new("🔇 Muted (M)")
-                                    .strong()
-                                    .color(accent_amber()),
-                            )
-                            .on_hover_text("Click or press M to unmute preview audio")
-                            .clicked()
-                    {
-                        toggle_mute = true;
-                    }
-                    if ambiguous_count > 0
-                        && ui
-                            .button(
-                                RichText::new(format!(
-                                    "❓ {} ZIP(s) need classification",
-                                    ambiguous_count
-                                ))
-                                .strong()
-                                .color(accent_red()),
-                            )
-                            .clicked()
-                    {
-                        open_zip_tab = true;
-                    }
-                    if pending_count > 0
-                        && ui
-                            .button(
-                                RichText::new(format!(
-                                    "📦 {} ZIP(s) verified - Review & Delete",
-                                    pending_count
-                                ))
-                                .strong()
-                                .color(accent_amber()),
-                            )
-                            .clicked()
-                    {
-                        open_zip_tab = true;
-                    }
+                    let (tm, oz) =
+                        render_telemetry_alert_buttons(ui, is_muted, ambiguous_count, pending_count);
+                    toggle_mute |= tm;
+                    open_zip_tab |= oz;
                 });
-
-                if toggle_mute {
-                    self.audio.toggle_mute();
-                }
-                if open_zip_tab {
-                    self.active_tab = ActiveTab::ZipCleanup;
-                }
-            } else {
+            } else if show_new_files {
                 toolbar_wrapped(ui, render_left);
+            } else if has_right_alerts {
+                toolbar_wrapped(ui, |ui| {
+                    let (tm, oz) =
+                        render_telemetry_alert_buttons(ui, is_muted, ambiguous_count, pending_count);
+                    toggle_mute |= tm;
+                    open_zip_tab |= oz;
+                });
+            }
+
+            if toggle_mute {
+                self.audio.toggle_mute();
+            }
+            if open_zip_tab {
+                self.active_tab = ActiveTab::ZipCleanup;
             }
 
             if let Some(ref warn_msg) = self.low_disk_pause_msg {
@@ -1333,6 +1340,12 @@ impl MuzJetterApp {
                 toolbar_wrapped(ui, |ui| {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Dashboard, "Dashboard");
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
+                    let map_lbl = if self.sonic_map_coverage.0 > 0 {
+                        format!("Sound Map ({})", self.sonic_map_coverage.0)
+                    } else {
+                        "Sound Map".to_string()
+                    };
+                    tab_btn(ui, &mut self.active_tab, ActiveTab::SonicMap, &map_lbl);
 
                     if !self.config.is_in_place_mode() {
                         let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
@@ -2292,6 +2305,7 @@ impl eframe::App for MuzJetterApp {
         {
             match self.active_tab {
                 ActiveTab::Library => self.library_state.focus_search_requested = true,
+                ActiveTab::SonicMap => self.sonic_map_state.focus_search_requested = true,
                 ActiveTab::AiDetector => self.ai_state.focus_search_requested = true,
                 ActiveTab::ReGenre => self.regene_state.focus_search_requested = true,
                 ActiveTab::Dashboard => self.activity_focus_search_requested = true,
@@ -2598,6 +2612,249 @@ impl eframe::App for MuzJetterApp {
                         self.refresh_playlists_only();
                     }
                 }
+                ActiveTab::SonicMap => {
+                    let is_building_map = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::AnalyzingSonicMap));
+                    let is_exporting_playlist = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::ExportingPlaylist));
+                    let panel_was_open = self.config.playlist_panel_open;
+                    let mut panel_cfg_changed = false;
+                    let mut reload_playlists = false;
+
+                    let screen_w = ctx.screen_rect().width();
+                    let suspend_playlist_for_help =
+                        self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
+                    let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
+
+                    if show_playlist_panel {
+                        let avail_w = ui.available_width();
+                        let max_w = (avail_w - 460.0).clamp(240.0, 480.0);
+                        let min_w = 240.0_f32.min(max_w);
+                        let default_w = 330.0_f32.min(max_w);
+                        egui::SidePanel::right("sonic_map_playlist_panel")
+                            .resizable(true)
+                            .default_width(default_w)
+                            .min_width(min_w)
+                            .max_width(max_w)
+                            .show_inside(ui, |ui| {
+                                let p_out = render_playlist_panel(
+                                    ui,
+                                    &mut self.config,
+                                    &self.db,
+                                    &self.playlists,
+                                    &self.playlist_draft_tracks,
+                                    is_exporting_playlist,
+                                    &mut self.playlist_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                );
+                                panel_cfg_changed |= p_out.config_changed;
+                                reload_playlists |= p_out.reload_playlists;
+                            });
+                    }
+
+                    let active_set_name = self.playlist_state.active_name.clone();
+                    let outcome = if show_playlist_panel {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::none())
+                            .show_inside(ui, |ui| {
+                                render_sonic_map(
+                                    ui,
+                                    &mut self.config,
+                                    &self.sonic_map_points,
+                                    self.sonic_map_coverage,
+                                    &self.genres,
+                                    &self.playlists,
+                                    &active_set_name,
+                                    self.regene_model_installed,
+                                    show_playlist_panel,
+                                    is_building_map,
+                                    &mut self.sonic_map_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                )
+                            })
+                            .inner
+                    } else {
+                        render_sonic_map(
+                            ui,
+                            &mut self.config,
+                            &self.sonic_map_points,
+                            self.sonic_map_coverage,
+                            &self.genres,
+                            &self.playlists,
+                            &active_set_name,
+                            self.regene_model_installed,
+                            show_playlist_panel,
+                            is_building_map,
+                            &mut self.sonic_map_state,
+                            &mut self.audio,
+                            &self.engine,
+                        )
+                    };
+
+                    if outcome.toggle_playlist_panel {
+                        if suspend_playlist_for_help && panel_was_open {
+                            self.help_state.open = false;
+                        } else {
+                            self.config.playlist_panel_open = !self.config.playlist_panel_open;
+                            if self.config.playlist_panel_open
+                                && self.help_state.open
+                                && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH
+                            {
+                                self.help_state.open = false;
+                            }
+                            panel_cfg_changed = true;
+                        }
+                    }
+                    if !outcome.add_to_current_playlist_ids.is_empty() {
+                        let single_name = if outcome.add_to_current_playlist_ids.len() == 1 {
+                            let tid = outcome.add_to_current_playlist_ids[0];
+                            self.sonic_map_points.iter().find(|p| p.track_id == tid).map(|p| {
+                                match (&p.artist, &p.title) {
+                                    (Some(a), Some(t)) if !a.trim().is_empty() && !t.trim().is_empty() => {
+                                        format!("{} - {}", a.trim(), t.trim())
+                                    }
+                                    (_, Some(t)) if !t.trim().is_empty() => t.trim().to_string(),
+                                    _ => p.file_name.clone(),
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        let (added, skipped) =
+                            self.playlist_state.add_tracks(&outcome.add_to_current_playlist_ids);
+                        let target_name = &self.playlist_state.active_name;
+                        let msg = match (added, skipped, single_name) {
+                            (0, _, Some(name)) => format!("Already in \"{target_name}\": {name}"),
+                            (0, _, None) => format!("Track(s) already in \"{target_name}\""),
+                            (1, 0, Some(name)) => format!("Added \"{name}\" -> \"{target_name}\""),
+                            (a, 0, _) => format!("Added {a} track(s) -> \"{target_name}\""),
+                            (a, s, _) => {
+                                format!("Added {a} track(s) -> \"{target_name}\" ({s} already in set)")
+                            }
+                        };
+                        self.playlist_state.status_banner = Some(msg.clone());
+                        self.sonic_map_state.show_toast(msg);
+                        if outcome.open_playlist_panel && !self.config.playlist_panel_open {
+                            self.config.playlist_panel_open = true;
+                            panel_cfg_changed = true;
+                        }
+                        reload_playlists = true;
+                    }
+                    if let Some((pl_id, pl_name, ids)) = outcome.add_to_existing_playlist {
+                        match self.db.append_tracks_to_playlist(pl_id, &ids) {
+                            Ok((added, skipped)) => {
+                                if self.playlist_state.active_playlist_id == Some(pl_id)
+                                    && added > 0
+                                {
+                                    let was_dirty = self.playlist_state.dirty;
+                                    self.playlist_state.add_tracks(&ids);
+                                    self.playlist_state.dirty = was_dirty;
+                                }
+                                let msg = match (added, skipped) {
+                                    (0, _) => format!("Already in \"{pl_name}\""),
+                                    (a, 0) => format!("Added {a} track(s) -> \"{pl_name}\""),
+                                    (a, s) => {
+                                        format!("Added {a} track(s) -> \"{pl_name}\" ({s} skipped)")
+                                    }
+                                };
+                                self.sonic_map_state.show_toast(msg);
+                                reload_playlists = true;
+                            }
+                            Err(err) => {
+                                self.last_error = Some(format!(
+                                    "Could not add to playlist \"{pl_name}\": {err}"
+                                ));
+                            }
+                        }
+                    }
+                    if let Some((pl_name, ids)) = outcome.create_playlist_with_tracks {
+                        match self.db.create_playlist(&pl_name, &ids) {
+                            Ok(_) => {
+                                self.sonic_map_state.show_toast(format!(
+                                    "Created playlist \"{pl_name}\" ({} track(s))",
+                                    ids.len()
+                                ));
+                                reload_playlists = true;
+                            }
+                            Err(err) => {
+                                self.last_error = Some(format!(
+                                    "Could not create playlist \"{pl_name}\": {err}"
+                                ));
+                            }
+                        }
+                    }
+                    if !outcome.edit_tags_track_ids.is_empty() {
+                        let recs = self
+                            .db
+                            .get_tracks_by_ids(&outcome.edit_tags_track_ids)
+                            .unwrap_or_default();
+                        open_tag_editor(
+                            &mut self.sonic_map_state.tag_editor,
+                            &recs,
+                            &outcome.edit_tags_track_ids,
+                        );
+                    }
+                    if !outcome.analyze_genre_track_ids.is_empty() {
+                        if self.regene_model_installed {
+                            let count = outcome.analyze_genre_track_ids.len();
+                            self.engine.send(EngineCommand::RunReGenreAnalysis {
+                                scope: ReGenreScope::TrackIds(outcome.analyze_genre_track_ids),
+                                min_confidence: self.regene_state.min_confidence,
+                                force_reanalyze: true,
+                            });
+                            let msg = format!(
+                                "Analyzing genre for {count} track(s) in Re-genre Lab..."
+                            );
+                            self.last_summary_text = Some(msg.clone());
+                            self.sonic_map_state.show_toast(msg);
+                        } else {
+                            self.onnx_setup_error = None;
+                            self.onnx_setup_modal_open = true;
+                            self.last_summary_text = Some(
+                                "Download the Discogs-EffNet400 ONNX model to analyze track genres."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    if !outcome.analyze_ai_track_ids.is_empty() {
+                        if self.ai_model_installed {
+                            let count = outcome.analyze_ai_track_ids.len();
+                            self.engine.send(EngineCommand::RunAiDetection {
+                                scope: ReGenreScope::TrackIds(outcome.analyze_ai_track_ids),
+                                force_rescan: true,
+                            });
+                            let msg = format!("Scanning {count} track(s) in AI Detector...");
+                            self.last_summary_text = Some(msg.clone());
+                            self.sonic_map_state.show_toast(msg);
+                        } else {
+                            self.onnx_setup_error = None;
+                            self.onnx_setup_modal_open = true;
+                            self.last_summary_text = Some(
+                                "Download the AI Detector ONNX model to scan tracks for AI."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    if let Some(query) = outcome.locate_in_library {
+                        self.library_state.search = query;
+                        self.library_state.filter = TrackFilter::All;
+                        self.library_state.genre_filters.clear();
+                        self.library_state.exclude_genre_filters = false;
+                        self.active_tab = ActiveTab::Library;
+                        self.refresh_tracks_only();
+                    }
+                    if outcome.config_changed || panel_cfg_changed {
+                        self.engine
+                            .send(EngineCommand::UpdateConfig(self.config.clone()));
+                    }
+                    if reload_playlists {
+                        self.refresh_playlists_only();
+                    }
+                }
                 ActiveTab::Settings => {
                     let is_rescanning_db = self
                         .tasks
@@ -2789,6 +3046,57 @@ fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bo
     changed
 }
 
+fn render_telemetry_alert_buttons(
+    ui: &mut Ui,
+    is_muted: bool,
+    ambiguous_count: usize,
+    pending_count: usize,
+) -> (bool, bool) {
+    let mut toggle_mute = false;
+    let mut open_zip_tab = false;
+    if is_muted
+        && ui
+            .button(
+                RichText::new("🔇 Muted (M)")
+                    .strong()
+                    .color(accent_amber()),
+            )
+            .on_hover_text("Click or press M to unmute preview audio")
+            .clicked()
+    {
+        toggle_mute = true;
+    }
+    if ambiguous_count > 0
+        && ui
+            .button(
+                RichText::new(format!(
+                    "❓ {} ZIP(s) need classification",
+                    ambiguous_count
+                ))
+                .strong()
+                .color(accent_red()),
+            )
+            .clicked()
+    {
+        open_zip_tab = true;
+    }
+    if pending_count > 0
+        && ui
+            .button(
+                RichText::new(format!(
+                    "📦 {} ZIP(s) verified - Review & Delete",
+                    pending_count
+                ))
+                .strong()
+                .color(accent_amber()),
+            )
+            .clicked()
+    {
+        open_zip_tab = true;
+    }
+    (toggle_mute, open_zip_tab)
+}
+
 fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
     let used_frac = if status.total_bytes > 0 {
         1.0 - (status.available_bytes as f32 / status.total_bytes as f32)
@@ -2812,14 +3120,14 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
                 "{} [{}]: {:.1} GB free{tag}",
                 label, status.mount_point, status.available_gb
             ))
-            .size(12.0)
+            .size(11.5)
             .color(color),
         );
         ui.add(
             ProgressBar::new(used_frac.clamp(0.0, 1.0))
                 .fill(color)
-                .desired_width(80.0)
-                .desired_height(10.0),
+                .desired_width(60.0)
+                .desired_height(8.0),
         );
     });
 }
@@ -2828,6 +3136,7 @@ fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str)
     let selected = *current == target;
     let inactive_color = match target {
         ActiveTab::Library => accent_lime(),
+        ActiveTab::SonicMap => accent_cyan(),
         ActiveTab::ZipCleanup => accent_orange(),
         ActiveTab::ReGenre => accent_purple(),
         ActiveTab::AiDetector => accent_pink(),

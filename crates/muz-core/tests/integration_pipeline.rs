@@ -21,7 +21,8 @@ use muz_core::{
     is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label, move_tracks_to_ai_folder,
     normalize_db_path, reassign_track_genre, reassign_tracks_genre, rescan_library_database,
     resolve_ambiguous_zip, run_ai_detection_scan, run_processing_pass, run_regene_analysis,
-    sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
+    run_sonic_map_build, sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer,
+    AiTrackAnalysis, AiVerdict,
     AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer,
     FakeprintOnnxAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction, ReGenreDecision,
     ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter, ZipKind,
@@ -3012,4 +3013,165 @@ fn ai_zero_score_hidden_ignore_removes_flag_and_track_ids_scope_targets_selectio
     )
     .unwrap();
     assert_eq!(incremental.analyzed_count, 0);
+}
+
+fn write_tone_wav(path: &Path, freq_hz: f32, amp: f32, secs: f32, genre: &str) {
+    let sample_rate: u32 = 44_100;
+    let total_samples = (sample_rate as f32 * secs) as usize;
+    let mut pcm = Vec::with_capacity(total_samples * 2);
+    for i in 0..total_samples {
+        let t = i as f32 / sample_rate as f32;
+        let sample = ((2.0 * std::f32::consts::PI * freq_hz * t).sin() * amp * 32_767.0)
+            .clamp(-32_767.0, 32_767.0) as i16;
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    let channels: u16 = 1;
+    let bits_per_sample: u16 = 16;
+    let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+    let block_align = channels * (bits_per_sample / 8);
+
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    let riff_size = 4 + (8 + 16) + (8 + pcm.len() as u32);
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    fs::write(path, &wav).unwrap();
+
+    let mut tag = Tag::new(TagType::RiffInfo);
+    tag.set_genre(genre.to_string());
+    tag.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
+#[test]
+fn sonic_map_db_persistence_incremental_skip_and_cascade_delete() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_tone_wav(&watch.join("sub_bass.wav"), 55.0, 0.70, 2.0, "Techno");
+    write_tone_wav(&watch.join("mid_groove.wav"), 440.0, 0.45, 2.0, "House");
+    write_tone_wav(&watch.join("airy_chime.wav"), 8_800.0, 0.30, 2.0, "Ambient");
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let aliases = default_genre_aliases();
+    let cancel_arc = std::sync::Arc::new(AtomicBool::new(false));
+
+    let first = run_sonic_map_build(
+        &db,
+        false,
+        false,
+        false,
+        &aliases,
+        &cancel_arc,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(first.total_candidates, 3);
+    assert_eq!(first.analyzed, 3);
+    assert_eq!(first.failed, 0);
+    assert_eq!(first.layout_points, 3);
+
+    assert_eq!(db.count_sonic_map_coverage(false).unwrap(), (3, 3));
+    let pts = db.list_sonic_map_points(false).unwrap();
+    assert_eq!(pts.len(), 3);
+    let bass_pt = pts.iter().find(|p| p.file_name == "sub_bass.wav").unwrap();
+    let airy_pt = pts.iter().find(|p| p.file_name == "airy_chime.wav").unwrap();
+    assert!(bass_pt.features.sub_bass > airy_pt.features.sub_bass);
+    assert!(airy_pt.features.air_shimmer > bass_pt.features.air_shimmer);
+
+    // Incremental build skips already-cached tracks
+    let second = run_sonic_map_build(
+        &db,
+        false,
+        false,
+        false,
+        &aliases,
+        &cancel_arc,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(second.analyzed, 0);
+    assert_eq!(second.skipped_cached, 3);
+
+    // Deleting a track cascades into track_sonic_features
+    let mid_id = pts
+        .iter()
+        .find(|p| p.file_name == "mid_groove.wav")
+        .unwrap()
+        .track_id;
+    let del_res = delete_tracks(&db, &[mid_id], true);
+    assert_eq!(del_res.len(), 1);
+    assert!(del_res[0].success);
+    assert_eq!(db.count_sonic_map_coverage(false).unwrap(), (2, 2));
+    assert_eq!(db.list_sonic_map_points(false).unwrap().len(), 2);
+}
+
+#[test]
+fn append_tracks_to_playlist_preserves_order_and_deduplicates() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(&watch.join("t1.mp3"), Some("House"), None, Some("T1"), 0xC1);
+    write_synthetic_mp3(&watch.join("t2.mp3"), Some("House"), None, Some("T2"), 0xC2);
+    write_synthetic_mp3(&watch.join("t3.mp3"), Some("Techno"), None, Some("T3"), 0xC3);
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let all = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    let id1 = all.iter().find(|t| t.file_name == "t1.mp3").unwrap().id;
+    let id2 = all.iter().find(|t| t.file_name == "t2.mp3").unwrap().id;
+    let id3 = all.iter().find(|t| t.file_name == "t3.mp3").unwrap().id;
+
+    let pl_id = db.create_playlist("Peak Hour", &[id1]).unwrap();
+    let (added, skipped) = db
+        .append_tracks_to_playlist(pl_id, &[id1, id3, id2, id3])
+        .unwrap();
+    assert_eq!(added, 2);
+    assert_eq!(skipped, 2);
+
+    let tracks = db.get_playlist_tracks(pl_id).unwrap();
+    assert_eq!(
+        tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![id1, id3, id2]
+    );
+    let summaries = db.list_playlists().unwrap();
+    assert_eq!(summaries[0].track_count, 3);
 }

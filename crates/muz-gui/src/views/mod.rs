@@ -7,5 +7,6 @@ pub mod playlist;
 pub mod regene_tab;
 pub mod selection;
 pub mod settings;
+pub mod sonic_map;
 pub mod tasks;
 pub mod zip_cleanup;
