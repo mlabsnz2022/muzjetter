@@ -13,6 +13,8 @@ use crate::genre::GenreEngine;
 pub enum GenreSource {
     Id3Tag,
     RiffInfo,
+    VorbisTag,
+    Mp4Tag,
     TagComment,
     Filename,
     ParentFolder,
@@ -25,6 +27,8 @@ impl GenreSource {
         match self {
             Self::Id3Tag => "ID3 Tag",
             Self::RiffInfo => "RIFF INFO",
+            Self::VorbisTag => "Vorbis Tag",
+            Self::Mp4Tag => "MP4 Tag",
             Self::TagComment => "Tag Comment",
             Self::Filename => "Filename",
             Self::ParentFolder => "Parent Folder",
@@ -37,6 +41,8 @@ impl GenreSource {
         match s {
             "ID3 Tag" => Self::Id3Tag,
             "RIFF INFO" => Self::RiffInfo,
+            "Vorbis Tag" => Self::VorbisTag,
+            "MP4 Tag" => Self::Mp4Tag,
             "Tag Comment" => Self::TagComment,
             "Filename" => Self::Filename,
             "Parent Folder" => Self::ParentFolder,
@@ -55,6 +61,8 @@ pub struct TrackMetadata {
     pub resolved_genre: Option<String>,
     pub genre_source: Option<GenreSource>,
     pub bpm: Option<f64>,
+    pub comment: Option<String>,
+    pub musical_key: Option<String>,
     pub duration_secs: Option<f64>,
     pub bitrate_kbps: Option<u32>,
     pub sample_rate_hz: Option<u32>,
@@ -120,8 +128,17 @@ pub fn extract_metadata(
                     }
                 }
 
+                if meta.comment.is_none() {
+                    meta.comment = clean_opt(tag.comment().as_deref());
+                }
+                if meta.musical_key.is_none() {
+                    meta.musical_key = clean_opt(tag.get_string(&ItemKey::InitialKey));
+                }
+
                 let source = match tag.tag_type() {
                     TagType::RiffInfo => GenreSource::RiffInfo,
+                    TagType::VorbisComments => GenreSource::VorbisTag,
+                    TagType::Mp4Ilst => GenreSource::Mp4Tag,
                     _ => GenreSource::Id3Tag,
                 };
 
@@ -132,13 +149,8 @@ pub fn extract_metadata(
                     tag_genre_candidates.push((g, source));
                 }
 
-                // Collect comments / grouping / content group for fallback if genre tag is absent
-                for key in [
-                    ItemKey::Comment,
-                    ItemKey::ContentGroup,
-                    ItemKey::Description,
-                    ItemKey::InitialKey,
-                ] {
+                // Collect comments / grouping for fallback if genre tag is absent
+                for key in [ItemKey::Comment, ItemKey::ContentGroup, ItemKey::Description] {
                     if let Some(val) = tag.get_string(&key) {
                         let trimmed = val.trim();
                         if !trimmed.is_empty() {

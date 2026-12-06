@@ -1,14 +1,15 @@
 use egui::{RichText, ScrollArea, Ui};
 use muz_core::{
     config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, DedupeMode, EngineCommand,
-    EngineHandle, OutputSwitchBehavior,
+    EngineHandle, OutputSwitchBehavior, CURRENT_APP_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_RED, TEXT_MUTED,
-    TEXT_PRIMARY,
+    card_frame, responsive_split_bar, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
+    ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY,
 };
+use crate::views::help::{open_online_manual, open_pdf_manual, TourTrack};
 
 #[derive(Default)]
 pub struct SettingsViewState {
@@ -21,6 +22,11 @@ pub struct SettingsViewState {
     pub open_safety_modal_requested: bool,
     pub switch_library_id_requested: Option<String>,
     pub tidy_folders_requested: bool,
+    pub replay_tour_requested: Option<TourTrack>,
+    pub open_help_drawer_requested: bool,
+    pub check_updates_requested: bool,
+    pub open_update_modal_requested: bool,
+    pub open_onnx_setup_requested: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -32,6 +38,11 @@ pub fn render_settings(
     legacy_root_genre_count: usize,
     is_rescanning_db: bool,
     can_switch_library: bool,
+    regene_model_installed: bool,
+    ai_model_installed: bool,
+    checking_for_updates: bool,
+    available_update_version: Option<&str>,
+    update_status_msg: Option<&str>,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
 ) -> bool {
@@ -289,6 +300,15 @@ pub fn render_settings(
                         if is_active {
                             status_pill(ui, "Active", ACCENT_EMERALD);
                         }
+                        status_pill(
+                            ui,
+                            profile.mode.label(),
+                            if profile.mode.is_in_place() {
+                                ACCENT_EMERALD
+                            } else {
+                                ACCENT_CYAN
+                            },
+                        );
                         ui.label(
                             RichText::new(profile.output_dir.display().to_string())
                                 .size(11.5)
@@ -316,6 +336,7 @@ pub fn render_settings(
                 }
             }
 
+            if !config.is_in_place_mode() {
             ui.add_space(8.0);
             ui.separator();
             ui.label(RichText::new("Output Folder Layout (MUSIC\\):").strong());
@@ -352,6 +373,7 @@ pub fn render_settings(
                     status_pill(ui, "All genres inside MUSIC\\", ACCENT_EMERALD);
                 }
             });
+            }
         });
 
         ui.add_space(8.0);
@@ -510,20 +532,26 @@ pub fn render_settings(
                 .color(TEXT_MUTED),
             );
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if let Some(ref out_dir) = config.output_dir {
-                    ui.label(
-                        RichText::new(format!("Output library: {}", out_dir.display()))
-                            .color(ACCENT_CYAN),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new("Output folder not selected; rescan will still prune missing files from the database.")
-                            .size(12.0)
-                            .color(TEXT_MUTED),
-                    );
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut rescan_clicked = false;
+            responsive_split_bar(
+                ui,
+                "settings_db_rescan_row",
+                680.0,
+                |ui| {
+                    if let Some(ref out_dir) = config.output_dir {
+                        ui.label(
+                            RichText::new(format!("Output library: {}", out_dir.display()))
+                                .color(ACCENT_CYAN),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("Output folder not selected; rescan will still prune missing files from the database.")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                },
+                |ui| {
                     ui.add_enabled_ui(!is_rescanning_db, |ui| {
                         let label = if is_rescanning_db {
                             "Rescanning Library Database…"
@@ -537,11 +565,14 @@ pub fn render_settings(
                             )
                             .clicked()
                         {
-                            engine.send(EngineCommand::RescanDatabase);
+                            rescan_clicked = true;
                         }
                     });
-                });
-            });
+                },
+            );
+            if rescan_clicked {
+                engine.send(EngineCommand::RescanDatabase);
+            }
         });
 
         ui.add_space(8.0);
@@ -563,15 +594,21 @@ pub fn render_settings(
             );
             ui.add_space(4.0);
             if let Some(ref watch_dir) = config.watch_dir {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Tracked items for {}: {scanned_history_count}",
-                            watch_dir.display()
-                        ))
-                        .color(ACCENT_CYAN),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut reset_history_clicked = false;
+                responsive_split_bar(
+                    ui,
+                    "settings_scan_history_row",
+                    680.0,
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Tracked items for {}: {scanned_history_count}",
+                                watch_dir.display()
+                            ))
+                            .color(ACCENT_CYAN),
+                        );
+                    },
+                    |ui| {
                         let can_reset = scanned_history_count > 0;
                         ui.add_enabled_ui(can_reset, |ui| {
                             if ui
@@ -584,13 +621,16 @@ pub fn render_settings(
                                 )
                                 .clicked()
                             {
-                                engine.send(EngineCommand::ClearScanHistory {
-                                    watch_dir: watch_dir.clone(),
-                                });
+                                reset_history_clicked = true;
                             }
                         });
+                    },
+                );
+                if reset_history_clicked {
+                    engine.send(EngineCommand::ClearScanHistory {
+                        watch_dir: watch_dir.clone(),
                     });
-                });
+                }
             } else {
                 ui.label(
                     RichText::new("Select a Watch Folder in the top bar to view or reset its scan history.")
@@ -670,6 +710,169 @@ pub fn render_settings(
                 config.genre_aliases.remove(&k);
                 changed = true;
             }
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("App Updates & Offline AI Models")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Installed version: v{CURRENT_APP_VERSION}"))
+                        .strong()
+                        .color(ACCENT_CYAN),
+                );
+                if ui
+                    .checkbox(
+                        &mut config.check_updates_on_startup,
+                        "Check for updates automatically on startup",
+                    )
+                    .on_hover_text(
+                        "Quietly check GitHub Releases for newer MuzJetter versions at launch (never interrupts offline use)",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!checking_for_updates, |ui| {
+                    let check_lbl = if checking_for_updates {
+                        "↻ Checking for Updates…"
+                    } else {
+                        "↻ Check for Updates Now"
+                    };
+                    if ui.button(check_lbl).clicked() {
+                        state.check_updates_requested = true;
+                    }
+                });
+                if let Some(new_ver) = available_update_version {
+                    if ui
+                        .button(
+                            RichText::new(format!("⬆ Install Update v{new_ver}"))
+                                .strong()
+                                .color(ACCENT_EMERALD),
+                        )
+                        .clicked()
+                    {
+                        state.open_update_modal_requested = true;
+                    }
+                }
+                if let Some(msg) = update_status_msg {
+                    ui.label(RichText::new(msg).size(12.0).color(TEXT_MUTED));
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Offline ONNX AI Models:")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                status_pill(
+                    ui,
+                    if regene_model_installed {
+                        "✓ Discogs-EffNet400 Ready"
+                    } else {
+                        "Discogs-EffNet400 Not Downloaded"
+                    },
+                    if regene_model_installed {
+                        ACCENT_EMERALD
+                    } else {
+                        ACCENT_AMBER
+                    },
+                );
+                status_pill(
+                    ui,
+                    if ai_model_installed {
+                        "✓ AI Detector Ready"
+                    } else {
+                        "AI Detector Not Downloaded"
+                    },
+                    if ai_model_installed {
+                        ACCENT_EMERALD
+                    } else {
+                        ACCENT_AMBER
+                    },
+                );
+                if ui
+                    .button(
+                        RichText::new("⬇ Setup / Download Offline AI Models")
+                            .color(ACCENT_CYAN),
+                    )
+                    .on_hover_text(
+                        "Open the one-time ONNX setup & firewall guide (models run 100% offline once downloaded)",
+                    )
+                    .clicked()
+                {
+                    state.open_onnx_setup_requested = true;
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Interactive Tours, Context Help & User Manual")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+            ui.label(
+                RichText::new(
+                    "Press F1 anywhere in MuzJetter to toggle the Context-Aware Help drawer, replay either spotlight onboarding tour, or open the printable PDF User Manual.",
+                )
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(
+                        RichText::new("▶ Downloads Organizer Tour")
+                            .strong()
+                            .color(ACCENT_CYAN),
+                    )
+                    .clicked()
+                {
+                    state.replay_tour_requested = Some(TourTrack::DownloadsOrganizer);
+                }
+                if ui
+                    .button(
+                        RichText::new("🎧 DJ Tag-Only Tour")
+                            .strong()
+                            .color(ACCENT_EMERALD),
+                    )
+                    .clicked()
+                {
+                    state.replay_tour_requested = Some(TourTrack::DjTagOnly);
+                }
+                if ui.button("❓ Open Context Help (F1)").clicked() {
+                    state.open_help_drawer_requested = true;
+                }
+                if ui
+                    .button(RichText::new("📖 Open PDF Manual").color(ACCENT_AMBER))
+                    .clicked()
+                {
+                    open_pdf_manual();
+                }
+                if ui.button("🌐 Online Manual").clicked() {
+                    open_online_manual();
+                }
+            });
         });
     });
 

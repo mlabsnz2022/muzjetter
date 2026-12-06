@@ -9,13 +9,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zip::ZipArchive;
 
-use crate::config::{AmbiguousZipPolicy, AppConfig};
+use crate::config::{AmbiguousZipPolicy, AppConfig, LibraryMode};
 use crate::db::{
-    normalize_zip_entry_key, CatalogDb, DbRescanSummary, NewTrack, TrackStatus, ZipCleanupStatus,
+    file_mtime_epoch, normalize_zip_entry_key, CatalogDb, DbRescanSummary, NewTrack, TrackStatus,
+    ZipCleanupStatus,
 };
 use crate::dedupe::{
-    check_duplicate, compute_blake3, sync_existing_output_library, unique_destination_path,
-    BatchIndex, DuplicateCheckResult,
+    check_duplicate, compute_blake3, sync_existing_output_library, sync_in_place_library,
+    unique_destination_path, BatchIndex, DuplicateCheckResult,
 };
 use crate::disk::{check_disk_status, has_enough_space, DiskHealth};
 use crate::events::{EngineEvent, PassSummary, TaskKind, TaskProgress};
@@ -24,6 +25,7 @@ use crate::genre::{
     sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER,
 };
 use crate::metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
+use crate::regene::{rewrite_audio_genre_tag, rewrite_audio_tags, TagEditPatch, TagFieldEdit};
 use crate::scanner::{
     inspect_zip_archive, scan_watch_directory, AudioFormat, DiscoveredItem, ZipAudioEntry,
     ZipGenericEntry, ZipKind,
@@ -54,6 +56,13 @@ pub struct TrackReassignResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct TrackTagEditResult {
+    pub id: i64,
+    pub success: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TidyFoldersSummary {
     pub folders_moved: usize,
@@ -74,6 +83,12 @@ pub fn run_processing_pass<F>(
 where
     F: FnMut(EngineEvent),
 {
+    if config.is_in_place_mode() {
+        return Err(anyhow!(
+            "Downloads Organizer pass is disabled while in DJ Tag-Only Mode"
+        ));
+    }
+
     let watch_dir = config
         .watch_dir
         .as_ref()
@@ -1744,6 +1759,9 @@ fn insert_track_record(
         album: meta.album.clone(),
         bpm: meta.bpm,
         duration_secs: meta.duration_secs,
+        comment: meta.comment.clone(),
+        musical_key: meta.musical_key.clone(),
+        file_mtime: file_mtime_epoch(dest_path),
         status,
         duplicate_of_path,
         batch_id: batch_id.to_string(),
@@ -2031,42 +2049,120 @@ pub fn keep_pending_zips(db: &CatalogDb, ids: &[i64]) -> Result<usize> {
     Ok(count)
 }
 
-/// Manually reassigns a track (e.g. from UNKNOWN) into `<output_dir>/<new_genre>/`.
+/// Manually reassigns a track in Organizer mode (updates embedded Genre tag and moves into `<output_dir>\MUSIC\<new_genre>\`).
 pub fn reassign_track_genre(
     db: &CatalogDb,
     output_dir: &Path,
     track_id: i64,
     new_genre: &str,
 ) -> Result<PathBuf> {
+    reassign_track_genre_with_mode(db, Some(output_dir), track_id, new_genre, LibraryMode::Organizer)
+}
+
+/// Manually reassigns a track's genre respecting `LibraryMode`:
+/// - `InPlaceTagger`: writes the Genre tag into the audio file in place and leaves its path untouched.
+/// - `Organizer`: writes the Genre tag into the audio file and moves it into `<output_dir>\MUSIC\<new_genre>\`.
+pub fn reassign_track_genre_with_mode(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    track_id: i64,
+    new_genre: &str,
+    mode: LibraryMode,
+) -> Result<PathBuf> {
     let track = db
         .get_track_by_id(track_id)?
         .ok_or_else(|| anyhow!("Track #{track_id} not found"))?;
-    let clean_genre = sanitize_windows_folder_name(new_genre);
-    if clean_genre.is_empty() {
-        return Err(anyhow!("Genre name cannot be empty"));
-    }
 
     let src = PathBuf::from(&track.file_path);
     if !src.exists() {
         return Err(anyhow!("File does not exist on disk: {}", src.display()));
     }
 
-    let target_dir = destination_dir_for_genre(output_dir, &clean_genre);
+    if mode == LibraryMode::InPlaceTagger {
+        let trimmed = new_genre.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("Genre name cannot be empty"));
+        }
+        rewrite_audio_genre_tag(&src, trimmed)?;
+        let new_size = fs::metadata(&src)?.len();
+        let new_mtime = file_mtime_epoch(&src);
+        let new_hash = compute_blake3(&src).ok();
+        db.update_track_metadata_in_place(
+            track_id,
+            trimmed,
+            Some(trimmed),
+            "Manual",
+            track.artist.as_deref(),
+            track.title.as_deref(),
+            track.album.as_deref(),
+            track.bpm,
+            track.comment.as_deref(),
+            track.musical_key.as_deref(),
+            TrackStatus::Sorted,
+            new_size,
+            new_mtime,
+            new_hash.as_deref(),
+        )?;
+        let _ = db.log_activity(
+            "info",
+            "tag_edit_in_place",
+            &format!("Retagged {} (Genre -> {}, kept in place)", track.file_name, trimmed),
+            Some(&src),
+            Some(&src),
+            None,
+        );
+        return Ok(src);
+    }
+
+    let out_dir = output_dir.ok_or_else(|| anyhow!("Output folder is not configured"))?;
+    let clean_genre = sanitize_windows_folder_name(new_genre);
+    if clean_genre.is_empty() {
+        return Err(anyhow!("Genre name cannot be empty"));
+    }
+
+    if let Err(err) = rewrite_audio_genre_tag(&src, &clean_genre) {
+        tracing::warn!(
+            "Could not write embedded genre tag on {} before moving: {err}",
+            src.display()
+        );
+    }
+    let current_size = fs::metadata(&src).map(|m| m.len()).unwrap_or(track.file_size);
+    let current_hash = compute_blake3(&src).ok().or_else(|| track.blake3_hash.clone());
+
+    let target_dir = destination_dir_for_genre(out_dir, &clean_genre);
     fs::create_dir_all(&target_dir)?;
     let dest = if src.parent() == Some(target_dir.as_path()) {
         src.clone()
     } else {
         let candidate = unique_destination_path(&target_dir, &track.file_name, false);
-        safe_move_file(&src, &candidate, track.file_size, track.blake3_hash.as_deref())?;
+        safe_move_file(&src, &candidate, current_size, current_hash.as_deref())?;
         candidate
     };
 
+    let dest_size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(current_size);
+    let dest_mtime = file_mtime_epoch(&dest);
     db.update_track_genre_and_path(
         track_id,
         &dest,
         &clean_genre,
         TrackStatus::Sorted,
         "Manual",
+    )?;
+    db.update_track_metadata_in_place(
+        track_id,
+        &clean_genre,
+        Some(&clean_genre),
+        "Manual",
+        track.artist.as_deref(),
+        track.title.as_deref(),
+        track.album.as_deref(),
+        track.bpm,
+        track.comment.as_deref(),
+        track.musical_key.as_deref(),
+        TrackStatus::Sorted,
+        dest_size,
+        dest_mtime,
+        current_hash.as_deref(),
     )?;
     let _ = db.log_activity(
         "info",
@@ -2080,16 +2176,33 @@ pub fn reassign_track_genre(
     Ok(dest)
 }
 
-/// Manually reassigns multiple tracks at once into `<output_dir>/<new_genre>/`.
+/// Manually reassigns multiple tracks in Organizer mode.
 pub fn reassign_tracks_genre(
     db: &CatalogDb,
     output_dir: &Path,
     track_ids: &[i64],
     new_genre: &str,
 ) -> Vec<TrackReassignResult> {
+    reassign_tracks_genre_with_mode(
+        db,
+        Some(output_dir),
+        track_ids,
+        new_genre,
+        LibraryMode::Organizer,
+    )
+}
+
+/// Manually reassigns multiple tracks at once respecting `LibraryMode`.
+pub fn reassign_tracks_genre_with_mode(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    track_ids: &[i64],
+    new_genre: &str,
+    mode: LibraryMode,
+) -> Vec<TrackReassignResult> {
     let mut results = Vec::with_capacity(track_ids.len());
     for &id in track_ids {
-        match reassign_track_genre(db, output_dir, id, new_genre) {
+        match reassign_track_genre_with_mode(db, output_dir, id, new_genre, mode) {
             Ok(dest) => results.push(TrackReassignResult {
                 id,
                 success: true,
@@ -2100,6 +2213,121 @@ pub fn reassign_tracks_genre(
                 id,
                 success: false,
                 new_path: None,
+                error: Some(err.to_string()),
+            }),
+        }
+    }
+    results
+}
+
+/// Edits embedded audio tags for `track_ids` strictly in place (never moves or renames files)
+/// and syncs SQLite with the written tags.
+pub fn edit_tracks_tags(
+    db: &CatalogDb,
+    track_ids: &[i64],
+    patch: &TagEditPatch,
+) -> Vec<TrackTagEditResult> {
+    let mut results = Vec::with_capacity(track_ids.len());
+    let empty_engine = GenreEngine::new(&Default::default());
+
+    for &id in track_ids {
+        let res = (|| -> Result<()> {
+            let track = db
+                .get_track_by_id(id)?
+                .ok_or_else(|| anyhow!("Track #{id} not found"))?;
+            let path = PathBuf::from(&track.file_path);
+            if !path.is_file() {
+                return Err(anyhow!("File does not exist on disk: {}", path.display()));
+            }
+
+            rewrite_audio_tags(&path, patch)?;
+
+            let new_size = fs::metadata(&path)?.len();
+            let new_mtime = file_mtime_epoch(&path);
+            let new_hash = compute_blake3(&path).ok();
+            let meta = extract_metadata(&path, &empty_engine, MetadataHints::default());
+
+            let (genre, raw_tag_genre, genre_source, status) = match &patch.genre {
+                TagFieldEdit::Set(s) if !s.trim().is_empty() => {
+                    let g = s.trim().to_string();
+                    (g.clone(), Some(g), "Manual".to_string(), TrackStatus::Sorted)
+                }
+                TagFieldEdit::Set(_) | TagFieldEdit::Clear => (
+                    "UNKNOWN".to_string(),
+                    None,
+                    "Untagged".to_string(),
+                    TrackStatus::Unknown,
+                ),
+                TagFieldEdit::Keep => (
+                    track.genre.clone(),
+                    meta.raw_genre.or(track.raw_tag_genre),
+                    track.genre_source.clone(),
+                    track.status,
+                ),
+            };
+
+            let artist = match &patch.artist {
+                TagFieldEdit::Keep => track.artist,
+                _ => meta.artist,
+            };
+            let title = match &patch.title {
+                TagFieldEdit::Keep => track.title,
+                _ => meta.title,
+            };
+            let album = match &patch.album {
+                TagFieldEdit::Keep => track.album,
+                _ => meta.album,
+            };
+            let bpm = match &patch.bpm {
+                TagFieldEdit::Keep => track.bpm,
+                _ => meta.bpm,
+            };
+            let comment = match &patch.comment {
+                TagFieldEdit::Keep => track.comment,
+                _ => meta.comment,
+            };
+            let musical_key = match &patch.musical_key {
+                TagFieldEdit::Keep => track.musical_key,
+                _ => meta.musical_key,
+            };
+
+            db.update_track_metadata_in_place(
+                id,
+                &genre,
+                raw_tag_genre.as_deref(),
+                &genre_source,
+                artist.as_deref(),
+                title.as_deref(),
+                album.as_deref(),
+                bpm,
+                comment.as_deref(),
+                musical_key.as_deref(),
+                status,
+                new_size,
+                new_mtime,
+                new_hash.as_deref(),
+            )?;
+
+            let _ = db.log_activity(
+                "info",
+                "tag_edit_in_place",
+                &format!("Edited tags in place for {} (file not moved)", track.file_name),
+                Some(&path),
+                Some(&path),
+                None,
+            );
+            Ok(())
+        })();
+
+        match res {
+            Ok(()) => results.push(TrackTagEditResult {
+                id,
+                success: true,
+                error: None,
+            }),
+            Err(err) => results.push(TrackTagEditResult {
+                id,
+                success: false,
                 error: Some(err.to_string()),
             }),
         }
@@ -2141,17 +2369,41 @@ pub fn undo_last_batch(db: &CatalogDb) -> Result<usize> {
 }
 
 /// Verifies every track and pending ZIP in SQLite against disk, removes references whose files
-/// were deleted outside the app, and indexes any audio files added directly to `output_dir`.
+/// were deleted outside the app, and indexes any audio files in `output_dir`.
 pub fn rescan_library_database(
     db: &CatalogDb,
     output_dir: Option<&Path>,
     genre_engine: &GenreEngine,
     log_even_if_unchanged: bool,
 ) -> Result<DbRescanSummary> {
+    rescan_library_database_with_mode(
+        db,
+        output_dir,
+        LibraryMode::Organizer,
+        genre_engine,
+        log_even_if_unchanged,
+        |_, _, _| {},
+    )
+}
+
+/// Mode-aware database rescan:
+/// - `Organizer`: syncs `<output_dir>` folders into SQLite.
+/// - `InPlaceTagger`: scans DJ library read-only via `sync_in_place_library` with live progress.
+pub fn rescan_library_database_with_mode<F>(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    mode: LibraryMode,
+    genre_engine: &GenreEngine,
+    log_even_if_unchanged: bool,
+    mut on_progress: F,
+) -> Result<DbRescanSummary>
+where
+    F: FnMut(u64, u64, &str),
+{
     if let Some(dir) = output_dir {
         if !dir.exists() {
             return Err(anyhow!(
-                "Output folder is not accessible: {}",
+                "Library folder is not accessible: {}",
                 dir.display()
             ));
         }
@@ -2159,7 +2411,12 @@ pub fn rescan_library_database(
 
     let (checked_tracks, removed_tracks, removed_pending_zips) = db.prune_missing_references()?;
     let added_tracks = if let Some(dir) = output_dir {
-        sync_existing_output_library(dir, genre_engine, db)?
+        match mode {
+            LibraryMode::Organizer => sync_existing_output_library(dir, genre_engine, db)?,
+            LibraryMode::InPlaceTagger => {
+                sync_in_place_library(dir, genre_engine, db, &mut on_progress)?
+            }
+        }
     } else {
         0
     };

@@ -513,16 +513,19 @@
         <span>MuzJetter</span>
       </a>
       <div class="nav-links">
+        <a href="#dj-tag-only">DJ Tag-Only</a>
         <a href="#auto-watch">Auto-Watch</a>
         <a href="#smart-zips">Smart ZIPs</a>
-        <a href="#dedupe-unknown">Dupes &amp; Unknown</a>
-        <a href="#library">Library</a>
+        <a href="#library">Library &amp; Tags</a>
+        <a href="#set-builder">Set Builder</a>
         <a href="#regene-lab">Re-genre Lab</a>
         <a href="#ai-detector">AI Detector</a>
+        <a href="manual.html">Manual</a>
       </div>
       <div class="nav-cta">
+        <a class="btn btn-ghost btn-sm" href="MuzJetter-User-Manual.pdf" download>📄 PDF Manual</a>
         <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v1.0.6</span></a>
+        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v1.0.7</span></a>
       </div>
     </nav>
   </div>
@@ -531,89 +534,120 @@
     <!-- Hero -->
     <section class="hero">
       <img class="hero-logo" src="logo.png" alt="MuzJetter Logo" />
-      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v1.0.6</span></span>
+      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v1.0.7</span></span>
       <h1>From chaotic <span class="accent">Downloads folder</span> to crate-ready DJ library - automatically.</h1>
       <p class="hero-sub">
-        Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Auto-watch downloads, verify ZIP packs, eliminate duplicate promos, fix genres with local ONNX audio AI, and catch AI-generated tracks - with zero cloud uploads.
+        Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Organize chaotic <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> downloads into clean <code>MUSIC\</code> genre crates, OR edit ID3/audio tags safely <strong>in place</strong> inside your existing Rekordbox, Serato &amp; Traktor library without moving a single file.
       </p>
       <div class="hero-actions">
-        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.6/muzjetter.exe">
-          ⬇ Download Windows .exe (<span data-latest-tag>v1.0.6</span>)
+        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.7/muzjetter.exe">
+          ⬇ Download Windows .exe (<span data-latest-tag>v1.0.7</span>)
         </a>
-        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.6/MuzJetter-v1.0.6-windows-x64.zip">
-          📦 Download ZIP Package
+        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.7/MuzJetter-v1.0.7-windows-x64.zip">
+          📦 Download ZIP Bundle
         </a>
-        <a class="btn btn-ghost" href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">
-          All Releases
+        <a class="btn btn-ghost" href="manual.html">
+          📖 Online Manual
+        </a>
+        <a class="btn btn-ghost" href="MuzJetter-User-Manual.pdf" download>
+          📄 PDF User Manual
         </a>
       </div>
       <div class="trust-row">
-        <span class="pill">100% Pure Rust</span>
-        <span class="pill emerald">Zero Python / External DLLs</span>
+        <span class="pill">MP3 • WAV • FLAC • AIFF • M4A</span>
+        <span class="pill emerald">🎧 DJ Tag-Only Mode (Zero Moves)</span>
         <span class="pill purple">Local ONNX Audio AI</span>
-        <span class="pill amber">Music Stays on Your Machine</span>
+        <span class="pill amber">Guided Tours &amp; F1 Help</span>
       </div>
     </section>
 
-    <!-- DJ Safety Disclaimer -->
-    <section class="warning-banner" aria-label="Important safety warning">
-      <h3>⚠ Important: Read Before Using MuzJetter</h3>
+    <!-- DJ Safety & Mode Guide -->
+    <section class="warning-banner" aria-label="Choose your workflow safely">
+      <h3>⚠ Choose Your Mode: Downloads Organizer vs. DJ Tag-Only Mode</h3>
       <p>
-        MuzJetter is <strong>NOT</strong> a replacement for <strong>Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music</strong>. It is designed strictly to classify and organize <strong>incoming downloaded tracks</strong> before you import them into your DJ software.
+        MuzJetter is <strong>NOT</strong> a replacement for <strong>Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music</strong>. It works cleanly alongside them in two isolated modes:
       </p>
       <p>
-        By default, MuzJetter <strong>moves all loose audio tracks out of the Watch Folder</strong> you select into genre subfolders in a new Output Folder. <strong>Do NOT point it at your existing DJ/music library</strong> unless you enable <strong>Copy Mode</strong> (keep originals untouched), use <strong>Dry Run</strong>, or are comfortable re-finding moved tracks inside Rekordbox/Serato/etc. afterward.
+        • <strong>🎧 Already have an indexed DJ library?</strong> Switch to <strong>DJ Tag-Only Mode</strong>. It indexes your existing folder read-only and updates Genre, Artist, Title, Album, BPM, Key &amp; Comment tags <strong>IN PLACE</strong> without ever moving files or stripping Serato <code>GEOB</code> / Traktor <code>PRIV</code> cues.
+      </p>
+      <p>
+        • <strong>🎵 Organizing incoming Downloads?</strong> Use <strong>Sort Downloads</strong> (moves loose tracks into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code>, or copies in <strong>Copy Mode</strong>). Built-in 4-layer guards detect DJ libraries automatically and offer a 1-click switch to DJ Tag-Only Mode.
       </p>
       <p class="warn-note">
-        Built-in safety guards automatically check for Serato, Rekordbox, Traktor, Engine DJ, VirtualDJ, Mixxx &amp; iTunes/Apple Music folders and tags before scanning.
-      </p>
-      <p>
-        Always keep backups, use at your own risk.
+        Always keep backups of important libraries. Press <kbd>F1</kbd> or launch the built-in 60-second Spotlight Tour anytime inside the app.
       </p>
     </section>
 
     <!-- Feature Stack -->
     <section class="features-stack">
 
-      <!-- 1. Auto-Watch & Download Safety -->
+      <!-- 0. DJ Tag-Only Mode -->
+      <article id="dj-tag-only" class="feature-card reverse">
+        <div class="feature-copy">
+          <span class="pill emerald">New • DJ Tag-Only Mode (Zero File Moves)</span>
+          <h2>Fix genres &amp; tags right inside Rekordbox, Serato &amp; Traktor folders.</h2>
+          <p>
+            Select your existing DJ collection folder and click <strong>Scan Library</strong>. MuzJetter reads true embedded tags across <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> without touching file locations.
+          </p>
+          <ul class="feature-bullets">
+            <li>• Skips <code>_Serato_</code>, <code>PIONEER</code>, and <code>Engine Library</code> system folders automatically</li>
+            <li>• Isolates missing genres under <code>Untagged</code> while keeping custom DJ genre names intact</li>
+            <li>• Preserves artwork, Serato <code>GEOB</code> cues &amp; Traktor <code>PRIV</code> frames; writes dual <code>ID3v2</code> + <code>RIFF</code> on WAV</li>
+          </ul>
+        </div>
+        <div class="feature-media">
+          <div class="media-placeholder">
+            <span class="pill emerald">Planned Screenshot</span>
+            <div class="ph-title">DJ Tag-Only Mode &amp; 🔒 Files Never Moved Shield</div>
+            <div class="ph-desc">Add screenshot of Top Bar in DJ Tag-Only mode + LIBRARY Untagged view here.</div>
+            <code>docs/screenshot-dj-tag-only.jpg</code>
+          </div>
+          <div class="media-caption">
+            <span>Engine-locked zero-move mode for existing DJ libraries</span>
+            <span>Reload Tags in Rekordbox / Rescan ID3 in Serato</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 1. Auto-Watch & Clean MUSIC\ Layout -->
       <article id="auto-watch" class="feature-card">
         <div class="feature-copy">
-          <span class="pill">01 • Auto-Watch &amp; Scan Ledger</span>
-          <h2>Point it at your Downloads folder + Output library and let it run.</h2>
+          <span class="pill">01 • Auto-Watch &amp; Clean MUSIC\ Layout</span>
+          <h2>Clean <code>MUSIC\</code> genre crates with utility folders separated.</h2>
           <p>
-            It watches subfolders &amp; ZIPs automatically, skips active/partial downloads (<code>.crdownload</code>, <code>.part</code>, locked files), and remembers what’s already been scanned so repeat scans only touch new drops.
+            Incoming downloads organize into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code> while <code>SETS</code>, <code>DUPES</code>, <code>UNKNOWN</code>, <code>ERRORED</code>, <code>LOOPS</code>, <code>AI_GENERATED</code>, <code>SAMPLEPACKS</code>, and <code>APPS</code> stay neatly at top level (plus 1-click <strong>Tidy into MUSIC\</strong> for older folders &amp; <strong>Clear Log</strong>).
           </p>
         </div>
         <div class="feature-media">
           <img
             src="screenshot-dashboard.jpg"
-            alt="MuzJetter Dashboard: Auto-Watch, Drive Health &amp; Genre Breakdown"
+            alt="MuzJetter Dashboard: Output Buckets, Genre Folders (MUSIC) &amp; Activity Log"
             data-lightbox="true"
           />
           <div class="media-caption">
-            <span>Auto-Watch, settle delay &amp; per-folder SQLite scan ledger</span>
+            <span>Auto-Watch, Output Buckets, Family grouping &amp; Activity Log</span>
             <span>Click image to zoom</span>
           </div>
         </div>
       </article>
 
-      <!-- 2. Smart ZIP Extraction -->
+      <!-- 2. Smart ZIP Extraction & Broken ZIP Salvage -->
       <article id="smart-zips" class="feature-card reverse">
         <div class="feature-copy">
-          <span class="pill amber">02 • Smart ZIP Classification</span>
+          <span class="pill amber">02 • Smart ZIPs &amp; Broken Archive Salvage</span>
           <h2>Producers &amp; DJs download more than just singles.</h2>
           <p><strong>MuzJetter inspects ZIPs automatically:</strong></p>
           <ul class="feature-bullets">
-            <li>• Full tracks → CRC32-verified &amp; sorted by genre</li>
-            <li>• Loop/sample packs → <code>SAMPLEPACKS\</code></li>
-            <li>• Installers/plugins (<code>.exe</code> / <code>.vst3</code>) → <code>APPS\</code></li>
+            <li>• Full tracks -&gt; CRC32-verified &amp; sorted into <code>MUSIC\&lt;Genre&gt;\</code> (sanitizes Beatport <code>?</code> filenames)</li>
+            <li>• Broken / incomplete ZIPs -&gt; salvages readable tracks &amp; moves the archive to <code>ERRORED\</code> without stalling</li>
+            <li>• Sample packs -&gt; <code>SAMPLEPACKS\</code> &nbsp;|&nbsp; Installers/VSTs (<code>.exe</code> / <code>.vst3</code>) -&gt; <code>APPS\</code></li>
           </ul>
           <p>Nothing gets deleted until you confirm in <strong>ZIP Cleanup</strong>.</p>
         </div>
         <div class="feature-media">
           <img src="screenshot.jpg" alt="MuzJetter Verified ZIP Cleanup Queue" data-lightbox="true" />
           <div class="media-caption">
-            <span>CRC32-verified extraction &amp; ZIP Cleanup confirmation queue</span>
+            <span>CRC32-verified extraction, partial salvage &amp; ZIP Cleanup queue</span>
             <span>Click to zoom</span>
           </div>
         </div>
@@ -625,10 +659,10 @@
           <span class="pill purple">03 • BLAKE3 Dedupe &amp; Untagged Queue</span>
           <h2>Duplicate promos wasting SSD space?</h2>
           <p>
-            Every incoming MP3/WAV is checked with <strong>Size + BLAKE3 hash verification</strong> so dupes go straight to <code>DUPES</code>, instead of cluttering your crates.
+            Every incoming track (MP3, WAV, FLAC, AIFF, M4A) is checked with <strong>Size + BLAKE3 hash verification</strong> so dupes go straight to <code>DUPES</code> instead of cluttering your crates.
           </p>
           <p>
-            Untagged tracks go to <code>UNKNOWN</code>, ready for <strong>1-click bulk genre assignment</strong> with live autocomplete.
+            Untagged tracks queue cleanly under <code>UNKNOWN</code> / <code>Untagged</code> for <strong>1-click bulk genre assignment</strong> (<kbd>G</kbd>) that also writes tags directly into the files.
           </p>
         </div>
         <div class="feature-media">
@@ -644,20 +678,66 @@
         </div>
       </article>
 
-      <!-- 4. LIBRARY & Auditioning -->
+      <!-- 4. LIBRARY, Edit Tags (E) & Auditioning -->
       <article id="library" class="feature-card reverse">
         <div class="feature-copy">
-          <span class="pill emerald">04 • Crate Prep &amp; Built-In Player</span>
-          <h2>Need to audition tracks before moving them into Rekordbox/Serato/Traktor?</h2>
+          <span class="pill emerald">04 • Crate Prep, Multi-Field Tag Editor &amp; Player</span>
+          <h2>Audition tracks fast &amp; edit all 7 audio tags in place (<kbd>E</kbd>).</h2>
           <p>
-            Click any track in <code>LIBRARY</code> to play/scrub inline, sort by genre/size/source, bulk-move tracks, hide <code>LOOPS</code> folders, and auto-sync deleted files on startup.
+            Play/scrub inline (<kbd>Space</kbd>, <kbd>0</kbd>-<kbd>9</kbd> needle-drop, 25% drop preview), sort &amp; customize columns (<code>BPM</code>, <code>Key</code>, <code>Duration</code>, <code>Format</code>, <code>Album</code>, <code>Comment</code>, <code>Folder</code>), and press <kbd>E</kbd> for single or bulk editing of <strong>Genre, Artist, Title, Album, BPM, Key &amp; Comment</strong> without moving files.
           </p>
         </div>
         <div class="feature-media">
           <img src="screenshot-library.jpg" alt="MuzJetter Library Tab with Bulk Controls, Hide LOOPS &amp; Rescan DB" data-lightbox="true" />
           <div class="media-caption">
-            <span>Sortable LIBRARY table, inline audio player, Hide LOOPS &amp; DB Rescan</span>
+            <span>Sortable LIBRARY table, inline audio player, Key/BPM columns &amp; DB Rescan</span>
             <span>Click to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 4b. Edit Tags Modal Placeholder -->
+      <article class="feature-card">
+        <div class="feature-copy">
+          <span class="pill">05 • Single &amp; Bulk Edit Tags (E)</span>
+          <h2>Smart per-field bulk tagging with zero accidental overwrites.</h2>
+          <p>
+            In Bulk Edit mode, identical values across your selection pre-fill automatically and checkboxes control which fields write or clear. Untouched fields stay completely preserved per track.
+          </p>
+        </div>
+        <div class="feature-media">
+          <div class="media-placeholder">
+            <span class="pill">Planned Screenshot</span>
+            <div class="ph-title">Edit Audio Tags (In-Place) Modal</div>
+            <div class="ph-desc">Add screenshot of the 7-field Tag Editor modal with genre autocomplete pills here.</div>
+            <code>docs/screenshot-edit-tags.jpg</code>
+          </div>
+          <div class="media-caption">
+            <span>Genre, Artist, Title, Album, BPM, Key &amp; Comment editor</span>
+            <span>Press E in LIBRARY</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 4c. Set Builder Placeholder -->
+      <article id="set-builder" class="feature-card reverse">
+        <div class="feature-copy">
+          <span class="pill emerald">06 • DJ Set / Playlist Builder</span>
+          <h2>Sequence your mix &amp; export numbered crates + <code>.m3u8</code>.</h2>
+          <p>
+            Press <kbd>P</kbd> to queue tracks into named sets stored in SQLite, reorder flow by BPM/energy, and export clean <code>01 - Track</code> numbered folders + UTF-8 <code>.m3u8</code> playlists to <code>SETS\</code> or directly to USB.
+          </p>
+        </div>
+        <div class="feature-media">
+          <div class="media-placeholder">
+            <span class="pill emerald">Planned Screenshot</span>
+            <div class="ph-title">DJ Set / Playlist Builder Panel</div>
+            <div class="ph-desc">Add screenshot of the Set Builder panel open beside LIBRARY here.</div>
+            <code>docs/screenshot-set-builder.jpg</code>
+          </div>
+          <div class="media-caption">
+            <span>SQLite multi-set persistence &amp; numbered SETS\ exporter</span>
+            <span>Press P on selected tracks</span>
           </div>
         </div>
       </article>
@@ -665,10 +745,10 @@
       <!-- 5. Re-genre Lab -->
       <article id="regene-lab" class="feature-card">
         <div class="feature-copy">
-          <span class="pill">05 • Local Audio AI Genre Classifier</span>
+          <span class="pill">07 • Local Audio AI Genre Classifier</span>
           <h2>Promo pool tagged everything as "Electronic" or "House"?</h2>
           <p>
-            <strong>Re-genre Lab</strong> listens to your audio locally (400-style Discogs-EffNet ONNX model, zero uploads), flags mismatches, lets you audition &amp; Approve/Override, then safely rewrites ID3v2/RIFF tags and moves the file.
+            <strong>Re-genre Lab</strong> listens to your audio locally (400-style Discogs-EffNet ONNX model, zero uploads), flags mismatches, lets you audition &amp; Approve/Override, then writes updated genre tags directly into your files (and moves them in Organizer mode, or leaves paths untouched in DJ Tag-Only mode).
           </p>
         </div>
         <div class="feature-media">
@@ -683,13 +763,13 @@
       <!-- 6. AI-Generated Music Detector -->
       <article id="ai-detector" class="feature-card reverse">
         <div class="feature-copy">
-          <span class="pill red">06 • Spectral Fakeprint Scanner</span>
+          <span class="pill red">08 • Spectral Fakeprint Scanner</span>
           <h2>AI-Generated Music Detector:</h2>
           <p>
             Scan your library locally for neural-vocoder spectral fakeprints (Suno/Udio) + tag hints so AI tracks don't sneak into your sets.
           </p>
           <p>
-            Filter by <strong>Likely AI / Uncertain / Human</strong>, listen, and move flagged tracks to <code>AI_GENERATED</code> or Recycle Bin.
+            Filter by <strong>Likely AI / Uncertain / Human</strong>, listen, and either move flagged tracks to <code>AI_GENERATED\</code> (Organizer) or append <code>[AI?]</code> to Comment in place (DJ Tag-Only).
           </p>
         </div>
         <div class="feature-media">
@@ -697,6 +777,29 @@
           <div class="media-caption">
             <span>ISMIR 2025 spectral deconvolution fakeprint ONNX detector + tag hints</span>
             <span>Click to zoom</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 7. Guided Spotlight Tours & Context Help -->
+      <article class="feature-card">
+        <div class="feature-copy">
+          <span class="pill purple">09 • Live Onboarding Tours &amp; Context Help (F1)</span>
+          <h2>New to MuzJetter? Take a 60-second interactive tour inside the app.</h2>
+          <p>
+            Built-in <strong>Downloads Organizer</strong> &amp; <strong>DJ Tag-Only</strong> spotlight tours highlight real buttons live on screen. Press <kbd>F1</kbd> anytime for context-aware tips, instant topic search, and direct PDF manual access.
+          </p>
+        </div>
+        <div class="feature-media">
+          <div class="media-placeholder">
+            <span class="pill purple">Planned Screenshot</span>
+            <div class="ph-title">Live Spotlight Tour &amp; Context Help (F1) Drawer</div>
+            <div class="ph-desc">Add screenshot of the interactive tour spotlight overlay + F1 Context Help panel here.</div>
+            <code>docs/screenshot-guided-tour.jpg</code>
+          </div>
+          <div class="media-caption">
+            <span>Two tailored workflow tours + searchable in-app manual</span>
+            <span>Press F1 anywhere</span>
           </div>
         </div>
       </article>
@@ -713,38 +816,43 @@
             No Python, no subscriptions, no cloud uploads. Your music stays on your machine.
           </p>
           <p>
-            <strong>Grab MuzJetter <span data-latest-tag>v1.0.6</span> free!</strong> Feedback &amp; feature ideas welcome!
+            <strong>Grab MuzJetter <span data-latest-tag>v1.0.7</span> free!</strong> Feedback &amp; feature ideas welcome!
           </p>
           <p class="warn-note" style="font-size:0.86rem; color: var(--amber);">
-            ⚠ Reminder: Point MuzJetter at an incoming Downloads staging folder (or turn on Copy Mode / Dry Run), never an already-indexed DJ library. Use at your own risk.
+            ⚠ Use <strong>DJ Tag-Only Mode</strong> to edit existing Rekordbox/Serato/Traktor libraries safely without moving files, or <strong>Sort Downloads</strong> for incoming downloads.
           </p>
           <div class="trust-row" style="justify-content:flex-start; margin-top:14px;">
             <span class="pill">#DJ</span>
             <span class="pill">#Rekordbox</span>
             <span class="pill">#Serato</span>
-            <span class="pill">#MusicProduction</span>
+            <span class="pill">#Traktor</span>
+            <span class="pill">#FLAC</span>
           </div>
         </div>
 
         <div class="release-card">
           <div class="release-header">
-            <span class="release-ver" id="release-title">MuzJetter v1.0.6</span>
+            <span class="release-ver" id="release-title">MuzJetter v1.0.7</span>
             <span class="pill emerald" id="release-status">Latest Release</span>
           </div>
           <div class="release-meta" id="release-meta">
-            Windows 10/11 (x64) • Standalone binary (~39 MB) + ZIP bundle
+            Windows 10/11 (x64) • Standalone binary + PDF User Manual
           </div>
           <div class="release-links">
-            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.6/muzjetter.exe">
+            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.7/muzjetter.exe">
               ⬇ Download muzjetter.exe
             </a>
-            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.6/MuzJetter-v1.0.6-windows-x64.zip">
+            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.7/MuzJetter-v1.0.7-windows-x64.zip">
               📦 Download Windows ZIP Bundle
+            </a>
+            <a class="btn btn-emerald" href="MuzJetter-User-Manual.pdf" download>
+              📄 Download PDF User Manual
             </a>
           </div>
           <div class="release-sublinks">
-            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.6/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
-            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/muzjetter/releases/tag/v1.0.6" target="_blank" rel="noopener">Release Notes</a>
+            <a href="manual.html">Online User Manual</a>
+            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.0.7/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
+            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/muzjetter/releases/tag/v1.0.7" target="_blank" rel="noopener">Release Notes</a>
             <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">All Versions</a>
           </div>
         </div>
@@ -754,6 +862,8 @@
 
   <footer>
     <div class="footer-links">
+      <a href="manual.html">Online User Manual</a>
+      <a href="MuzJetter-User-Manual.pdf" download>PDF Manual</a>
       <a href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub Repository</a>
       <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/mlabsnz2022/muzjetter/blob/main/LICENSE" target="_blank" rel="noopener">License (GPLv3)</a>
@@ -826,7 +936,7 @@
           }
         })
         .catch(function () {
-          // Static v1.0.6 links remain active offline or on API rate limit.
+          // Static v1.0.7 links remain active offline or on API rate limit.
         });
     })();
   </script>

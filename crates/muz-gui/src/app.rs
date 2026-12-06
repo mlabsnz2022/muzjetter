@@ -8,25 +8,33 @@ use muz_core::{
     is_ai_detector_model_installed, is_model_installed, is_watch_dir_acknowledged,
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AiVerdict,
     AmbiguousZipRecord, AppConfig, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
-    EngineCommand, EngineEvent, EngineHandle, GenreCount, OutputSwitchBehavior, PendingZipRecord,
-    PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel, TaskKind,
-    TaskProgress, TrackRecord, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION,
+    EngineCommand, EngineEvent, EngineHandle, GenreCount, LibraryMode, OutputSwitchBehavior,
+    PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel,
+    TaskKind, TaskProgress, TrackRecord, UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport,
+    CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    apply_studio_theme, card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_LIME, ACCENT_ORANGE, ACCENT_PINK, ACCENT_PURPLE, ACCENT_RED,
-    BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    apply_studio_theme, card_frame, format_bytes, responsive_split_bar, status_pill,
+    styled_tab_button, toolbar_wrapped, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_LIME,
+    ACCENT_ORANGE, ACCENT_PINK, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE,
+    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
+use crate::views::help::{
+    open_uri_or_path, render_help_drawer, render_tour_overlay, ActiveTour, HelpAction,
+    HelpViewState, TourAnchor, TourAnchors, TourTrack,
+};
 use crate::views::library::{render_library, LibraryViewState};
 use crate::views::playlist::{render_playlist_panel, PlaylistViewState};
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
 use crate::views::tasks::{render_active_tasks_drawer, task_kind_key};
 use crate::views::zip_cleanup::{render_zip_cleanup, ZipCleanupState};
+
+const DUAL_RIGHT_PANEL_MIN_WIDTH: f32 = 1280.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -84,15 +92,29 @@ pub struct MuzJetterApp {
     settings_state: SettingsViewState,
     regene_state: ReGenreViewState,
     ai_state: AiDetectViewState,
+    help_state: HelpViewState,
+    tour_anchors: TourAnchors,
     audio: AudioPlayer,
     theme_applied: bool,
 
-    // First-run disclaimer & DJ library safety guard
+    // First-run onboarding, firewall ONNX setup, auto-updater & DJ library safety guard
     disclaimer_checked: bool,
     disclaimer_start_copy_mode: bool,
+    disclaimer_start_tour: bool,
     force_show_disclaimer: bool,
     pending_watch_safety: Option<PendingWatchSafety>,
     pending_output_switch: Option<PendingOutputSwitch>,
+    onnx_setup_modal_open: bool,
+    onnx_setup_downloading: bool,
+    onnx_setup_error: Option<String>,
+    startup_update_check_sent: bool,
+    checking_for_updates: bool,
+    available_update: Option<UpdateInfo>,
+    update_modal_open: bool,
+    update_installing: bool,
+    update_status_msg: Option<String>,
+    update_error_msg: Option<String>,
+    pending_restart_exe: Option<PathBuf>,
 }
 
 struct PendingWatchSafety {
@@ -118,6 +140,11 @@ impl MuzJetterApp {
         });
         let audio = AudioPlayer::new(config.audio_output_device.clone(), config.audio_volume);
         let disclaimer_start_copy_mode = config.copy_instead_of_move;
+        let disclaimer_start_tour = config.tour_completed_version < CURRENT_TOUR_VERSION;
+        let regene_model_installed = is_model_installed();
+        let ai_model_installed = is_ai_detector_model_installed();
+        let onnx_setup_modal_open =
+            (!regene_model_installed || !ai_model_installed) && !config.onnx_setup_prompt_dismissed;
 
         let mut app = Self {
             config,
@@ -141,10 +168,10 @@ impl MuzJetterApp {
             activity: Vec::new(),
             tracks: Vec::new(),
             scanned_history_count: 0,
-            regene_model_installed: is_model_installed(),
+            regene_model_installed,
             regene_counts: ReGenreCounts::default(),
             regene_proposals: Vec::new(),
-            ai_model_installed: is_ai_detector_model_installed(),
+            ai_model_installed,
             ai_counts: AiDetectionCounts::default(),
             ai_rows: Vec::new(),
             ai_badges: HashMap::new(),
@@ -159,13 +186,27 @@ impl MuzJetterApp {
             settings_state: SettingsViewState::default(),
             regene_state: ReGenreViewState::default(),
             ai_state: AiDetectViewState::default(),
+            help_state: HelpViewState::default(),
+            tour_anchors: TourAnchors::default(),
             audio,
             theme_applied: false,
             disclaimer_checked: false,
             disclaimer_start_copy_mode,
+            disclaimer_start_tour,
             force_show_disclaimer: false,
             pending_watch_safety: None,
             pending_output_switch: None,
+            onnx_setup_modal_open,
+            onnx_setup_downloading: false,
+            onnx_setup_error: None,
+            startup_update_check_sent: false,
+            checking_for_updates: false,
+            available_update: None,
+            update_modal_open: false,
+            update_installing: false,
+            update_status_msg: None,
+            update_error_msg: None,
+            pending_restart_exe: None,
         };
         app.refresh_catalog_views();
         app
@@ -397,14 +438,37 @@ impl MuzJetterApp {
                     need_refresh = true;
                 }
                 EngineEvent::ReGenreApplyFinished { applied, failed } => {
-                    self.last_summary_text = Some(format!(
-                        "Re-genre applied: {applied} updated{}",
-                        if failed > 0 {
-                            format!(" • {failed} failed")
-                        } else {
-                            String::new()
-                        }
-                    ));
+                    let fail_str = if failed > 0 {
+                        format!(" • {failed} failed")
+                    } else {
+                        String::new()
+                    };
+                    self.last_summary_text = Some(if self.config.is_in_place_mode() {
+                        format!(
+                            "Re-genre applied: {applied} tag(s) updated in place (0 files moved){fail_str} • In Rekordbox: Reload Tags / Serato: Rescan ID3"
+                        )
+                    } else {
+                        format!("Re-genre applied: {applied} updated{fail_str}")
+                    });
+                    need_refresh = true;
+                }
+                EngineEvent::TagEditFinished {
+                    updated,
+                    failed,
+                    in_place,
+                } => {
+                    let fail_str = if failed > 0 {
+                        format!(" • {failed} failed")
+                    } else {
+                        String::new()
+                    };
+                    self.last_summary_text = Some(if in_place {
+                        format!(
+                            "Updated {updated} track tag(s) in place (0 files moved){fail_str} • In Rekordbox: Reload Tags / Serato: Rescan ID3"
+                        )
+                    } else {
+                        format!("Updated {updated} track(s){fail_str}")
+                    });
                     need_refresh = true;
                 }
                 EngineEvent::AiDetectorModelStatusChanged { installed } => {
@@ -446,6 +510,58 @@ impl MuzJetterApp {
                     }
                     need_refresh = true;
                 }
+                EngineEvent::AllModelsDownloadFinished {
+                    regene_installed,
+                    ai_installed,
+                    error,
+                } => {
+                    self.regene_model_installed = regene_installed;
+                    self.ai_model_installed = ai_installed;
+                    self.onnx_setup_downloading = false;
+                    self.onnx_setup_error = error.clone();
+                    if regene_installed && ai_installed && error.is_none() {
+                        self.config.onnx_setup_prompt_dismissed = true;
+                        self.engine
+                            .send(EngineCommand::UpdateConfig(self.config.clone()));
+                    }
+                    need_refresh = true;
+                }
+                EngineEvent::UpdateCheckFinished { manual, outcome } => {
+                    self.checking_for_updates = false;
+                    match outcome {
+                        Ok(UpdateCheckOutcome::UpToDate { current_version }) => {
+                            if manual {
+                                self.update_status_msg =
+                                    Some(format!("MuzJetter v{current_version} is up to date."));
+                            }
+                        }
+                        Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
+                            let skipped = !manual
+                                && self.config.skipped_update_version.as_deref()
+                                    == Some(info.latest_version.as_str());
+                            self.update_status_msg =
+                                Some(format!("Update available: v{}", info.latest_version));
+                            self.update_error_msg = None;
+                            if !skipped {
+                                self.update_modal_open = true;
+                            }
+                            self.available_update = Some(info);
+                        }
+                        Err(err) => {
+                            if manual {
+                                self.update_status_msg = Some(format!("Update check failed: {err}"));
+                            }
+                        }
+                    }
+                }
+                EngineEvent::UpdateInstalledRestartRequired { exe_path, .. } => {
+                    self.update_installing = false;
+                    self.pending_restart_exe = Some(exe_path);
+                }
+                EngineEvent::UpdateInstallFailed(err) => {
+                    self.update_installing = false;
+                    self.update_error_msg = Some(err);
+                }
                 EngineEvent::Error(err) => {
                     self.last_error = Some(err);
                     need_refresh = true;
@@ -460,222 +576,440 @@ impl MuzJetterApp {
 
     fn render_top_controls(&mut self, ui: &mut Ui) {
         let mut config_changed = false;
+        let is_in_place = self.config.is_in_place_mode();
+        let is_rescanning_db = self
+            .tasks
+            .contains_key(&task_kind_key(TaskKind::RescanningDb));
 
         card_frame().show(ui, |ui| {
-            // Row 1: App title + primary controls
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("MuzJetter")
-                        .size(18.0)
-                        .strong()
-                        .color(ACCENT_CYAN),
-                );
+            // Row 1: App title + primary controls (auto-stacks cleanly on narrower windows)
+            let is_settings_tab = self.active_tab == ActiveTab::Settings;
+            let help_is_open = self.help_state.open;
+            let summary_opt = self.last_summary_text.clone();
+            let update_badge_ver = if !self.update_modal_open {
+                self.available_update
+                    .as_ref()
+                    .map(|u| u.latest_version.clone())
+            } else {
+                None
+            };
+            let mut update_badge_clicked = false;
+            let mut settings_clicked = false;
+            let mut help_clicked = false;
+            let mut help_rect: Option<egui::Rect> = None;
 
-                ui.separator();
-
-                let disclaimer_ok =
-                    self.config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION;
-                let can_scan = disclaimer_ok
-                    && self.config.watch_dir.is_some()
-                    && self.config.output_dir.is_some()
-                    && !self.is_scanning;
-
-                ui.add_enabled_ui(can_scan, |ui| {
-                    if ui
-                        .button(RichText::new("▶ Scan Now").strong().color(ACCENT_EMERALD))
-                        .clicked()
-                    {
-                        let mut blocked_for_safety = false;
-                        if !self.config.dry_run
-                            && !self.config.copy_instead_of_move
-                            && !self.config.pack_and_app_mode
-                        {
-                            if let Some(ref wdir) = self.config.watch_dir {
-                                if !is_watch_dir_acknowledged(&self.config, wdir) {
-                                    let report = inspect_watch_folder_safety(
-                                        wdir,
-                                        self.config.output_dir.as_deref(),
-                                    );
-                                    if report.is_risky() {
-                                        self.pending_watch_safety = Some(PendingWatchSafety {
-                                            report,
-                                            target_watch_dir: wdir.clone(),
-                                            start_scan_after: true,
-                                            enable_auto_watch_after: false,
-                                            confirmed_risk: false,
-                                        });
-                                        blocked_for_safety = true;
-                                    }
-                                }
-                            }
-                        }
-                        if !blocked_for_safety {
-                            self.engine.send(EngineCommand::ScanNow {
-                                dry_run_override: None,
-                            });
-                        }
-                    }
-                });
-
-                egui::Frame::none()
-                    .fill(BG_ELEVATED)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .rounding(egui::Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(2.0))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let is_music = !self.config.pack_and_app_mode;
-                        let music_btn = egui::Button::new(if is_music {
-                            RichText::new("🎵 Music").strong().color(TEXT_ON_ACCENT)
-                        } else {
-                            RichText::new("🎵 Music").color(TEXT_MUTED)
-                        })
-                        .fill(if is_music {
-                            ACCENT_CYAN
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::NONE)
-                        .rounding(egui::Rounding::same(6.0));
-                        if ui
-                            .add(music_btn)
-                            .on_hover_text(
-                                "Music mode: sorts loose MP3/WAV tracks and music ZIPs by genre, plus auto-routes sample packs and apps.",
-                            )
-                            .clicked()
-                            && self.config.pack_and_app_mode
-                        {
-                            self.config.pack_and_app_mode = false;
-                            config_changed = true;
-                        }
-
-                        let is_packs = self.config.pack_and_app_mode;
-                        let packs_btn = egui::Button::new(if is_packs {
-                            RichText::new("📦 Packs & Apps").strong().color(TEXT_ON_ACCENT)
-                        } else {
-                            RichText::new("📦 Packs & Apps").color(TEXT_MUTED)
-                        })
-                        .fill(if is_packs {
-                            ACCENT_PURPLE
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::NONE)
-                        .rounding(egui::Rounding::same(6.0));
-                        if ui
-                            .add(packs_btn)
-                            .on_hover_text(
-                                "Packs & Apps mode: ignores all loose MP3/WAV files. Extracts app/VST ZIPs to APPS\\ and all other non-empty ZIPs to SAMPLEPACKS\\ (nothing enters music genre folders).",
-                            )
-                            .clicked()
-                            && !self.config.pack_and_app_mode
-                        {
-                            self.config.pack_and_app_mode = true;
-                            config_changed = true;
-                        }
-                    });
-
-                if self.config.pack_and_app_mode {
-                    status_pill(ui, "MP3/WAV ignored", ACCENT_PURPLE);
-                }
-
-                if ui
-                    .checkbox(&mut self.config.dry_run, "Dry Run")
-                    .on_hover_text("Preview what would happen without moving or extracting any files")
-                    .changed()
-                {
-                    config_changed = true;
-                }
-
-                if self.config.copy_instead_of_move {
-                    status_pill(ui, "COPY MODE", ACCENT_EMERALD);
-                }
-
-                ui.separator();
-
-                ui.add_enabled_ui(disclaimer_ok, |ui| {
-                    let is_watching = self.config.instant_watch_enabled;
-                    let watch_btn = egui::Button::new(if is_watching {
-                        RichText::new("👁 Auto-Watch: ON")
+            responsive_split_bar(
+                ui,
+                "top_controls_row1",
+                980.0,
+                |ui| {
+                    ui.label(
+                        RichText::new("MuzJetter")
+                            .size(18.0)
                             .strong()
-                            .color(TEXT_ON_ACCENT)
-                    } else {
-                        RichText::new("👁 Auto-Watch: OFF").color(TEXT_MUTED)
-                    })
-                    .fill(if is_watching {
-                        ACCENT_EMERALD
-                    } else {
-                        BG_ELEVATED
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        if is_watching {
-                            ACCENT_EMERALD
-                        } else {
-                            BORDER_SUBTLE
-                        },
-                    ))
-                    .rounding(egui::Rounding::same(6.0));
-                    if ui
-                        .add(watch_btn)
-                        .on_hover_text(
-                            "Instant filesystem watcher: processes new downloads automatically as soon as they finish. Catch-up & fallback sweep options live in Settings.",
-                        )
-                        .clicked()
-                    {
-                        if is_watching {
-                            self.config.instant_watch_enabled = false;
-                            config_changed = true;
-                        } else {
-                            let mut blocked_for_safety = false;
-                            if !self.config.dry_run
-                                && !self.config.copy_instead_of_move
-                                && !self.config.pack_and_app_mode
+                            .color(ACCENT_CYAN),
+                    );
+
+                    ui.separator();
+
+                    let disclaimer_ok =
+                        self.config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION;
+
+                    if is_in_place {
+                        let can_scan_lib =
+                            disclaimer_ok && self.config.output_dir.is_some() && !is_rescanning_db;
+                        let scan_resp = ui.add_enabled_ui(can_scan_lib, |ui| {
+                            let scan_lbl = if is_rescanning_db {
+                                "↻ Scanning Library…"
+                            } else {
+                                "↻ Scan Library"
+                            };
+                            if ui
+                                .button(RichText::new(scan_lbl).strong().color(ACCENT_EMERALD))
+                                .on_hover_text(
+                                    "Read-only scan of your DJ library folder (never moves or renames any files)",
+                                )
+                                .clicked()
                             {
-                                if let Some(ref wdir) = self.config.watch_dir {
-                                    if !is_watch_dir_acknowledged(&self.config, wdir) {
-                                        let report = inspect_watch_folder_safety(
-                                            wdir,
-                                            self.config.output_dir.as_deref(),
-                                        );
-                                        if report.is_risky() {
-                                            self.pending_watch_safety = Some(PendingWatchSafety {
-                                                report,
-                                                target_watch_dir: wdir.clone(),
-                                                start_scan_after: false,
-                                                enable_auto_watch_after: true,
-                                                confirmed_risk: false,
-                                            });
-                                            blocked_for_safety = true;
+                                self.engine.send(EngineCommand::RescanDatabase);
+                            }
+                        });
+                        self.tour_anchors
+                            .record(TourAnchor::ScanAction, scan_resp.response.rect);
+                    } else {
+                        let can_scan = disclaimer_ok
+                            && self.config.watch_dir.is_some()
+                            && self.config.output_dir.is_some()
+                            && !self.is_scanning;
+
+                        let scan_resp = ui.add_enabled_ui(can_scan, |ui| {
+                            if ui
+                                .button(RichText::new("▶ Scan Now").strong().color(ACCENT_EMERALD))
+                                .clicked()
+                            {
+                                let mut blocked_for_safety = false;
+                                if !self.config.dry_run
+                                    && !self.config.copy_instead_of_move
+                                    && !self.config.pack_and_app_mode
+                                {
+                                    if let Some(ref wdir) = self.config.watch_dir {
+                                        if !is_watch_dir_acknowledged(&self.config, wdir) {
+                                            let report = inspect_watch_folder_safety(
+                                                wdir,
+                                                self.config.output_dir.as_deref(),
+                                            );
+                                            if report.is_risky() {
+                                                self.pending_watch_safety = Some(PendingWatchSafety {
+                                                    report,
+                                                    target_watch_dir: wdir.clone(),
+                                                    start_scan_after: true,
+                                                    enable_auto_watch_after: false,
+                                                    confirmed_risk: false,
+                                                });
+                                                blocked_for_safety = true;
+                                            }
                                         }
                                     }
                                 }
+                                if !blocked_for_safety {
+                                    self.engine.send(EngineCommand::ScanNow {
+                                        dry_run_override: None,
+                                    });
+                                }
                             }
-                            if !blocked_for_safety {
-                                self.config.instant_watch_enabled = true;
-                                config_changed = true;
-                            }
-                        }
+                        });
+                        self.tour_anchors
+                            .record(TourAnchor::ScanAction, scan_resp.response.rect);
                     }
-                });
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let is_settings = self.active_tab == ActiveTab::Settings;
-                    if styled_tab_button(ui, is_settings, "⚙ Settings", TEXT_PRIMARY)
-                        .on_hover_text("Open Settings (Watch behavior, audio output, genres, libraries)")
-                        .clicked()
-                    {
-                        self.active_tab = ActiveTab::Settings;
+                    let mode_resp = egui::Frame::none()
+                        .fill(BG_ELEVATED)
+                        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::same(2.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let is_music = !is_in_place && !self.config.pack_and_app_mode;
+                                let music_btn = egui::Button::new(if is_music {
+                                    RichText::new("🎵 Sort Downloads").strong().color(TEXT_ON_ACCENT)
+                                } else {
+                                    RichText::new("🎵 Sort Downloads").color(TEXT_MUTED)
+                                })
+                                .fill(if is_music {
+                                    ACCENT_CYAN
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(egui::Stroke::NONE)
+                                .rounding(egui::Rounding::same(6.0))
+                                .wrap_mode(egui::TextWrapMode::Extend);
+                                if ui
+                                    .add(music_btn)
+                                    .on_hover_text(
+                                        "Downloads Organizer (Music): sorts loose tracks & music ZIPs from Watch Folder into genre folders",
+                                    )
+                                    .clicked()
+                                    && !is_music
+                                {
+                                    self.config.pack_and_app_mode = false;
+                                    if is_in_place {
+                                        if let Some(pid) = self
+                                            .config
+                                            .most_recent_profile_with_mode(LibraryMode::Organizer)
+                                            .map(|p| p.id.clone())
+                                        {
+                                            self.switch_to_profile(&pid);
+                                        } else {
+                                            self.config.library_mode = LibraryMode::Organizer;
+                                            config_changed = true;
+                                        }
+                                    } else {
+                                        config_changed = true;
+                                    }
+                                }
+
+                                let is_packs = !is_in_place && self.config.pack_and_app_mode;
+                                let packs_btn = egui::Button::new(if is_packs {
+                                    RichText::new("📦 Packs & Apps").strong().color(TEXT_ON_ACCENT)
+                                } else {
+                                    RichText::new("📦 Packs & Apps").color(TEXT_MUTED)
+                                })
+                                .fill(if is_packs {
+                                    ACCENT_PURPLE
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(egui::Stroke::NONE)
+                                .rounding(egui::Rounding::same(6.0))
+                                .wrap_mode(egui::TextWrapMode::Extend);
+                                if ui
+                                    .add(packs_btn)
+                                    .on_hover_text(
+                                        "Downloads Organizer (Packs & Apps): extracts app/VST ZIPs to APPS\\ and other ZIPs to SAMPLEPACKS\\",
+                                    )
+                                    .clicked()
+                                    && !is_packs
+                                {
+                                    self.config.pack_and_app_mode = true;
+                                    if is_in_place {
+                                        if let Some(pid) = self
+                                            .config
+                                            .most_recent_profile_with_mode(LibraryMode::Organizer)
+                                            .map(|p| p.id.clone())
+                                        {
+                                            self.switch_to_profile(&pid);
+                                        } else {
+                                            self.config.library_mode = LibraryMode::Organizer;
+                                            config_changed = true;
+                                        }
+                                    } else {
+                                        config_changed = true;
+                                    }
+                                }
+
+                                let dj_btn = egui::Button::new(if is_in_place {
+                                    RichText::new("🎧 DJ Tag-Only").strong().color(TEXT_ON_ACCENT)
+                                } else {
+                                    RichText::new("🎧 DJ Tag-Only").color(TEXT_MUTED)
+                                })
+                                .fill(if is_in_place {
+                                    ACCENT_EMERALD
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(egui::Stroke::NONE)
+                                .rounding(egui::Rounding::same(6.0))
+                                .wrap_mode(egui::TextWrapMode::Extend);
+                                if ui
+                                    .add(dj_btn)
+                                    .on_hover_text(
+                                        "DJ Tag-Only Mode: scan an existing Rekordbox/Serato/Traktor folder and edit genres/tags IN PLACE (never moves files)",
+                                    )
+                                    .clicked()
+                                    && !is_in_place
+                                {
+                                    self.enter_dj_tag_only_mode();
+                                }
+                            });
+                        });
+                    self.tour_anchors
+                        .record(TourAnchor::ModeSwitcher, mode_resp.response.rect);
+
+                    if is_in_place {
+                        status_pill(ui, "🔒 Files Never Moved", ACCENT_EMERALD);
+                    } else {
+                        if self.config.pack_and_app_mode {
+                            status_pill(ui, "MP3/WAV ignored", ACCENT_PURPLE);
+                        }
+
+                        if ui
+                            .checkbox(&mut self.config.dry_run, "Dry Run")
+                            .on_hover_text(
+                                "Preview what would happen without moving or extracting any files",
+                            )
+                            .changed()
+                        {
+                            config_changed = true;
+                        }
+
+                        if self.config.copy_instead_of_move {
+                            status_pill(ui, "COPY MODE", ACCENT_EMERALD);
+                        }
+
+                        ui.separator();
+
+                        let watch_area = ui.add_enabled_ui(disclaimer_ok, |ui| {
+                            let is_watching = self.config.instant_watch_enabled;
+                            let watch_btn = egui::Button::new(if is_watching {
+                                RichText::new("👁 Auto-Watch: ON")
+                                    .strong()
+                                    .color(TEXT_ON_ACCENT)
+                            } else {
+                                RichText::new("👁 Auto-Watch: OFF").color(TEXT_MUTED)
+                            })
+                            .fill(if is_watching {
+                                ACCENT_EMERALD
+                            } else {
+                                BG_ELEVATED
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if is_watching {
+                                    ACCENT_EMERALD
+                                } else {
+                                    BORDER_SUBTLE
+                                },
+                            ))
+                            .rounding(egui::Rounding::same(6.0))
+                            .wrap_mode(egui::TextWrapMode::Extend);
+                            if ui
+                                .add(watch_btn)
+                                .on_hover_text(
+                                    "Instant filesystem watcher: processes new downloads automatically as soon as they finish. Catch-up & fallback sweep options live in Settings.",
+                                )
+                                .clicked()
+                            {
+                                if is_watching {
+                                    self.config.instant_watch_enabled = false;
+                                    config_changed = true;
+                                } else {
+                                    let mut blocked_for_safety = false;
+                                    if !self.config.dry_run
+                                        && !self.config.copy_instead_of_move
+                                        && !self.config.pack_and_app_mode
+                                    {
+                                        if let Some(ref wdir) = self.config.watch_dir {
+                                            if !is_watch_dir_acknowledged(&self.config, wdir) {
+                                                let report = inspect_watch_folder_safety(
+                                                    wdir,
+                                                    self.config.output_dir.as_deref(),
+                                                );
+                                                if report.is_risky() {
+                                                    self.pending_watch_safety =
+                                                        Some(PendingWatchSafety {
+                                                            report,
+                                                            target_watch_dir: wdir.clone(),
+                                                            start_scan_after: false,
+                                                            enable_auto_watch_after: true,
+                                                            confirmed_risk: false,
+                                                        });
+                                                    blocked_for_safety = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !blocked_for_safety {
+                                        self.config.instant_watch_enabled = true;
+                                        config_changed = true;
+                                    }
+                                }
+                            }
+                        });
+                        self.tour_anchors
+                            .record(TourAnchor::AutoWatch, watch_area.response.rect);
                     }
-                    if let Some(ref txt) = self.last_summary_text {
+                },
+                |ui| {
+                    if let Some(ref txt) = summary_opt {
                         ui.label(RichText::new(txt).size(12.0).color(TEXT_MUTED));
                     }
-                });
-            });
+                    if let Some(ref ver) = update_badge_ver {
+                        let upd_btn = egui::Button::new(
+                            RichText::new(format!("⬆ Update v{ver}"))
+                                .size(11.5)
+                                .strong()
+                                .color(TEXT_ON_ACCENT),
+                        )
+                        .fill(ACCENT_EMERALD)
+                        .rounding(egui::Rounding::same(12.0))
+                        .wrap_mode(egui::TextWrapMode::Extend);
+                        if ui
+                            .add(upd_btn)
+                            .on_hover_text("A new MuzJetter release is ready to install")
+                            .clicked()
+                        {
+                            update_badge_clicked = true;
+                        }
+                    }
+                    let h_resp =
+                        styled_tab_button(ui, help_is_open, "❓ Help", ACCENT_CYAN).on_hover_text(
+                            "Open Context-Aware Help, Guided Tours & PDF Manual (F1)",
+                        );
+                    if h_resp.clicked() {
+                        help_clicked = true;
+                    }
+                    help_rect = Some(h_resp.rect);
+                    if styled_tab_button(ui, is_settings_tab, "⚙ Settings", TEXT_PRIMARY)
+                        .on_hover_text(
+                            "Open Settings (Watch behavior, audio output, genres, libraries)",
+                        )
+                        .clicked()
+                    {
+                        settings_clicked = true;
+                    }
+                },
+            );
+
+            if let Some(rect) = help_rect {
+                self.tour_anchors.record(TourAnchor::HelpButton, rect);
+            }
+            if update_badge_clicked {
+                self.update_modal_open = true;
+            }
+            if help_clicked {
+                self.help_state.open = !self.help_state.open;
+            }
+            if settings_clicked {
+                self.active_tab = ActiveTab::Settings;
+            }
 
             ui.add_space(6.0);
 
             // Row 2: Folder Pickers + Quick Library Switcher
+            let folder_row_resp = ui.vertical(|ui| {
+            if is_in_place {
+                ui.add_enabled_ui(!is_rescanning_db, |ui| {
+                    let mut picked_lib = self.config.output_dir.clone();
+                    if folder_picker_row(ui, "DJ Library Folder (In-Place):", &mut picked_lib) {
+                        if let Some(new_dir) = picked_lib {
+                            let is_same = self
+                                .config
+                                .output_dir
+                                .as_deref()
+                                .is_some_and(|cur| normalize_db_path(cur) == normalize_db_path(&new_dir));
+                            if !is_same {
+                                self.switch_to_library_for_output_with_mode(
+                                    &new_dir,
+                                    LibraryMode::InPlaceTagger,
+                                    false,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                });
+                if self.config.library_profiles.len() >= 2 {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Active Library:").size(11.5).color(TEXT_MUTED));
+                        let active_name = self
+                            .config
+                            .library_profiles
+                            .iter()
+                            .find(|p| p.id == self.config.active_library_id)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| "Default Library".to_string());
+                        let mut switch_target: Option<String> = None;
+                        egui::ComboBox::from_id_salt("quick_library_switcher_inplace")
+                            .selected_text(format!("🎧 {active_name} [Tag-Only]"))
+                            .width(260.0)
+                            .show_ui(ui, |ui| {
+                                for p in &self.config.library_profiles {
+                                    let selected = p.id == self.config.active_library_id;
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            format!(
+                                                "{} [{}]  ({})",
+                                                p.name,
+                                                p.mode.label(),
+                                                p.output_dir.display()
+                                            ),
+                                        )
+                                        .clicked()
+                                        && !selected
+                                    {
+                                        switch_target = Some(p.id.clone());
+                                    }
+                                }
+                            });
+                        if let Some(pid) = switch_target {
+                            self.switch_to_profile(&pid);
+                        }
+                    });
+                }
+            } else {
             ui.columns(2, |cols| {
                 let mut picked_watch = self.config.watch_dir.clone();
                 if folder_picker_row(&mut cols[0], "Watch Folder (Downloads):", &mut picked_watch) {
@@ -772,7 +1106,12 @@ impl MuzJetterApp {
                                         if ui
                                             .selectable_label(
                                                 selected,
-                                                format!("{}  ({})", p.name, p.output_dir.display()),
+                                                format!(
+                                                    "{} [{}]  ({})",
+                                                    p.name,
+                                                    p.mode.label(),
+                                                    p.output_dir.display()
+                                                ),
                                             )
                                             .clicked()
                                             && !selected
@@ -788,6 +1127,10 @@ impl MuzJetterApp {
                     }
                 });
             });
+            }
+            });
+            self.tour_anchors
+                .record(TourAnchor::FolderPickers, folder_row_resp.response.rect);
         });
 
         if config_changed {
@@ -835,7 +1178,10 @@ impl MuzJetterApp {
 
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            let has_right_alerts = self.audio.is_muted()
+                || !self.pending_zips.is_empty()
+                || !self.ambiguous_zips.is_empty();
+            let render_left = |ui: &mut Ui| {
                 // 1. Pulsing New Files Detected badge
                 if show_new_files {
                     let t = ui.input(|i| i.time);
@@ -875,7 +1221,12 @@ impl MuzJetterApp {
 
                 // 2. Disk Space Health Gauges
                 if let Some(ref d) = self.output_disk {
-                    render_disk_gauge(ui, "Output Drive", d);
+                    let lbl = if self.config.is_in_place_mode() {
+                        "Library Drive"
+                    } else {
+                        "Output Drive"
+                    };
+                    render_disk_gauge(ui, lbl, d);
                 }
                 if let Some(ref wd) = self.watch_disk {
                     let same_drive = self
@@ -887,56 +1238,67 @@ impl MuzJetterApp {
                         render_disk_gauge(ui, "Watch Drive", wd);
                     }
                 }
+            };
 
-                // 3. Mute Indicator & Ambiguous / Pending ZIP Cleanup Alert Pills
-                if self.audio.is_muted()
-                    || !self.pending_zips.is_empty()
-                    || !self.ambiguous_zips.is_empty()
-                {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !self.pending_zips.is_empty()
-                            && ui
-                                .button(
-                                    RichText::new(format!(
-                                        "📦 {} ZIP(s) verified - Review & Delete",
-                                        self.pending_zips.len()
-                                    ))
+            if has_right_alerts {
+                let is_muted = self.audio.is_muted();
+                let pending_count = self.pending_zips.len();
+                let ambiguous_count = self.ambiguous_zips.len();
+                let mut open_zip_tab = false;
+                let mut toggle_mute = false;
+
+                responsive_split_bar(ui, "telemetry_strip", 760.0, render_left, |ui| {
+                    if is_muted
+                        && ui
+                            .button(
+                                RichText::new("🔇 Muted (M)")
                                     .strong()
                                     .color(ACCENT_AMBER),
-                                )
-                                .clicked()
-                        {
-                            self.active_tab = ActiveTab::ZipCleanup;
-                        }
-                        if !self.ambiguous_zips.is_empty()
-                            && ui
-                                .button(
-                                    RichText::new(format!(
-                                        "❓ {} ZIP(s) need classification",
-                                        self.ambiguous_zips.len()
-                                    ))
-                                    .strong()
-                                    .color(ACCENT_RED),
-                                )
-                                .clicked()
-                        {
-                            self.active_tab = ActiveTab::ZipCleanup;
-                        }
-                        if self.audio.is_muted()
-                            && ui
-                                .button(
-                                    RichText::new("🔇 Muted (M)")
-                                        .strong()
-                                        .color(ACCENT_AMBER),
-                                )
-                                .on_hover_text("Click or press M to unmute preview audio")
-                                .clicked()
-                        {
-                            self.audio.toggle_mute();
-                        }
-                    });
+                            )
+                            .on_hover_text("Click or press M to unmute preview audio")
+                            .clicked()
+                    {
+                        toggle_mute = true;
+                    }
+                    if ambiguous_count > 0
+                        && ui
+                            .button(
+                                RichText::new(format!(
+                                    "❓ {} ZIP(s) need classification",
+                                    ambiguous_count
+                                ))
+                                .strong()
+                                .color(ACCENT_RED),
+                            )
+                            .clicked()
+                    {
+                        open_zip_tab = true;
+                    }
+                    if pending_count > 0
+                        && ui
+                            .button(
+                                RichText::new(format!(
+                                    "📦 {} ZIP(s) verified - Review & Delete",
+                                    pending_count
+                                ))
+                                .strong()
+                                .color(ACCENT_AMBER),
+                            )
+                            .clicked()
+                    {
+                        open_zip_tab = true;
+                    }
+                });
+
+                if toggle_mute {
+                    self.audio.toggle_mute();
                 }
-            });
+                if open_zip_tab {
+                    self.active_tab = ActiveTab::ZipCleanup;
+                }
+            } else {
+                toolbar_wrapped(ui, render_left);
+            }
 
             if let Some(ref warn_msg) = self.low_disk_pause_msg {
                 ui.add_space(4.0);
@@ -956,23 +1318,28 @@ impl MuzJetterApp {
     }
 
     fn render_nav_tabs(&mut self, ui: &mut Ui) {
+        if self.config.is_in_place_mode() && self.active_tab == ActiveTab::ZipCleanup {
+            self.active_tab = ActiveTab::Library;
+        }
         ui.add_space(6.0);
-        egui::Frame::none()
+        let nav_resp = egui::Frame::none()
             .fill(BG_SURFACE)
             .inner_margin(egui::Margin::symmetric(10.0, 6.0))
             .rounding(egui::Rounding::same(8.0))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                toolbar_wrapped(ui, |ui| {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Dashboard, "Dashboard");
                     tab_btn(ui, &mut self.active_tab, ActiveTab::Library, "LIBRARY");
 
-                    let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
-                    let zip_label = if zip_badge_count == 0 {
-                        "ZIP Cleanup".to_string()
-                    } else {
-                        format!("ZIP Cleanup ({zip_badge_count})")
-                    };
-                    tab_btn(ui, &mut self.active_tab, ActiveTab::ZipCleanup, &zip_label);
+                    if !self.config.is_in_place_mode() {
+                        let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
+                        let zip_label = if zip_badge_count == 0 {
+                            "ZIP Cleanup".to_string()
+                        } else {
+                            format!("ZIP Cleanup ({zip_badge_count})")
+                        };
+                        tab_btn(ui, &mut self.active_tab, ActiveTab::ZipCleanup, &zip_label);
+                    }
 
                     let regene_label = if self.regene_counts.pending > 0 {
                         format!("Re-genre Lab ({})", self.regene_counts.pending)
@@ -989,7 +1356,385 @@ impl MuzJetterApp {
                     tab_btn(ui, &mut self.active_tab, ActiveTab::AiDetector, &ai_label);
                 });
             });
+        self.tour_anchors
+            .record(TourAnchor::NavTabs, nav_resp.response.rect);
         ui.add_space(8.0);
+    }
+
+    fn render_onnx_setup_modal(&mut self, ctx: &egui::Context) {
+        if !self.onnx_setup_modal_open {
+            return;
+        }
+
+        let both_ready = self.regene_model_installed && self.ai_model_installed;
+        let models_dir = AppConfig::data_dir().join("models");
+        let active_dl_task = self
+            .tasks
+            .get(&task_kind_key(TaskKind::DownloadingModel))
+            .or_else(|| self.tasks.get(&task_kind_key(TaskKind::DownloadingAiModel)))
+            .cloned();
+
+        egui::Window::new("🌐 One-Time Setup: Offline AI Analysis Models")
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([580.0, 0.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "MuzJetter uses two local ONNX neural models for audio genre classification and AI-generated track detection:",
+                    )
+                    .size(13.0)
+                    .color(TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("• Discogs-EffNet400 Genre Classifier (~18 MB)")
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            status_pill(
+                                ui,
+                                if self.regene_model_installed {
+                                    "✓ Installed"
+                                } else {
+                                    "Needs Download"
+                                },
+                                if self.regene_model_installed {
+                                    ACCENT_EMERALD
+                                } else {
+                                    ACCENT_AMBER
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("• Fakeprint AI-Music Detector (~15 KB)")
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            status_pill(
+                                ui,
+                                if self.ai_model_installed {
+                                    "✓ Installed"
+                                } else {
+                                    "Needs Download"
+                                },
+                                if self.ai_model_installed {
+                                    ACCENT_EMERALD
+                                } else {
+                                    ACCENT_AMBER
+                                },
+                            );
+                        });
+                    });
+
+                ui.add_space(6.0);
+
+                // Firewall Notice Card
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, ACCENT_AMBER))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("🛡 Firewall Notice (One-Time Network Action)")
+                                .strong()
+                                .size(13.0)
+                                .color(ACCENT_AMBER),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(
+                                "When you click Download below, MuzJetter needs brief internet access to download these two ONNX files from Essentia / Hugging Face. If Windows Defender Firewall or a third-party firewall prompts you, please allow muzjetter.exe for this one-time download.",
+                            )
+                            .size(12.2)
+                            .color(TEXT_PRIMARY),
+                        );
+                    });
+
+                ui.add_space(6.0);
+
+                // 100% Offline Guarantee Card
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, ACCENT_EMERALD))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("🔒 Runs 100% Offline Forever Afterward")
+                                .strong()
+                                .size(13.0)
+                                .color(ACCENT_EMERALD),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Once downloaded, both ONNX models are stored locally at {} and execute completely offline on your PC. Your music files are never uploaded anywhere, and the app can be used completely offline from then on.",
+                                models_dir.display()
+                            ))
+                            .size(12.2)
+                            .color(TEXT_PRIMARY),
+                        );
+                    });
+
+                if self.onnx_setup_downloading {
+                    ui.add_space(8.0);
+                    if let Some(task) = active_dl_task {
+                        ui.label(
+                            RichText::new(format!("{}: {}", task.kind.label(), task.current_item))
+                                .size(12.0)
+                                .color(ACCENT_CYAN),
+                        );
+                        if task.total > 0 {
+                            let frac = task.fraction();
+                            ui.add(
+                                ProgressBar::new(frac)
+                                    .text(format!("{:.0}% - {}", frac * 100.0, task.detail))
+                                    .desired_height(15.0),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new(&task.detail).size(12.0).color(TEXT_MUTED));
+                            });
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Starting ONNX model download…")
+                                    .size(12.0)
+                                    .color(ACCENT_CYAN),
+                            );
+                        });
+                    }
+                }
+
+                if let Some(ref err_msg) = self.onnx_setup_error {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(56, 22, 27))
+                        .stroke(egui::Stroke::new(1.0_f32, ACCENT_RED))
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(err_msg).size(12.0).color(ACCENT_RED));
+                        });
+                }
+
+                ui.add_space(10.0);
+                toolbar_wrapped(ui, |ui| {
+                    if both_ready {
+                        if ui
+                            .button(
+                                RichText::new("✓ Continue")
+                                    .strong()
+                                    .color(TEXT_ON_ACCENT),
+                            )
+                            .clicked()
+                        {
+                            self.config.onnx_setup_prompt_dismissed = true;
+                            self.onnx_setup_modal_open = false;
+                            self.onnx_setup_error = None;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                    } else if self.onnx_setup_downloading {
+                        if ui.button("Continue in Background").clicked() {
+                            self.config.onnx_setup_prompt_dismissed = true;
+                            self.onnx_setup_modal_open = false;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                        if ui
+                            .button(RichText::new("Cancel").color(ACCENT_RED))
+                            .clicked()
+                        {
+                            self.engine.send(EngineCommand::CancelCurrentPass);
+                        }
+                    } else {
+                        let dl_lbl = if self.onnx_setup_error.is_some() {
+                            "↻ Retry Download (~18 MB)"
+                        } else {
+                            "⬇ Download Both Models Now (~18 MB)"
+                        };
+                        if ui
+                            .button(RichText::new(dl_lbl).strong().color(ACCENT_EMERALD))
+                            .clicked()
+                        {
+                            self.onnx_setup_error = None;
+                            self.onnx_setup_downloading = true;
+                            self.engine.send(EngineCommand::DownloadAllModels);
+                        }
+                        if ui
+                            .button("Skip for Now")
+                            .on_hover_text(
+                                "You can still organize files offline now and download the ONNX models later from Re-genre Lab, AI Detector, or Settings.",
+                            )
+                            .clicked()
+                        {
+                            self.config.onnx_setup_prompt_dismissed = true;
+                            self.onnx_setup_modal_open = false;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                    }
+                });
+            });
+    }
+
+    fn render_update_modal(&mut self, ctx: &egui::Context) {
+        if !self.update_modal_open {
+            return;
+        }
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+
+        let active_dl_task = self
+            .tasks
+            .get(&task_kind_key(TaskKind::DownloadingUpdate))
+            .cloned();
+
+        egui::Window::new(format!("🚀 MuzJetter Update Available ({})", info.tag_name))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([560.0, 0.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    status_pill(
+                        ui,
+                        &format!("Current: v{}", info.current_version),
+                        TEXT_MUTED,
+                    );
+                    ui.label(RichText::new("->").strong().color(TEXT_MUTED));
+                    status_pill(ui, &format!("Latest: v{}", info.latest_version), ACCENT_EMERALD);
+                    if info.exe_size_bytes > 0 {
+                        status_pill(ui, &format_bytes(info.exe_size_bytes), ACCENT_CYAN);
+                    }
+                    if info.sha256sums_url.is_some() {
+                        status_pill(ui, "SHA-256 Verified", ACCENT_CYAN);
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Release Notes:")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                egui::Frame::none()
+                    .fill(BG_ELEVATED)
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("update_release_notes_scroll")
+                            .max_height(180.0)
+                            .show(ui, |ui| {
+                                let notes = if info.release_notes.is_empty() {
+                                    "See GitHub Releases for full changelog details."
+                                } else {
+                                    &info.release_notes
+                                };
+                                ui.label(RichText::new(notes).size(12.0).color(TEXT_PRIMARY));
+                            });
+                    });
+
+                if self.update_installing {
+                    ui.add_space(8.0);
+                    if let Some(task) = active_dl_task {
+                        if task.total > 0 {
+                            let frac = task.fraction();
+                            ui.add(
+                                ProgressBar::new(frac)
+                                    .text(format!("{:.0}% - {}", frac * 100.0, task.detail))
+                                    .desired_height(15.0),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new(&task.detail).size(12.0).color(TEXT_MUTED));
+                            });
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Downloading and verifying SHA-256 checksum…")
+                                    .size(12.0)
+                                    .color(ACCENT_CYAN),
+                            );
+                        });
+                    }
+                }
+
+                if let Some(ref err_msg) = self.update_error_msg {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(56, 22, 27))
+                        .stroke(egui::Stroke::new(1.0_f32, ACCENT_RED))
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(err_msg).size(12.0).color(ACCENT_RED));
+                        });
+                }
+
+                ui.add_space(10.0);
+                toolbar_wrapped(ui, |ui| {
+                    ui.add_enabled_ui(!self.update_installing, |ui| {
+                        if ui
+                            .button(
+                                RichText::new("⬇ Download & Install Update (Restarts App)")
+                                    .strong()
+                                    .color(ACCENT_EMERALD),
+                            )
+                            .clicked()
+                        {
+                            self.update_error_msg = None;
+                            self.update_installing = true;
+                            self.engine.send(EngineCommand::InstallUpdate(info.clone()));
+                        }
+                    });
+                    if self.update_installing
+                        && ui
+                            .button(RichText::new("Cancel").color(ACCENT_RED))
+                            .clicked()
+                    {
+                        self.engine.send(EngineCommand::CancelCurrentPass);
+                    }
+                    ui.add_enabled_ui(!self.update_installing, |ui| {
+                        if ui.button("Later").clicked() {
+                            self.update_modal_open = false;
+                        }
+                        if ui.button("Skip This Version").clicked() {
+                            self.config.skipped_update_version = Some(info.latest_version.clone());
+                            self.update_modal_open = false;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                    });
+                    if ui.button("🌐 View on GitHub").clicked() {
+                        open_uri_or_path(&info.release_url);
+                    }
+                });
+            });
     }
 
     fn render_first_run_disclaimer_modal(&mut self, ctx: &egui::Context) {
@@ -1019,19 +1764,19 @@ impl MuzJetterApp {
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("• Designed strictly as an incoming Downloads staging & genre-sorting tool, not for managing an already-indexed DJ library.")
+                            RichText::new("• Downloads Organizer Mode (default): sorts incoming downloads from your Watch Folder into <Output>\\MUSIC\\<Genre>\\. Pointing Organizer Mode at an existing DJ library will relocate files.")
                                 .size(12.5)
                                 .color(TEXT_PRIMARY),
                         );
                         ui.add_space(3.0);
                         ui.label(
-                            RichText::new("• By default, loose audio tracks are MOVED out of your Watch Folder into <Output Folder>\\<Genre>\\. Pointing it at an existing music library will relocate your files and require re-finding/relocating missing tracks in Rekordbox, Serato, Traktor, etc.")
+                            RichText::new("• DJ Tag-Only Mode (🎧): designed for existing Rekordbox / Serato / Traktor folders. Scans read-only and updates Genre / ID3 tags IN PLACE without ever moving or renaming files.")
                                 .size(12.5)
-                                .color(ACCENT_RED),
+                                .color(ACCENT_EMERALD),
                         );
                         ui.add_space(3.0);
                         ui.label(
-                            RichText::new("• Want zero changes to your source files? Enable Copy Mode below (keeps originals untouched) or use Dry Run to preview safely first. Always keep backups of important libraries.")
+                            RichText::new("• Need non-destructive downloads sorting too? Enable Copy Mode below or use Dry Run to preview safely first.")
                                 .size(12.5)
                                 .color(TEXT_MUTED),
                         );
@@ -1040,29 +1785,57 @@ impl MuzJetterApp {
                 ui.add_space(8.0);
                 ui.checkbox(
                     &mut self.disclaimer_start_copy_mode,
-                    "Enable Copy Mode (non-destructive: copy loose tracks instead of moving originals)",
+                    "Enable Copy Mode in Organizer (non-destructive: copy loose tracks instead of moving originals)",
+                );
+                ui.checkbox(
+                    &mut self.disclaimer_start_tour,
+                    "Start 60-second interactive guided tour after continuing (highlights controls live)",
                 );
                 ui.checkbox(
                     &mut self.disclaimer_checked,
-                    "I understand that MuzJetter moves files out of the Watch Folder by default, can break existing DJ software links if pointed at an indexed library, and I use this app at my own risk.",
+                    "I understand how Move Mode vs DJ Tag-Only Mode works, and I use this app at my own risk.",
                 );
 
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(self.disclaimer_checked, |ui| {
                         if ui
                             .button(
                                 RichText::new("I Understand - Accept & Continue")
                                     .strong()
-                                    .color(ACCENT_EMERALD),
+                                    .color(ACCENT_CYAN),
                             )
                             .clicked()
                         {
                             self.config.disclaimer_accepted_version = CURRENT_DISCLAIMER_VERSION;
                             self.config.copy_instead_of_move = self.disclaimer_start_copy_mode;
                             self.force_show_disclaimer = false;
+                            if self.disclaimer_start_tour {
+                                self.help_state.active_tour = Some(ActiveTour {
+                                    track: TourTrack::DownloadsOrganizer,
+                                    step: 0,
+                                });
+                            }
                             self.engine
                                 .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                        if ui
+                            .button(
+                                RichText::new("🎧 Start in DJ Tag-Only Mode (Never Moves Files)")
+                                    .strong()
+                                    .color(ACCENT_EMERALD),
+                            )
+                            .clicked()
+                        {
+                            self.config.disclaimer_accepted_version = CURRENT_DISCLAIMER_VERSION;
+                            self.force_show_disclaimer = false;
+                            self.enter_dj_tag_only_mode();
+                            if self.disclaimer_start_tour {
+                                self.help_state.active_tour = Some(ActiveTour {
+                                    track: TourTrack::DjTagOnly,
+                                    step: 0,
+                                });
+                            }
                         }
                     });
                     if !needs_accept && ui.button("Close").clicked() {
@@ -1146,10 +1919,24 @@ impl MuzJetterApp {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button(
-                            RichText::new("Cancel & Pick Another Folder (Recommended)")
+                            RichText::new("🎧 Open in DJ Tag-Only Mode (Recommended - Never Moves Files)")
                                 .strong()
                                 .color(ACCENT_EMERALD),
                         )
+                        .clicked()
+                    {
+                        self.switch_to_library_for_output_with_mode(
+                            &pending.target_watch_dir,
+                            LibraryMode::InPlaceTagger,
+                            false,
+                            true,
+                        );
+                        self.active_tab = ActiveTab::Library;
+                        keep_open = false;
+                    }
+
+                    if ui
+                        .button(RichText::new("Cancel & Pick Another Folder").color(TEXT_PRIMARY))
                         .clicked()
                     {
                         keep_open = false;
@@ -1255,11 +2042,31 @@ impl MuzJetterApp {
         reset_db: bool,
         rescan_after: bool,
     ) {
+        self.switch_to_library_for_output_with_mode(
+            output_dir,
+            LibraryMode::Organizer,
+            reset_db,
+            rescan_after,
+        );
+    }
+
+    fn switch_to_library_for_output_with_mode(
+        &mut self,
+        output_dir: &Path,
+        mode: LibraryMode,
+        reset_db: bool,
+        rescan_after: bool,
+    ) {
         self.audio.stop();
         self.clear_view_selections();
-        let profile = self.config.activate_profile_for_output_dir(output_dir);
+        let profile = self
+            .config
+            .activate_profile_for_output_dir_with_mode(output_dir, mode);
         let db_path = AppConfig::db_path_for_profile(&profile);
-        self.last_summary_text = Some(format!("Library: {}", profile.name));
+        self.last_summary_text = Some(format!("Library: {} ({})", profile.name, profile.mode.label()));
+        if mode.is_in_place() && self.active_tab == ActiveTab::ZipCleanup {
+            self.active_tab = ActiveTab::Library;
+        }
         self.engine.send(EngineCommand::SwitchLibrary {
             new_config: self.config.clone(),
             db_path,
@@ -1268,17 +2075,55 @@ impl MuzJetterApp {
         });
     }
 
-    fn switch_to_profile(&mut self, profile_id: &str) {
-        let Some(target_dir) = self
+    fn enter_dj_tag_only_mode(&mut self) {
+        if let Some(pid) = self
             .config
-            .library_profiles
-            .iter()
-            .find(|p| p.id == profile_id)
-            .map(|p| p.output_dir.clone())
-        else {
+            .most_recent_profile_with_mode(LibraryMode::InPlaceTagger)
+            .map(|p| p.id.clone())
+        {
+            self.switch_to_profile(&pid);
+            self.active_tab = ActiveTab::Library;
+            return;
+        }
+
+        if let Some(picked) = rfd::FileDialog::new()
+            .set_title("Select DJ Music Library Folder (Tag-Only - Files Never Moved)")
+            .pick_folder()
+        {
+            self.switch_to_library_for_output_with_mode(
+                &picked,
+                LibraryMode::InPlaceTagger,
+                false,
+                true,
+            );
+            self.active_tab = ActiveTab::Library;
+        } else {
+            self.config.library_mode = LibraryMode::InPlaceTagger;
+            self.engine
+                .send(EngineCommand::UpdateConfig(self.config.clone()));
+            if self.active_tab == ActiveTab::ZipCleanup {
+                self.active_tab = ActiveTab::Dashboard;
+            }
+        }
+    }
+
+    fn switch_to_profile(&mut self, profile_id: &str) {
+        self.audio.stop();
+        self.clear_view_selections();
+        let Some(profile) = self.config.activate_profile_by_id(profile_id) else {
             return;
         };
-        self.switch_to_library_for_output(&target_dir, false, true);
+        let db_path = AppConfig::db_path_for_profile(&profile);
+        self.last_summary_text = Some(format!("Library: {} ({})", profile.name, profile.mode.label()));
+        if profile.mode.is_in_place() && self.active_tab == ActiveTab::ZipCleanup {
+            self.active_tab = ActiveTab::Library;
+        }
+        self.engine.send(EngineCommand::SwitchLibrary {
+            new_config: self.config.clone(),
+            db_path,
+            reset_db: false,
+            rescan_after: true,
+        });
     }
 
     fn render_output_switch_modal(&mut self, ctx: &egui::Context) {
@@ -1425,11 +2270,66 @@ impl eframe::App for MuzJetterApp {
             self.theme_applied = true;
         }
 
+        self.tour_anchors.clear();
+
+        let disclaimer_open = self.config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION
+            || self.force_show_disclaimer;
+
+        if !self.onnx_setup_modal_open
+            && !disclaimer_open
+            && !self.update_modal_open
+            && ctx.input(|i| i.key_pressed(egui::Key::F1))
+        {
+            self.help_state.open = !self.help_state.open;
+        }
+
+        // Sync active tab to the current interactive tour step if specified.
+        if let Some(tour) = self.help_state.active_tour {
+            let steps = tour.track.steps();
+            if let Some(step) = steps.get(tour.step) {
+                if let Some(target_tab) = step.target_tab {
+                    if target_tab != ActiveTab::ZipCleanup || !self.config.is_in_place_mode() {
+                        self.active_tab = target_tab;
+                    }
+                }
+            }
+        }
+
         self.audio.poll();
         if let Some(err) = self.audio.take_error() {
             self.last_error = Some(err);
         }
         self.pump_engine_events();
+
+        if let Some(exe_path) = self.pending_restart_exe.take() {
+            self.audio.stop();
+            self.engine.shutdown(Duration::from_secs(2));
+            let _ = std::process::Command::new(&exe_path).spawn();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        if !self.startup_update_check_sent && !self.onnx_setup_modal_open && !disclaimer_open {
+            self.startup_update_check_sent = true;
+            if self.config.check_updates_on_startup {
+                self.checking_for_updates = true;
+                self.engine
+                    .send(EngineCommand::CheckForUpdates { manual: false });
+            }
+        }
+
+        let help_action =
+            render_help_drawer(ctx, self.active_tab, &self.config, &mut self.help_state);
+        match help_action {
+            HelpAction::None => {}
+            HelpAction::StartTour(track) => {
+                self.help_state.active_tour = Some(ActiveTour { track, step: 0 });
+            }
+            HelpAction::CloseDrawer => {
+                self.help_state.open = false;
+            }
+            HelpAction::MarkTourFinished => {}
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             self.render_top_controls(ui);
@@ -1440,17 +2340,23 @@ impl eframe::App for MuzJetterApp {
 
             match self.active_tab {
                 ActiveTab::Dashboard => {
-                    let action = render_dashboard(
-                        ui,
-                        &self.config,
-                        &self.stats,
-                        &self.genres,
-                        self.legacy_root_genre_count,
-                        self.errored_zip_count,
-                        &self.activity,
-                        &mut self.activity_filter,
-                        &self.engine,
-                    );
+                    let dash_scope = ui.scope(|ui| {
+                        render_dashboard(
+                            ui,
+                            &self.config,
+                            &self.stats,
+                            &self.genres,
+                            self.legacy_root_genre_count,
+                            self.errored_zip_count,
+                            self.regene_counts.pending,
+                            &self.activity,
+                            &mut self.activity_filter,
+                            &self.engine,
+                        )
+                    });
+                    self.tour_anchors
+                        .record(TourAnchor::DashboardContent, dash_scope.response.rect);
+                    let action = dash_scope.inner;
                     match action {
                         DashboardAction::None => {}
                         DashboardAction::OpenGenresInLibrary(genres) => {
@@ -1469,6 +2375,9 @@ impl eframe::App for MuzJetterApp {
                         }
                         DashboardAction::OpenZipCleanup => {
                             self.active_tab = ActiveTab::ZipCleanup;
+                        }
+                        DashboardAction::OpenReGenre => {
+                            self.active_tab = ActiveTab::ReGenre;
                         }
                         DashboardAction::OpenReGenreForGenre(genre) => {
                             self.regene_state.scope = ReGenreScope::Genre(genre);
@@ -1494,14 +2403,18 @@ impl eframe::App for MuzJetterApp {
                     }
                 }
                 ActiveTab::ZipCleanup => {
-                    render_zip_cleanup(
-                        ui,
-                        &self.config,
-                        &self.ambiguous_zips,
-                        &self.pending_zips,
-                        &mut self.zip_state,
-                        &self.engine,
-                    );
+                    let zip_scope = ui.scope(|ui| {
+                        render_zip_cleanup(
+                            ui,
+                            &self.config,
+                            &self.ambiguous_zips,
+                            &self.pending_zips,
+                            &mut self.zip_state,
+                            &self.engine,
+                        );
+                    });
+                    self.tour_anchors
+                        .record(TourAnchor::ZipCleanupArea, zip_scope.response.rect);
                 }
                 ActiveTab::Library => {
                     let is_rescanning_db = self
@@ -1514,12 +2427,21 @@ impl eframe::App for MuzJetterApp {
                     let mut panel_cfg_changed = false;
                     let mut reload_playlists = false;
 
-                    if panel_was_open {
+                    let screen_w = ctx.screen_rect().width();
+                    let suspend_playlist_for_help =
+                        self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
+                    let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
+
+                    if show_playlist_panel {
+                        let avail_w = ui.available_width();
+                        let max_w = (avail_w - 460.0).clamp(240.0, 480.0);
+                        let min_w = 240.0_f32.min(max_w);
+                        let default_w = 330.0_f32.min(max_w);
                         egui::SidePanel::right("library_playlist_panel")
                             .resizable(true)
-                            .default_width(350.0)
-                            .min_width(280.0)
-                            .max_width(540.0)
+                            .default_width(default_w)
+                            .min_width(min_w)
+                            .max_width(max_w)
                             .show_inside(ui, |ui| {
                                 let p_out = render_playlist_panel(
                                     ui,
@@ -1538,8 +2460,8 @@ impl eframe::App for MuzJetterApp {
                     }
 
                     let active_set_name = self.playlist_state.active_name.clone();
-                    let outcome = if panel_was_open {
-                        egui::CentralPanel::default()
+                    let outcome = if show_playlist_panel {
+                        let cp_resp = egui::CentralPanel::default()
                             .frame(egui::Frame::none())
                             .show_inside(ui, |ui| {
                                 render_library(
@@ -1550,30 +2472,49 @@ impl eframe::App for MuzJetterApp {
                                     &self.ai_badges,
                                     is_rescanning_db,
                                     &active_set_name,
+                                    show_playlist_panel,
                                     &mut self.library_state,
                                     &mut self.audio,
                                     &self.engine,
                                 )
-                            })
-                            .inner
+                            });
+                        self.tour_anchors
+                            .record(TourAnchor::LibraryControls, cp_resp.response.rect);
+                        cp_resp.inner
                     } else {
-                        render_library(
-                            ui,
-                            &mut self.config,
-                            &self.tracks,
-                            &self.genres,
-                            &self.ai_badges,
-                            is_rescanning_db,
-                            &active_set_name,
-                            &mut self.library_state,
-                            &mut self.audio,
-                            &self.engine,
-                        )
+                        let lib_scope = ui.scope(|ui| {
+                            render_library(
+                                ui,
+                                &mut self.config,
+                                &self.tracks,
+                                &self.genres,
+                                &self.ai_badges,
+                                is_rescanning_db,
+                                &active_set_name,
+                                show_playlist_panel,
+                                &mut self.library_state,
+                                &mut self.audio,
+                                &self.engine,
+                            )
+                        });
+                        self.tour_anchors
+                            .record(TourAnchor::LibraryControls, lib_scope.response.rect);
+                        lib_scope.inner
                     };
 
                     if outcome.toggle_playlist_panel {
-                        self.config.playlist_panel_open = !self.config.playlist_panel_open;
-                        panel_cfg_changed = true;
+                        if suspend_playlist_for_help && panel_was_open {
+                            self.help_state.open = false;
+                        } else {
+                            self.config.playlist_panel_open = !self.config.playlist_panel_open;
+                            if self.config.playlist_panel_open
+                                && self.help_state.open
+                                && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH
+                            {
+                                self.help_state.open = false;
+                            }
+                            panel_cfg_changed = true;
+                        }
                     }
                     if !outcome.add_to_playlist_ids.is_empty() {
                         let (added, skipped) =
@@ -1605,6 +2546,10 @@ impl eframe::App for MuzJetterApp {
                     let is_rescanning_db = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::RescanningDb));
+                    let avail_upd_ver = self
+                        .available_update
+                        .as_ref()
+                        .map(|u| u.latest_version.clone());
                     if render_settings(
                         ui,
                         &mut self.config,
@@ -1613,10 +2558,40 @@ impl eframe::App for MuzJetterApp {
                         self.legacy_root_genre_count,
                         is_rescanning_db,
                         !self.is_scanning,
+                        self.regene_model_installed,
+                        self.ai_model_installed,
+                        self.checking_for_updates,
+                        avail_upd_ver.as_deref(),
+                        self.update_status_msg.as_deref(),
                         &mut self.audio,
                         &self.engine,
                     ) {
                         self.refresh_catalog_views();
+                    }
+                    if let Some(track) = self.settings_state.replay_tour_requested.take() {
+                        self.help_state.active_tour = Some(ActiveTour { track, step: 0 });
+                    }
+                    if self.settings_state.open_help_drawer_requested {
+                        self.settings_state.open_help_drawer_requested = false;
+                        self.help_state.open = true;
+                    }
+                    if self.settings_state.check_updates_requested {
+                        self.settings_state.check_updates_requested = false;
+                        self.checking_for_updates = true;
+                        self.update_status_msg = Some("Checking GitHub Releases…".to_string());
+                        self.engine
+                            .send(EngineCommand::CheckForUpdates { manual: true });
+                    }
+                    if self.settings_state.open_update_modal_requested {
+                        self.settings_state.open_update_modal_requested = false;
+                        if self.available_update.is_some() {
+                            self.update_modal_open = true;
+                        }
+                    }
+                    if self.settings_state.open_onnx_setup_requested {
+                        self.settings_state.open_onnx_setup_requested = false;
+                        self.onnx_setup_error = None;
+                        self.onnx_setup_modal_open = true;
                     }
                     if self.settings_state.tidy_folders_requested {
                         self.settings_state.tidy_folders_requested = false;
@@ -1637,43 +2612,74 @@ impl eframe::App for MuzJetterApp {
                     }
                 }
                 ActiveTab::ReGenre => {
-                    if render_regene_tab(
-                        ui,
-                        &self.config,
-                        self.regene_model_installed,
-                        self.is_scanning || !self.tasks.is_empty(),
-                        &self.regene_counts,
-                        &self.regene_proposals,
-                        &self.genres,
-                        &mut self.regene_state,
-                        &mut self.audio,
-                        &self.engine,
-                    ) {
+                    let rg_scope = ui.scope(|ui| {
+                        render_regene_tab(
+                            ui,
+                            &self.config,
+                            self.regene_model_installed,
+                            self.is_scanning || !self.tasks.is_empty(),
+                            &self.regene_counts,
+                            &self.regene_proposals,
+                            &self.genres,
+                            &mut self.regene_state,
+                            &mut self.audio,
+                            &self.engine,
+                        )
+                    });
+                    self.tour_anchors
+                        .record(TourAnchor::ReGenreControls, rg_scope.response.rect);
+                    if rg_scope.inner {
                         self.refresh_regene_only();
                     }
                 }
                 ActiveTab::AiDetector => {
-                    if render_ai_detect_tab(
-                        ui,
-                        &self.config,
-                        self.ai_model_installed,
-                        self.is_scanning || !self.tasks.is_empty(),
-                        &self.ai_counts,
-                        &self.ai_rows,
-                        &self.genres,
-                        &mut self.ai_state,
-                        &mut self.audio,
-                        &self.engine,
-                    ) {
+                    let ai_scope = ui.scope(|ui| {
+                        render_ai_detect_tab(
+                            ui,
+                            &self.config,
+                            self.ai_model_installed,
+                            self.is_scanning || !self.tasks.is_empty(),
+                            &self.ai_counts,
+                            &self.ai_rows,
+                            &self.genres,
+                            &mut self.ai_state,
+                            &mut self.audio,
+                            &self.engine,
+                        )
+                    });
+                    self.tour_anchors
+                        .record(TourAnchor::AiDetectorControls, ai_scope.response.rect);
+                    if ai_scope.inner {
                         self.refresh_ai_only();
                     }
                 }
             }
         });
 
-        self.render_first_run_disclaimer_modal(ctx);
+        self.render_onnx_setup_modal(ctx);
+        if !self.onnx_setup_modal_open {
+            self.render_first_run_disclaimer_modal(ctx);
+        }
         self.render_watch_safety_modal(ctx);
         self.render_output_switch_modal(ctx);
+        if !self.onnx_setup_modal_open && !disclaimer_open {
+            self.render_update_modal(ctx);
+        }
+
+        if !self.onnx_setup_modal_open && !disclaimer_open && !self.update_modal_open {
+            if let HelpAction::MarkTourFinished = render_tour_overlay(
+                ctx,
+                &self.tour_anchors,
+                self.config.is_in_place_mode(),
+                &mut self.help_state,
+            ) {
+                if self.config.tour_completed_version < CURRENT_TOUR_VERSION {
+                    self.config.tour_completed_version = CURRENT_TOUR_VERSION;
+                    self.engine
+                        .send(EngineCommand::UpdateConfig(self.config.clone()));
+                }
+            }
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1685,20 +2691,15 @@ impl eframe::App for MuzJetterApp {
 fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.0).color(TEXT_MUTED));
         let display = slot
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "Not selected…".to_string());
-        ui.label(
-            RichText::new(display)
-                .size(12.0)
-                .color(if slot.is_some() {
-                    TEXT_PRIMARY
-                } else {
-                    ACCENT_AMBER
-                }),
-        );
+        let path_color = if slot.is_some() {
+            TEXT_PRIMARY
+        } else {
+            ACCENT_AMBER
+        };
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(ref path) = slot {
@@ -1718,6 +2719,15 @@ fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bo
                     changed = true;
                 }
             }
+
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(RichText::new(label).size(12.0).color(TEXT_MUTED));
+                ui.add(
+                    egui::Label::new(RichText::new(&display).size(12.0).color(path_color))
+                        .truncate(),
+                )
+                .on_hover_text(&display);
+            });
         });
     });
     changed

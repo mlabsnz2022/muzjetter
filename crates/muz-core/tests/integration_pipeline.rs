@@ -2081,6 +2081,9 @@ fn rescan_db_backfills_missing_bpm_from_filename_and_duration() {
         album: None,
         bpm: None,
         duration_secs: None,
+        comment: None,
+        musical_key: None,
+        file_mtime: None,
         status: muz_core::db::TrackStatus::Sorted,
         duplicate_of_path: None,
         batch_id: "legacy_row".to_string(),
@@ -2538,4 +2541,314 @@ fn tidy_output_folders_moves_legacy_genres_into_music_merges_and_updates_db() {
     assert!(cleared > 0);
     assert!(db.list_activity(50).unwrap().is_empty());
     assert_eq!(db.list_tracks(TrackFilter::All, "", None, 100).unwrap().len(), 5);
+}
+
+#[test]
+fn in_place_library_indexes_tags_without_folder_bias_and_refreshes_on_change() {
+    let tmp = TempDir::new().unwrap();
+    let dj_dir = tmp.path().join("RekordboxCollection");
+    let crate_dir = dj_dir.join("2024 Promos").join("Crate A");
+    let serato_dir = dj_dir.join("_Serato_").join("Subcrates");
+    fs::create_dir_all(&crate_dir).unwrap();
+    fs::create_dir_all(&serato_dir).unwrap();
+
+    let tagged_mp3 = crate_dir.join("Techno - Peak Cut.mp3");
+    let untagged_wav = crate_dir.join("House - Unlabeled Roller.wav");
+    let serato_mp3 = serato_dir.join("ignored_serato_temp.mp3");
+
+    // Parent folder is "Crate A", filename contains "Techno", but embedded tag is "Melodic House & Techno".
+    write_synthetic_mp3(
+        &tagged_mp3,
+        Some("Melodic House & Techno"),
+        Some("Artist One"),
+        Some("Peak Cut"),
+        0x11,
+    );
+    // Filename contains "House", but embedded genre tag is blank -> must be marked Unknown/Untagged.
+    write_synthetic_wav(&untagged_wav, None, 0x22);
+    // Inside _Serato_ system directory -> must be skipped completely.
+    write_synthetic_mp3(&serato_mp3, Some("Trance"), Some("Sys"), Some("Skip"), 0x33);
+
+    let db = CatalogDb::open(&tmp.path().join("dj_catalog.db")).unwrap();
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+
+    let synced = muz_core::sync_in_place_library(&dj_dir, &genre_engine, &db, |_, _, _| {}).unwrap();
+    assert_eq!(synced, 2);
+
+    let tracks = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(tracks.len(), 2);
+
+    let mp3_row = tracks.iter().find(|t| t.file_name == "Techno - Peak Cut.mp3").unwrap();
+    assert_eq!(mp3_row.genre, "Melodic House & Techno");
+    assert_eq!(mp3_row.status, muz_core::db::TrackStatus::Sorted);
+    assert_eq!(Path::new(&mp3_row.file_path), tagged_mp3.as_path());
+
+    let wav_row = tracks
+        .iter()
+        .find(|t| t.file_name == "House - Unlabeled Roller.wav")
+        .unwrap();
+    assert_eq!(wav_row.genre, "UNKNOWN");
+    assert_eq!(wav_row.status, muz_core::db::TrackStatus::Unknown);
+    assert_eq!(wav_row.genre_source, "Untagged");
+
+    // Re-running without changes skips already-indexed files.
+    let synced_again =
+        muz_core::sync_in_place_library(&dj_dir, &genre_engine, &db, |_, _, _| {}).unwrap();
+    assert_eq!(synced_again, 0);
+
+    // Simulate external tag edit (e.g. in Rekordbox/Mp3tag) with a different string length so size changes.
+    muz_core::rewrite_audio_genre_tag(&tagged_mp3, "Progressive House (Extended)").unwrap();
+
+    let synced_after_edit =
+        muz_core::sync_in_place_library(&dj_dir, &genre_engine, &db, |_, _, _| {}).unwrap();
+    assert_eq!(synced_after_edit, 1);
+
+    let refreshed = db.get_track_by_id(mp3_row.id).unwrap().unwrap();
+    assert_eq!(refreshed.genre, "Progressive House (Extended)");
+}
+
+#[test]
+fn in_place_mode_genre_reassign_edit_tags_regene_and_ai_comment_never_move_files() {
+    let tmp = TempDir::new().unwrap();
+    let dj_dir = tmp.path().join("SeratoUSB");
+    let crate_a = dj_dir.join("Warmup");
+    fs::create_dir_all(&crate_a).unwrap();
+
+    let mp3_path = crate_a.join("groove.mp3");
+    let wav_path = crate_a.join("roller.wav");
+    write_synthetic_mp3(&mp3_path, Some("Deep House"), Some("DJ A"), Some("Groove"), 0x41);
+    write_synthetic_wav(&wav_path, Some("Breaks"), 0x42);
+
+    let db = CatalogDb::open(&tmp.path().join("dj.db")).unwrap();
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    muz_core::sync_in_place_library(&dj_dir, &genre_engine, &db, |_, _, _| {}).unwrap();
+
+    let tracks = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    let mp3_id = tracks.iter().find(|t| t.file_name == "groove.mp3").unwrap().id;
+    let wav_id = tracks.iter().find(|t| t.file_name == "roller.wav").unwrap().id;
+
+    // 1. In-place genre reassignment preserves file path and writes embedded tag.
+    let kept_path = muz_core::reassign_track_genre_with_mode(
+        &db,
+        Some(&dj_dir),
+        mp3_id,
+        "Organic House / Downtempo",
+        muz_core::LibraryMode::InPlaceTagger,
+    )
+    .unwrap();
+    assert_eq!(kept_path, mp3_path);
+    assert!(mp3_path.is_file());
+    let mp3_meta = muz_core::extract_metadata(
+        &mp3_path,
+        &genre_engine,
+        muz_core::MetadataHints::default(),
+    );
+    assert_eq!(mp3_meta.raw_genre.as_deref(), Some("Organic House / Downtempo"));
+
+    // 2. Single-track Edit Tags updates all 7 fields in place.
+    let single_edit = muz_core::edit_tracks_tags(
+        &db,
+        &[mp3_id],
+        &muz_core::TagEditPatch {
+            genre: muz_core::TagFieldEdit::Set("Afro House".to_string()),
+            artist: muz_core::TagFieldEdit::Set("Sol Artist".to_string()),
+            title: muz_core::TagFieldEdit::Set("Sunrise Mix".to_string()),
+            album: muz_core::TagFieldEdit::Set("Summer EP".to_string()),
+            bpm: muz_core::TagFieldEdit::Set("122.5".to_string()),
+            musical_key: muz_core::TagFieldEdit::Set("8A".to_string()),
+            comment: muz_core::TagFieldEdit::Set("Peak opener".to_string()),
+        },
+    );
+    assert!(single_edit[0].success);
+    let mp3_row = db.get_track_by_id(mp3_id).unwrap().unwrap();
+    assert_eq!(mp3_row.genre, "Afro House");
+    assert_eq!(mp3_row.artist.as_deref(), Some("Sol Artist"));
+    assert_eq!(mp3_row.title.as_deref(), Some("Sunrise Mix"));
+    assert_eq!(mp3_row.album.as_deref(), Some("Summer EP"));
+    assert_eq!(mp3_row.bpm, Some(122.5));
+    assert_eq!(mp3_row.musical_key.as_deref(), Some("8A"));
+    assert_eq!(mp3_row.comment.as_deref(), Some("Peak opener"));
+    assert_eq!(Path::new(&mp3_row.file_path), mp3_path.as_path());
+
+    // 3. Bulk Edit Tags preserves untouched fields (`Keep`) across tracks.
+    let bulk_edit = muz_core::edit_tracks_tags(
+        &db,
+        &[mp3_id, wav_id],
+        &muz_core::TagEditPatch {
+            album: muz_core::TagFieldEdit::Set("Crate 2026".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(bulk_edit.iter().all(|r| r.success));
+    let mp3_after_bulk = db.get_track_by_id(mp3_id).unwrap().unwrap();
+    assert_eq!(mp3_after_bulk.album.as_deref(), Some("Crate 2026"));
+    assert_eq!(mp3_after_bulk.title.as_deref(), Some("Sunrise Mix"));
+    let wav_after_bulk = db.get_track_by_id(wav_id).unwrap().unwrap();
+    assert_eq!(wav_after_bulk.album.as_deref(), Some("Crate 2026"));
+    assert_eq!(wav_after_bulk.genre, "Breaks");
+
+    // 4. Re-genre Apply in In-Place mode writes tag without moving or creating MUSIC\.
+    db.upsert_regene_proposal(&ReGenreProposal {
+        track_id: wav_id,
+        current_genre: "Breaks".to_string(),
+        proposed_genre: "Drum & Bass".to_string(),
+        confidence: 0.91,
+        runner_ups: vec![],
+        analyzer_model: "MockEffNet".to_string(),
+        decision: ReGenreDecision::Approved,
+    })
+    .unwrap();
+    let apply_res = muz_core::apply_approved_regene_proposals_with_mode(&db, Some(&dj_dir), false).unwrap();
+    assert_eq!(apply_res.len(), 1);
+    assert!(apply_res[0].success);
+    assert_eq!(apply_res[0].new_path.as_deref(), Some(wav_path.as_path()));
+    assert!(wav_path.is_file());
+    let wav_after_regene = db.get_track_by_id(wav_id).unwrap().unwrap();
+    assert_eq!(wav_after_regene.genre, "Drum & Bass");
+
+    // 5. AI Comment tagging appends [AI?] idempotently and creates no AI_GENERATED folder.
+    let ai_res1 = muz_core::tag_tracks_as_ai_in_place(&db, &[mp3_id]);
+    assert!(ai_res1[0].success);
+    let ai_res2 = muz_core::tag_tracks_as_ai_in_place(&db, &[mp3_id]);
+    assert!(ai_res2[0].success);
+    let mp3_after_ai = db.get_track_by_id(mp3_id).unwrap().unwrap();
+    assert_eq!(mp3_after_ai.comment.as_deref(), Some("Peak opener [AI?]"));
+
+    // 6. Organizer pass is hard-blocked in InPlaceTagger mode and no organizer buckets exist.
+    let mut cfg = AppConfig {
+        watch_dir: Some(dj_dir.clone()),
+        output_dir: Some(dj_dir.clone()),
+        library_mode: muz_core::LibraryMode::InPlaceTagger,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let mut stab = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    let blocked = run_processing_pass(&cfg, &db, &mut stab, &cancel, None, |_| {});
+    assert!(blocked.is_err());
+    cfg.watch_dir = None;
+
+    assert!(!dj_dir.join("MUSIC").exists());
+    assert!(!dj_dir.join("DUPES").exists());
+    assert!(!dj_dir.join("UNKNOWN").exists());
+    assert!(!dj_dir.join("AI_GENERATED").exists());
+}
+
+#[test]
+fn rewrite_audio_tags_preserves_serato_geob_and_traktor_priv_frames() {
+    use lofty::config::ParseOptions;
+    use lofty::file::AudioFile;
+    use lofty::id3::v2::{BinaryFrame, Frame, FrameId, Id3v2Tag, PrivateFrame};
+    use std::borrow::Cow;
+
+    let tmp = TempDir::new().unwrap();
+    let mp3_path = tmp.path().join("serato_traktor.mp3");
+    write_synthetic_mp3(&mp3_path, None, Some("Deck DJ"), Some("Cue Track"), 0x55);
+
+    let serato_payload = b"application/octet-stream\0\0Serato Markers2\0\x01\x01SERATO_CUE_BYTES_12345".to_vec();
+    let traktor_payload = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99];
+
+    let mut id3v2 = Id3v2Tag::default();
+    id3v2.set_artist("Deck DJ".to_string());
+    id3v2.set_title("Cue Track".to_string());
+    id3v2.set_genre("House".to_string());
+    id3v2.insert(Frame::Binary(BinaryFrame::new(
+        FrameId::Valid(Cow::Borrowed("GEOB")),
+        serato_payload.clone(),
+    )));
+    id3v2.insert(Frame::Private(PrivateFrame::new(
+        "http://www.native-instruments.com/traktor".to_string(),
+        traktor_payload.clone(),
+    )));
+    id3v2.save_to_path(&mp3_path, WriteOptions::default()).unwrap();
+
+    // Update Genre, BPM, Key, and Comment through MuzJetter's tag writer.
+    muz_core::rewrite_audio_tags(
+        &mp3_path,
+        &muz_core::TagEditPatch {
+            genre: muz_core::TagFieldEdit::Set("Tech House".to_string()),
+            bpm: muz_core::TagFieldEdit::Set("127".to_string()),
+            musical_key: muz_core::TagFieldEdit::Set("6A".to_string()),
+            comment: muz_core::TagFieldEdit::Set("Club weapon".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Verify edited metadata reads back accurately.
+    let meta = muz_core::extract_metadata(
+        &mp3_path,
+        &GenreEngine::new(&default_genre_aliases()),
+        muz_core::MetadataHints::default(),
+    );
+    assert_eq!(meta.raw_genre.as_deref(), Some("Tech House"));
+    assert_eq!(meta.artist.as_deref(), Some("Deck DJ"));
+    assert_eq!(meta.title.as_deref(), Some("Cue Track"));
+    assert_eq!(meta.bpm, Some(127.0));
+    assert_eq!(meta.musical_key.as_deref(), Some("6A"));
+    assert_eq!(meta.comment.as_deref(), Some("Club weapon"));
+
+    // Verify raw GEOB (Serato) and PRIV (Traktor) frames survived intact inside the ID3v2 tag.
+    let mut f = File::open(&mp3_path).unwrap();
+    let mpeg = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).unwrap();
+    let saved_v2 = mpeg.id3v2().expect("ID3v2 tag present");
+
+    let geob_preserved = saved_v2.into_iter().any(|frame| match frame {
+        Frame::Binary(bf) => bf.id().as_str() == "GEOB" && bf.data == serato_payload,
+        _ => false,
+    });
+    let priv_preserved = saved_v2.into_iter().any(|frame| match frame {
+        Frame::Private(pf) => {
+            pf.owner == "http://www.native-instruments.com/traktor"
+                && pf.private_data == traktor_payload
+        }
+        _ => false,
+    });
+
+    assert!(geob_preserved, "Serato GEOB binary frame must be preserved");
+    assert!(priv_preserved, "Traktor PRIV frame must be preserved");
+}
+
+#[test]
+fn organizer_manual_genre_reassign_moves_file_and_writes_genre_tag() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    let src = watch.join("mystery_club_track.mp3");
+    write_synthetic_mp3(&src, None, Some("Anon"), Some("Club Track"), 0x61);
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stab = StabilityTracker::new();
+    let cfg = AppConfig {
+        watch_dir: Some(watch.clone()),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stab, &cancel, None, |_| {}).unwrap();
+
+    let unknown = db.list_tracks(TrackFilter::Unknown, "", None, 10).unwrap();
+    assert_eq!(unknown.len(), 1);
+    let track_id = unknown[0].id;
+
+    let moved_path = reassign_track_genre(&db, &out, track_id, "Tech House").unwrap();
+    assert_eq!(
+        moved_path,
+        out.join("MUSIC").join("Tech House").join("mystery_club_track.mp3")
+    );
+    assert!(moved_path.is_file());
+
+    let meta = muz_core::extract_metadata(
+        &moved_path,
+        &GenreEngine::new(&default_genre_aliases()),
+        muz_core::MetadataHints::default(),
+    );
+    assert_eq!(meta.raw_genre.as_deref(), Some("Tech House"));
+    assert_eq!(meta.artist.as_deref(), Some("Anon"));
+    assert_eq!(meta.title.as_deref(), Some("Club Track"));
 }

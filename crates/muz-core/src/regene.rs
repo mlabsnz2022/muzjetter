@@ -9,7 +9,7 @@ use anyhow::{anyhow, Context, Result};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, Tag, TagType};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 use serde::{Deserialize, Serialize};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_hir::infer::Factoid;
@@ -18,7 +18,7 @@ use crate::audio_dsp::{
     decode_audio_to_mono_16khz, extract_effnet_mel_patches, NUM_MEL_BANDS, PATCH_FRAMES,
 };
 use crate::config::AppConfig;
-use crate::db::CatalogDb;
+use crate::db::{file_mtime_epoch, CatalogDb};
 use crate::dedupe::{compute_blake3, unique_destination_path};
 use crate::events::{EngineEvent, TaskKind, TaskProgress};
 use crate::genre::{sanitize_windows_folder_name, GenreEngine};
@@ -610,55 +610,212 @@ where
     Ok(summary)
 }
 
-/// Rewrites the embedded genre tag (ID3v2 for MP3, RIFF INFO / ID3v2 for WAV) while preserving
-/// all existing tags such as Artist, Title, Album, BPM, and cover artwork.
-pub fn rewrite_audio_genre_tag(path: &Path, new_genre: &str) -> Result<()> {
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TagFieldEdit {
+    #[default]
+    Keep,
+    Set(String),
+    Clear,
+}
+
+impl TagFieldEdit {
+    pub fn from_optional_input(apply: bool, value: &str) -> Self {
+        if !apply {
+            return Self::Keep;
+        }
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            Self::Clear
+        } else {
+            Self::Set(trimmed.to_string())
+        }
+    }
+
+    fn normalized(self) -> Self {
+        match self {
+            Self::Keep => Self::Keep,
+            Self::Clear => Self::Clear,
+            Self::Set(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    Self::Clear
+                } else {
+                    Self::Set(t.to_string())
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TagEditPatch {
+    pub genre: TagFieldEdit,
+    pub artist: TagFieldEdit,
+    pub title: TagFieldEdit,
+    pub album: TagFieldEdit,
+    pub bpm: TagFieldEdit,
+    pub musical_key: TagFieldEdit,
+    pub comment: TagFieldEdit,
+}
+
+impl TagEditPatch {
+    pub fn is_empty(&self) -> bool {
+        matches!(self.genre, TagFieldEdit::Keep)
+            && matches!(self.artist, TagFieldEdit::Keep)
+            && matches!(self.title, TagFieldEdit::Keep)
+            && matches!(self.album, TagFieldEdit::Keep)
+            && matches!(self.bpm, TagFieldEdit::Keep)
+            && matches!(self.musical_key, TagFieldEdit::Keep)
+            && matches!(self.comment, TagFieldEdit::Keep)
+    }
+}
+
+fn apply_patch_to_tag(tag: &mut Tag, patch: &TagEditPatch) {
+    let tag_type = tag.tag_type();
+
+    match patch.genre.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => tag.set_genre(v),
+        TagFieldEdit::Clear => tag.remove_genre(),
+    }
+    match patch.artist.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => tag.set_artist(v),
+        TagFieldEdit::Clear => tag.remove_artist(),
+    }
+    match patch.title.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => tag.set_title(v),
+        TagFieldEdit::Clear => tag.remove_title(),
+    }
+    match patch.album.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => tag.set_album(v),
+        TagFieldEdit::Clear => tag.remove_album(),
+    }
+    match patch.comment.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => tag.set_comment(v),
+        TagFieldEdit::Clear => tag.remove_comment(),
+    }
+    match patch.musical_key.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => {
+            tag.insert_text(ItemKey::InitialKey, v);
+        }
+        TagFieldEdit::Clear => {
+            tag.remove_key(&ItemKey::InitialKey);
+        }
+    }
+    match patch.bpm.clone().normalized() {
+        TagFieldEdit::Keep => {}
+        TagFieldEdit::Set(v) => {
+            tag.remove_key(&ItemKey::Bpm);
+            tag.remove_key(&ItemKey::IntegerBpm);
+            match tag_type {
+                TagType::Id3v2 => {
+                    tag.insert_text(ItemKey::IntegerBpm, v);
+                }
+                TagType::Mp4Ilst => {
+                    if let Some(parsed) = crate::metadata::parse_bpm_tag(&v) {
+                        tag.insert_text(ItemKey::IntegerBpm, (parsed.round() as u32).to_string());
+                    }
+                    tag.insert_text(ItemKey::Bpm, v);
+                }
+                _ => {
+                    tag.insert_text(ItemKey::Bpm, v);
+                }
+            }
+        }
+        TagFieldEdit::Clear => {
+            tag.remove_key(&ItemKey::Bpm);
+            tag.remove_key(&ItemKey::IntegerBpm);
+        }
+    }
+}
+
+/// Rewrites selected embedded tags in place (MP3, WAV, FLAC, AIFF, M4A) while preserving
+/// existing artwork, DJ cue/beatgrid binary frames (`GEOB`/`PRIV`), and untouched metadata.
+pub fn rewrite_audio_tags(path: &Path, patch: &TagEditPatch) -> Result<()> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+
     let mut tagged_file = Probe::open(path)
         .with_context(|| format!("Failed to open {} for tagging", path.display()))?
         .read()
         .with_context(|| format!("Failed to parse tags in {}", path.display()))?;
 
-    let is_wav = path
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
 
-    if let Some(tag) = tagged_file.primary_tag_mut() {
-        tag.set_genre(new_genre.to_string());
-    } else if let Some(first_tag) = tagged_file.first_tag_mut() {
-        first_tag.set_genre(new_genre.to_string());
-    } else {
-        let tag_type = if is_wav {
-            TagType::RiffInfo
-        } else {
-            TagType::Id3v2
-        };
-        let mut new_tag = Tag::new(tag_type);
-        new_tag.set_genre(new_genre.to_string());
-        tagged_file.insert_tag(new_tag);
-    }
-
-    // For WAV files that also carry a secondary ID3v2 or RIFF INFO tag, keep both consistent
-    if is_wav {
-        for tag_type in [TagType::RiffInfo, TagType::Id3v2] {
+    if ext == "wav" {
+        if tagged_file.tag(TagType::Id3v2).is_none() {
+            tagged_file.insert_tag(Tag::new(TagType::Id3v2));
+        }
+        if tagged_file.tag(TagType::RiffInfo).is_none() {
+            tagged_file.insert_tag(Tag::new(TagType::RiffInfo));
+        }
+        for tag_type in [TagType::Id3v2, TagType::RiffInfo] {
             if let Some(tag) = tagged_file.tag_mut(tag_type) {
-                tag.set_genre(new_genre.to_string());
+                apply_patch_to_tag(tag, patch);
             }
         }
+    } else if let Some(tag) = tagged_file.primary_tag_mut() {
+        apply_patch_to_tag(tag, patch);
+    } else if let Some(first_tag) = tagged_file.first_tag_mut() {
+        apply_patch_to_tag(first_tag, patch);
+    } else {
+        let tag_type = match ext.as_str() {
+            "flac" => TagType::VorbisComments,
+            "m4a" => TagType::Mp4Ilst,
+            _ => TagType::Id3v2,
+        };
+        let mut new_tag = Tag::new(tag_type);
+        apply_patch_to_tag(&mut new_tag, patch);
+        tagged_file.insert_tag(new_tag);
     }
 
     tagged_file
         .save_to_path(path, WriteOptions::default())
-        .with_context(|| format!("Failed to save updated genre tag to {}", path.display()))?;
+        .with_context(|| format!("Failed to save updated tags to {}", path.display()))?;
     Ok(())
 }
 
-/// Applies all `Approved` and `Overridden` Re-genre proposals: rewrites the embedded genre tag,
-/// moves each track into `<output_dir>\<TargetGenre>\`, updates SQLite, and marks `Applied`.
+/// Rewrites the embedded genre tag while preserving artwork, cues, and all other metadata.
+pub fn rewrite_audio_genre_tag(path: &Path, new_genre: &str) -> Result<()> {
+    rewrite_audio_tags(
+        path,
+        &TagEditPatch {
+            genre: TagFieldEdit::Set(new_genre.to_string()),
+            ..Default::default()
+        },
+    )
+}
+
+/// Applies all `Approved` and `Overridden` Re-genre proposals in Organizer mode (writes tags & moves files).
 pub fn apply_approved_regene_proposals(
     db: &CatalogDb,
     output_dir: &Path,
 ) -> Result<Vec<ReGenreApplyResult>> {
+    apply_approved_regene_proposals_with_mode(db, Some(output_dir), true)
+}
+
+/// Applies all `Approved` and `Overridden` Re-genre proposals. When `move_files` is true, moves each track
+/// into `<output_dir>\MUSIC\<TargetGenre>\`; when `move_files` is false (DJ Tag-Only Mode), writes the
+/// genre tag in place and leaves file paths completely untouched.
+pub fn apply_approved_regene_proposals_with_mode(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    move_files: bool,
+) -> Result<Vec<ReGenreApplyResult>> {
+    if move_files && output_dir.is_none() {
+        return Err(anyhow!("Output folder is not configured"));
+    }
+
     let approved_rows = db.list_regene_proposals(Some("Approved"))?;
     let mut results = Vec::with_capacity(approved_rows.len());
 
@@ -668,7 +825,11 @@ pub fn apply_approved_regene_proposals(
             ReGenreDecision::Overridden(custom) => custom.clone(),
             _ => continue,
         };
-        let target_genre = sanitize_windows_folder_name(&target_raw);
+        let target_genre = if move_files {
+            sanitize_windows_folder_name(&target_raw)
+        } else {
+            target_raw.trim().to_string()
+        };
         if target_genre.is_empty() {
             results.push(ReGenreApplyResult {
                 proposal_id: row.id,
@@ -697,29 +858,42 @@ pub fn apply_approved_regene_proposals(
         let step_res = (|| -> Result<PathBuf> {
             rewrite_audio_genre_tag(&src_path, &target_genre)?;
             let new_size = fs::metadata(&src_path)?.len();
+            let _ = file_mtime_epoch(&src_path);
             let new_hash = compute_blake3(&src_path)?;
 
-            let target_dir = crate::genre::destination_dir_for_genre(output_dir, &target_genre);
-            fs::create_dir_all(&target_dir)?;
+            let dest_path = if move_files {
+                let out_dir = output_dir.ok_or_else(|| anyhow!("Output folder is not configured"))?;
+                let target_dir = crate::genre::destination_dir_for_genre(out_dir, &target_genre);
+                fs::create_dir_all(&target_dir)?;
 
-            // If already inside target_dir, keep its path; otherwise move cleanly without collisions
-            let dest_path = if src_path.parent() == Some(target_dir.as_path()) {
-                src_path.clone()
+                if src_path.parent() == Some(target_dir.as_path()) {
+                    src_path.clone()
+                } else {
+                    let candidate = unique_destination_path(&target_dir, &row.file_name, false);
+                    safe_move_file(&src_path, &candidate, new_size, Some(&new_hash))?;
+                    candidate
+                }
             } else {
-                let candidate = unique_destination_path(&target_dir, &row.file_name, false);
-                safe_move_file(&src_path, &candidate, new_size, Some(&new_hash))?;
-                candidate
+                src_path.clone()
             };
 
             db.update_track_after_retag(row.track_id, &dest_path, &target_genre, new_size, &new_hash)?;
             db.set_regene_decision(row.id, &ReGenreDecision::Applied)?;
+            let msg = if move_files {
+                format!(
+                    "Re-genred {} ({} -> {})",
+                    row.file_name, row.current_genre, target_genre
+                )
+            } else {
+                format!(
+                    "Re-genred {} in place ({} -> {}, file not moved)",
+                    row.file_name, row.current_genre, target_genre
+                )
+            };
             let _ = db.log_activity(
                 "info",
                 "regene_applied",
-                &format!(
-                    "Re-genred {} ({} -> {})",
-                    row.file_name, row.current_genre, target_genre
-                ),
+                &msg,
                 Some(&src_path),
                 Some(&dest_path),
                 None,

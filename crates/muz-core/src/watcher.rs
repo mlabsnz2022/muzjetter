@@ -11,7 +11,7 @@ use tracing::{error, info, warn};
 
 use crate::ai_detect::{
     download_ai_detector_model, is_ai_detector_model_installed, move_tracks_to_ai_folder,
-    run_ai_detection_scan, FakeprintOnnxAnalyzer,
+    run_ai_detection_scan, tag_tracks_as_ai_in_place, FakeprintOnnxAnalyzer,
 };
 use crate::config::{AppConfig, CURRENT_DISCLAIMER_VERSION};
 use crate::db::CatalogDb;
@@ -19,17 +19,154 @@ use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
 use crate::genre::GenreEngine;
 use crate::organizer::{
-    delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, keep_pending_zips,
-    reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
-    run_processing_pass, tidy_output_folders_into_music, undo_last_batch,
+    delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, edit_tracks_tags,
+    keep_pending_zips, reassign_track_genre_with_mode, reassign_tracks_genre_with_mode,
+    rescan_library_database_with_mode, resolve_ambiguous_zip, run_processing_pass,
+    tidy_output_folders_into_music, undo_last_batch,
 };
 use crate::playlist::export_playlist;
 use crate::regene::{
-    apply_approved_regene_proposals, download_effnet_model, is_model_installed,
+    apply_approved_regene_proposals_with_mode, download_effnet_model, is_model_installed,
     run_regene_analysis, DiscogsEffNetAnalyzer,
 };
 use crate::scanner::AudioFormat;
 use crate::stability::{FileStability, StabilityTracker};
+use crate::updater::{
+    check_latest_release, download_and_install_update, UpdateInfo, CURRENT_APP_VERSION,
+};
+
+fn run_download_regene_model_blocking(
+    cancel: &AtomicBool,
+    tx: &UnboundedSender<EngineEvent>,
+    rp: &Arc<dyn Fn() + Send + Sync>,
+    db: &CatalogDb,
+) -> Result<(), String> {
+    let mut last_pct = 0u64;
+    let out = download_effnet_model(cancel, |done, total, label| {
+        let pct = (done * 100).checked_div(total).unwrap_or(0);
+        if pct != last_pct || done == total {
+            last_pct = pct;
+            let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                kind: TaskKind::DownloadingModel,
+                completed: done,
+                total,
+                current_item: label.to_string(),
+                detail: if total > 0 {
+                    format!(
+                        "{:.1} / {:.1} MB",
+                        done as f64 / (1024.0 * 1024.0),
+                        total as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!("{:.1} MB downloaded", done as f64 / (1024.0 * 1024.0))
+                },
+            }));
+            (rp)();
+        }
+    });
+    let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingModel));
+    let _ = tx.send(EngineEvent::ReGenreModelStatusChanged {
+        installed: is_model_installed(),
+    });
+    match out {
+        Ok(()) => {
+            let _ = db.log_activity(
+                "info",
+                "regene_model_downloaded",
+                "Downloaded Discogs-EffNet400 ONNX audio genre model",
+                None,
+                None,
+                None,
+            );
+            let _ = tx.send(EngineEvent::CatalogChanged);
+            Ok(())
+        }
+        Err(err) => Err(format!("Model download failed: {err}")),
+    }
+}
+
+fn run_download_ai_model_blocking(
+    cancel: &AtomicBool,
+    tx: &UnboundedSender<EngineEvent>,
+    rp: &Arc<dyn Fn() + Send + Sync>,
+    db: &CatalogDb,
+) -> Result<(), String> {
+    let mut last_pct = 0u64;
+    let out = download_ai_detector_model(cancel, |done, total, label| {
+        let pct = (done * 100).checked_div(total).unwrap_or(0);
+        if pct != last_pct || done == total {
+            last_pct = pct;
+            let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                kind: TaskKind::DownloadingAiModel,
+                completed: done,
+                total,
+                current_item: label.to_string(),
+                detail: if total > 0 {
+                    format!(
+                        "{:.1} / {:.1} KB",
+                        done as f64 / 1024.0,
+                        total as f64 / 1024.0
+                    )
+                } else {
+                    format!("{:.1} KB downloaded", done as f64 / 1024.0)
+                },
+            }));
+            (rp)();
+        }
+    });
+    let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingAiModel));
+    let _ = tx.send(EngineEvent::AiDetectorModelStatusChanged {
+        installed: is_ai_detector_model_installed(),
+    });
+    match out {
+        Ok(()) => {
+            let _ = db.log_activity(
+                "info",
+                "ai_model_downloaded",
+                "Downloaded AI Music Detector ONNX model (lofcz/ai-music-detector)",
+                None,
+                None,
+                None,
+            );
+            let _ = tx.send(EngineEvent::CatalogChanged);
+            Ok(())
+        }
+        Err(err) => Err(format!("AI Detector model download failed: {err}")),
+    }
+}
+
+fn run_install_update_blocking(
+    info: &UpdateInfo,
+    cancel: &AtomicBool,
+    tx: &UnboundedSender<EngineEvent>,
+    rp: &Arc<dyn Fn() + Send + Sync>,
+) -> anyhow::Result<PathBuf> {
+    let mut last_pct = 0u64;
+    let res = download_and_install_update(info, cancel, |done, total, label| {
+        let pct = (done * 100).checked_div(total).unwrap_or(0);
+        if pct != last_pct || (total > 0 && done == total) {
+            last_pct = pct;
+            let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                kind: TaskKind::DownloadingUpdate,
+                completed: done,
+                total,
+                current_item: label.to_string(),
+                detail: if total > 0 {
+                    format!(
+                        "{:.1} / {:.1} MB",
+                        done as f64 / (1024.0 * 1024.0),
+                        total as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!("{:.1} MB downloaded", done as f64 / (1024.0 * 1024.0))
+                },
+            }));
+            (rp)();
+        }
+    });
+    let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingUpdate));
+    res
+}
 
 /// Handle used by the GUI to send commands and receive live events from the background engine.
 pub struct EngineHandle {
@@ -179,11 +316,14 @@ async fn run_engine_loop(
                     EngineCommand::UpdateConfig(new_cfg) => {
                         let watch_changed = new_cfg.watch_dir != config.watch_dir
                             || new_cfg.instant_watch_enabled != config.instant_watch_enabled
+                            || new_cfg.library_mode != config.library_mode
                             || new_cfg.disclaimer_accepted_version
                                 != config.disclaimer_accepted_version;
-                        let auto_watch_just_enabled =
-                            !config.instant_watch_enabled && new_cfg.instant_watch_enabled;
-                        let output_changed = new_cfg.output_dir != config.output_dir;
+                        let auto_watch_just_enabled = !new_cfg.is_in_place_mode()
+                            && !config.instant_watch_enabled
+                            && new_cfg.instant_watch_enabled;
+                        let output_changed = new_cfg.output_dir != config.output_dir
+                            || new_cfg.library_mode != config.library_mode;
                         let interval_changed = new_cfg.scan_interval_secs != config.scan_interval_secs;
                         config = new_cfg;
                         if let Err(err) = config.save() {
@@ -241,7 +381,8 @@ async fn run_engine_loop(
                             }
                         }
                         let watch_changed = new_config.watch_dir != config.watch_dir
-                            || new_config.instant_watch_enabled != config.instant_watch_enabled;
+                            || new_config.instant_watch_enabled != config.instant_watch_enabled
+                            || new_config.library_mode != config.library_mode;
                         config = new_config;
                         if let Err(err) = config.save() {
                             emit(EngineEvent::Error(format!("Failed to save config: {err}")));
@@ -270,6 +411,17 @@ async fn run_engine_loop(
                                 "Please accept the First-Run Safety Agreement before scanning."
                                     .to_string(),
                             ));
+                            continue;
+                        }
+                        if config.is_in_place_mode() {
+                            spawn_db_rescan(
+                                &config,
+                                &db,
+                                &event_tx,
+                                &repaint,
+                                &rescan_in_progress,
+                                true,
+                            );
                             continue;
                         }
                         cancel_flag.store(false, Ordering::Relaxed);
@@ -373,24 +525,53 @@ async fn run_engine_loop(
                         emit_disk_status(&config, &emit);
                     }
                     EngineCommand::ReassignTrackGenre { track_id, new_genre } => {
-                        if let Some(ref out_dir) = config.output_dir {
-                            match reassign_track_genre(&db, out_dir, track_id, &new_genre) {
-                                Ok(_) => emit(EngineEvent::CatalogChanged),
-                                Err(err) => emit(EngineEvent::Error(format!("Reassign genre failed: {err}"))),
-                            }
-                        } else {
+                        let in_place = config.is_in_place_mode();
+                        if !in_place && config.output_dir.is_none() {
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        } else {
+                            match reassign_track_genre_with_mode(
+                                &db,
+                                config.output_dir.as_deref(),
+                                track_id,
+                                &new_genre,
+                                config.library_mode,
+                            ) {
+                                Ok(_) => {
+                                    emit(EngineEvent::TagEditFinished {
+                                        updated: 1,
+                                        failed: 0,
+                                        in_place,
+                                    });
+                                    emit(EngineEvent::CatalogChanged);
+                                }
+                                Err(err) => emit(EngineEvent::Error(format!(
+                                    "Reassign genre failed: {err}"
+                                ))),
+                            }
                         }
                     }
                     EngineCommand::ReassignTracksGenre {
                         track_ids,
                         new_genre,
                     } => {
-                        if let Some(ref out_dir) = config.output_dir {
-                            let results =
-                                reassign_tracks_genre(&db, out_dir, &track_ids, &new_genre);
+                        let in_place = config.is_in_place_mode();
+                        if !in_place && config.output_dir.is_none() {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        } else {
+                            let results = reassign_tracks_genre_with_mode(
+                                &db,
+                                config.output_dir.as_deref(),
+                                &track_ids,
+                                &new_genre,
+                                config.library_mode,
+                            );
+                            let mut updated = 0usize;
+                            let mut failed = 0usize;
                             for r in results {
-                                if !r.success {
+                                if r.success {
+                                    updated += 1;
+                                } else {
+                                    failed += 1;
                                     if let Some(err) = r.error {
                                         emit(EngineEvent::Error(format!(
                                             "Reassign genre failed (track #{}): {err}",
@@ -399,9 +580,12 @@ async fn run_engine_loop(
                                     }
                                 }
                             }
+                            emit(EngineEvent::TagEditFinished {
+                                updated,
+                                failed,
+                                in_place,
+                            });
                             emit(EngineEvent::CatalogChanged);
-                        } else {
-                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         }
                     }
                     EngineCommand::UndoLastBatch => {
@@ -442,50 +626,10 @@ async fn run_engine_loop(
                         let db_log = db.clone();
                         tokio::spawn(async move {
                             let res = tokio::task::spawn_blocking(move || {
-                                let mut last_pct = 0u64;
-                                let out = download_effnet_model(&cancel, |done, total, label| {
-                                    let pct = (done * 100).checked_div(total).unwrap_or(0);
-                                    if pct != last_pct || done == total {
-                                        last_pct = pct;
-                                        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
-                                            kind: TaskKind::DownloadingModel,
-                                            completed: done,
-                                            total,
-                                            current_item: label.to_string(),
-                                            detail: if total > 0 {
-                                                format!(
-                                                    "{:.1} / {:.1} MB",
-                                                    done as f64 / (1024.0 * 1024.0),
-                                                    total as f64 / (1024.0 * 1024.0)
-                                                )
-                                            } else {
-                                                format!("{:.1} MB downloaded", done as f64 / (1024.0 * 1024.0))
-                                            },
-                                        }));
-                                        (rp)();
-                                    }
-                                });
-                                let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingModel));
-                                let _ = tx.send(EngineEvent::ReGenreModelStatusChanged {
-                                    installed: is_model_installed(),
-                                });
-                                match out {
-                                    Ok(()) => {
-                                        let _ = db_log.log_activity(
-                                            "info",
-                                            "regene_model_downloaded",
-                                            "Downloaded Discogs-EffNet400 ONNX audio genre model",
-                                            None,
-                                            None,
-                                            None,
-                                        );
-                                        let _ = tx.send(EngineEvent::CatalogChanged);
-                                    }
-                                    Err(err) => {
-                                        let _ = tx.send(EngineEvent::Error(format!(
-                                            "Model download failed: {err}"
-                                        )));
-                                    }
+                                if let Err(msg) =
+                                    run_download_regene_model_blocking(&cancel, &tx, &rp, &db_log)
+                                {
+                                    let _ = tx.send(EngineEvent::Error(msg));
                                 }
                                 (rp)();
                             })
@@ -567,48 +711,95 @@ async fn run_engine_loop(
                         let db_log = db.clone();
                         tokio::spawn(async move {
                             let res = tokio::task::spawn_blocking(move || {
-                                let mut last_pct = 0u64;
-                                let out = download_ai_detector_model(&cancel, |done, total, label| {
-                                    let pct = (done * 100).checked_div(total).unwrap_or(0);
-                                    if pct != last_pct || done == total {
-                                        last_pct = pct;
-                                        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
-                                            kind: TaskKind::DownloadingAiModel,
-                                            completed: done,
-                                            total,
-                                            current_item: label.to_string(),
-                                            detail: if total > 0 {
-                                                format!(
-                                                    "{:.1} / {:.1} KB",
-                                                    done as f64 / 1024.0,
-                                                    total as f64 / 1024.0
-                                                )
-                                            } else {
-                                                format!("{:.1} KB downloaded", done as f64 / 1024.0)
-                                            },
-                                        }));
-                                        (rp)();
+                                if let Err(msg) =
+                                    run_download_ai_model_blocking(&cancel, &tx, &rp, &db_log)
+                                {
+                                    let _ = tx.send(EngineEvent::Error(msg));
+                                }
+                                (rp)();
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("AI Detector model download task failed: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::DownloadAllModels => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        let db_log = db.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let mut first_err: Option<String> = None;
+                                if !is_model_installed() {
+                                    if let Err(msg) = run_download_regene_model_blocking(
+                                        &cancel,
+                                        &tx,
+                                        &rp,
+                                        &db_log,
+                                    ) {
+                                        first_err = Some(msg);
                                     }
+                                }
+                                if first_err.is_none()
+                                    && !cancel.load(Ordering::Relaxed)
+                                    && !is_ai_detector_model_installed()
+                                {
+                                    if let Err(msg) =
+                                        run_download_ai_model_blocking(&cancel, &tx, &rp, &db_log)
+                                    {
+                                        first_err = Some(msg);
+                                    }
+                                }
+                                let _ = tx.send(EngineEvent::AllModelsDownloadFinished {
+                                    regene_installed: is_model_installed(),
+                                    ai_installed: is_ai_detector_model_installed(),
+                                    error: first_err,
                                 });
-                                let _ = tx.send(EngineEvent::TaskCleared(TaskKind::DownloadingAiModel));
-                                let _ = tx.send(EngineEvent::AiDetectorModelStatusChanged {
-                                    installed: is_ai_detector_model_installed(),
-                                });
-                                match out {
-                                    Ok(()) => {
-                                        let _ = db_log.log_activity(
-                                            "info",
-                                            "ai_model_downloaded",
-                                            "Downloaded AI Music Detector ONNX model (lofcz/ai-music-detector)",
-                                            None,
-                                            None,
-                                            None,
-                                        );
-                                        let _ = tx.send(EngineEvent::CatalogChanged);
+                                (rp)();
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("All-models setup download task failed: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::CheckForUpdates { manual } => {
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let outcome = check_latest_release(CURRENT_APP_VERSION)
+                                    .map_err(|e| format!("{e:#}"));
+                                let _ = tx.send(EngineEvent::UpdateCheckFinished { manual, outcome });
+                                (rp)();
+                            })
+                            .await;
+                            if let Err(err) = res {
+                                error!("Update check task failed: {err}");
+                            }
+                        });
+                    }
+                    EngineCommand::InstallUpdate(info) => {
+                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancel_flag.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                let version = info.latest_version.clone();
+                                match run_install_update_blocking(&info, &cancel, &tx, &rp) {
+                                    Ok(exe_path) => {
+                                        let _ = tx.send(EngineEvent::UpdateInstalledRestartRequired {
+                                            exe_path,
+                                            version,
+                                        });
                                     }
                                     Err(err) => {
-                                        let _ = tx.send(EngineEvent::Error(format!(
-                                            "AI Detector model download failed: {err}"
+                                        let _ = tx.send(EngineEvent::UpdateInstallFailed(format!(
+                                            "{err:#}"
                                         )));
                                     }
                                 }
@@ -616,7 +807,7 @@ async fn run_engine_loop(
                             })
                             .await;
                             if let Err(err) = res {
-                                error!("AI Detector model download task failed: {err}");
+                                error!("Self-update task failed: {err}");
                             }
                         });
                     }
@@ -686,7 +877,12 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::MoveTracksToAiFolder { track_ids } => {
-                        if let Some(ref out_dir) = config.output_dir {
+                        if config.is_in_place_mode() {
+                            emit(EngineEvent::Error(
+                                "Moving tracks to AI_GENERATED is disabled in DJ Tag-Only Mode (use Tag Comment [AI?] instead)"
+                                    .to_string(),
+                            ));
+                        } else if let Some(ref out_dir) = config.output_dir {
                             let results = move_tracks_to_ai_folder(&db, out_dir, &track_ids);
                             for r in results {
                                 if !r.success {
@@ -702,6 +898,92 @@ async fn run_engine_loop(
                         } else {
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         }
+                    }
+                    EngineCommand::EditTracksTags { track_ids, patch } => {
+                        let db_clone = db.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                edit_tracks_tags(&db_clone, &track_ids, &patch)
+                            })
+                            .await;
+                            match res {
+                                Ok(results) => {
+                                    let mut updated = 0usize;
+                                    let mut failed = 0usize;
+                                    for r in results {
+                                        if r.success {
+                                            updated += 1;
+                                        } else {
+                                            failed += 1;
+                                            if let Some(err) = r.error {
+                                                let _ = tx.send(EngineEvent::Error(format!(
+                                                    "Edit tags failed (track #{}): {err}",
+                                                    r.id
+                                                )));
+                                            }
+                                        }
+                                    }
+                                    let _ = tx.send(EngineEvent::TagEditFinished {
+                                        updated,
+                                        failed,
+                                        in_place: true,
+                                    });
+                                    let _ = tx.send(EngineEvent::CatalogChanged);
+                                }
+                                Err(join_err) => {
+                                    error!("Edit tags task panicked: {join_err}");
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Edit tags task error: {join_err}"
+                                    )));
+                                }
+                            }
+                            (rp)();
+                        });
+                    }
+                    EngineCommand::TagTracksAsAi { track_ids } => {
+                        let db_clone = db.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                tag_tracks_as_ai_in_place(&db_clone, &track_ids)
+                            })
+                            .await;
+                            match res {
+                                Ok(results) => {
+                                    let mut updated = 0usize;
+                                    let mut failed = 0usize;
+                                    for r in results {
+                                        if r.success {
+                                            updated += 1;
+                                        } else {
+                                            failed += 1;
+                                            if let Some(err) = r.error {
+                                                let _ = tx.send(EngineEvent::Error(format!(
+                                                    "AI comment tag failed (track #{}): {err}",
+                                                    r.id
+                                                )));
+                                            }
+                                        }
+                                    }
+                                    let _ = tx.send(EngineEvent::TagEditFinished {
+                                        updated,
+                                        failed,
+                                        in_place: true,
+                                    });
+                                    let _ = tx.send(EngineEvent::CatalogChanged);
+                                }
+                                Err(join_err) => {
+                                    error!("AI comment tag task panicked: {join_err}");
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "AI comment tag task error: {join_err}"
+                                    )));
+                                }
+                            }
+                            (rp)();
+                        });
                     }
                     EngineCommand::SetReGenreDecision {
                         proposal_id,
@@ -726,8 +1008,17 @@ async fn run_engine_loop(
                         }
                     }
                     EngineCommand::ApplyApprovedReGenre => {
-                        if let Some(ref out_dir) = config.output_dir {
-                            match apply_approved_regene_proposals(&db, out_dir) {
+                        let move_files = !config.is_in_place_mode();
+                        if move_files && config.output_dir.is_none() {
+                            emit(EngineEvent::Error(
+                                "Output folder is not configured".to_string(),
+                            ));
+                        } else {
+                            match apply_approved_regene_proposals_with_mode(
+                                &db,
+                                config.output_dir.as_deref(),
+                                move_files,
+                            ) {
                                 Ok(results) => {
                                     let applied = results.iter().filter(|r| r.success).count();
                                     let failed = results.len() - applied;
@@ -747,10 +1038,6 @@ async fn run_engine_loop(
                                     "Failed applying Re-genre changes: {err}"
                                 ))),
                             }
-                        } else {
-                            emit(EngineEvent::Error(
-                                "Output folder is not configured".to_string(),
-                            ));
                         }
                     }
                     EngineCommand::ExportPlaylist(options) => {
@@ -810,7 +1097,11 @@ async fn run_engine_loop(
                         }
                     }
                     EngineCommand::TidyOutputFolders => {
-                        if let Some(out_dir) = config.output_dir.clone() {
+                        if config.is_in_place_mode() {
+                            emit(EngineEvent::Error(
+                                "Tidy folders is disabled in DJ Tag-Only Mode".to_string(),
+                            ));
+                        } else if let Some(out_dir) = config.output_dir.clone() {
                             let db_clone = db.clone();
                             let tx = event_tx.clone();
                             let rp = repaint.clone();
@@ -862,7 +1153,8 @@ async fn run_engine_loop(
             }
 
             Some(paths) = fs_rx.recv() => {
-                if !config.instant_watch_enabled
+                if config.is_in_place_mode()
+                    || !config.instant_watch_enabled
                     || config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION
                 {
                     continue;
@@ -998,7 +1290,8 @@ async fn run_engine_loop(
 }
 
 fn should_run_catchup_scan(config: &AppConfig) -> bool {
-    config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
+    !config.is_in_place_mode()
+        && config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
         && config.instant_watch_enabled
         && config.auto_watch_catchup_scan
         && config.watch_dir.is_some()
@@ -1006,7 +1299,8 @@ fn should_run_catchup_scan(config: &AppConfig) -> bool {
 }
 
 fn should_run_safety_sweep(config: &AppConfig) -> bool {
-    config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
+    !config.is_in_place_mode()
+        && config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION
         && config.instant_watch_enabled
         && config.scan_interval_secs > 0
         && config.watch_dir.is_some()
@@ -1072,27 +1366,49 @@ fn spawn_db_rescan(
         return;
     }
 
-    let cfg = config.clone();
-    let db_clone = db.clone();
-    let tx = event_tx.clone();
-    let rp = repaint.clone();
-    let guard = in_progress.clone();
+        let cfg = config.clone();
+        let db_clone = db.clone();
+        let tx = event_tx.clone();
+        let rp = repaint.clone();
+        let guard = in_progress.clone();
 
-    tokio::spawn(async move {
-        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
-            kind: TaskKind::RescanningDb,
-            completed: 0,
-            total: 0,
-            current_item: String::new(),
-            detail: "Verifying library files on disk…".to_string(),
-        }));
-        (rp)();
+        tokio::spawn(async move {
+            let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                kind: TaskKind::RescanningDb,
+                completed: 0,
+                total: 0,
+                current_item: String::new(),
+                detail: "Verifying library files on disk…".to_string(),
+            }));
+            (rp)();
 
-        let res = tokio::task::spawn_blocking(move || {
-            let genre_engine = GenreEngine::new(&cfg.genre_aliases);
-            rescan_library_database(&db_clone, cfg.output_dir.as_deref(), &genre_engine, manual)
-        })
-        .await;
+            let tx_prog = tx.clone();
+            let rp_prog = rp.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let genre_engine = GenreEngine::new(&cfg.genre_aliases);
+                rescan_library_database_with_mode(
+                    &db_clone,
+                    cfg.output_dir.as_deref(),
+                    cfg.library_mode,
+                    &genre_engine,
+                    manual,
+                    |completed, total, item| {
+                        let _ = tx_prog.send(EngineEvent::TaskUpdated(TaskProgress {
+                            kind: TaskKind::RescanningDb,
+                            completed,
+                            total,
+                            current_item: item.to_string(),
+                            detail: if total > 0 {
+                                format!("Indexing tags ({completed}/{total})...")
+                            } else {
+                                "Verifying library files on disk...".to_string()
+                            },
+                        }));
+                        (rp_prog)();
+                    },
+                )
+            })
+            .await;
 
         guard.store(false, Ordering::SeqCst);
         let _ = tx.send(EngineEvent::TaskCleared(TaskKind::RescanningDb));
@@ -1126,7 +1442,8 @@ fn setup_watcher(
     config: &AppConfig,
     fs_tx: UnboundedSender<Vec<PathBuf>>,
 ) -> Option<ActiveWatcher> {
-    if !config.instant_watch_enabled
+    if config.is_in_place_mode()
+        || !config.instant_watch_enabled
         || config.disclaimer_accepted_version < CURRENT_DISCLAIMER_VERSION
     {
         return None;
@@ -1173,10 +1490,14 @@ fn emit_disk_status<F>(config: &AppConfig, emit: &F)
 where
     F: Fn(EngineEvent),
 {
-    let watch_disk = config
-        .watch_dir
-        .as_deref()
-        .and_then(|p| check_disk_status(p, config.low_disk_warn_gb, config.low_disk_critical_gb));
+    let watch_disk = if config.is_in_place_mode() {
+        None
+    } else {
+        config
+            .watch_dir
+            .as_deref()
+            .and_then(|p| check_disk_status(p, config.low_disk_warn_gb, config.low_disk_critical_gb))
+    };
     let output_disk = config
         .output_dir
         .as_deref()

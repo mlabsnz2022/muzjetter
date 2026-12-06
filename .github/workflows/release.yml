@@ -35,32 +35,48 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.0.6"
+            "v1.0.7"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target\release\muzjetter.exe" "dist\muzjetter.exe" -Force
+          if (Test-Path "docs\MuzJetter-User-Manual.pdf") {
+            Copy-Item "docs\MuzJetter-User-Manual.pdf" "dist\MuzJetter-User-Manual.pdf" -Force
+          }
 
           $zipName = "MuzJetter-$tag-windows-x64.zip"
-          Compress-Archive -Path "dist\muzjetter.exe", "README.md", "LICENSE" -DestinationPath "dist\$zipName" -Force
+          $zipInputs = @("dist\muzjetter.exe", "README.md", "LICENSE")
+          if (Test-Path "dist\MuzJetter-User-Manual.pdf") {
+            $zipInputs += "dist\MuzJetter-User-Manual.pdf"
+          }
+          Compress-Archive -Path $zipInputs -DestinationPath "dist\$zipName" -Force
 
           $exeHash = (Get-FileHash "dist\muzjetter.exe" -Algorithm SHA256).Hash.ToLower()
           $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLower()
-          @(
+          $sumLines = @(
             "$exeHash  muzjetter.exe"
             "$zipHash  $zipName"
-          ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          )
+          if (Test-Path "dist\MuzJetter-User-Manual.pdf") {
+            $pdfHash = (Get-FileHash "dist\MuzJetter-User-Manual.pdf" -Algorithm SHA256).Hash.ToLower()
+            $sumLines += "$pdfHash  MuzJetter-User-Manual.pdf"
+          }
+          $sumLines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
 
           @"
-          Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies.
+          Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
 
           ### What's New in $tag
-          - **Instant First-Scan Detection (`StabilityTracker` Fix)**: Existing unlocked files whose modification time is older than the stability delay now process immediately on the very first `Scan Now` click, while newly downloaded or locked files still wait the full settle window.
-          - **Automatic Follow-Up on Manual `Scan Now`**: If `Scan Now` encounters brand-new or still-downloading files, MuzJetter automatically queues them and finishes processing as soon as the settle window expires (even with Auto-Watch disabled).
-          - **Cleaner Color-Coded Navigation Tabs**: Moved `LIBRARY` next to `Dashboard`, removed the redundant `Settings & Genres` tab button (using the top-bar Settings button), and gave tabs distinct accent colors (`LIBRARY` lime green, `ZIP Cleanup` orange, `Re-genre Lab` purple, `AI Detector` pastel pink).
+          - **DJ Tag-Only Mode (`InPlaceTagger`) + 5 DJ Audio Formats (`MP3`, `WAV`, `FLAC`, `AIFF`, `M4A`)**: Scan existing Rekordbox, Serato, Traktor, Engine DJ, and VirtualDJ libraries read-only and write updated Genre and ID3/RIFF/Vorbis/MP4 tags **IN PLACE** without moving or renaming any files (preserving Serato `GEOB` cues, Traktor `PRIV` frames, and artwork).
+          - **Multi-Field In-Place Tag Editor (`E`) & Quick Genre Tagging (`G`)**: Edit Genre, Artist, Title, Album, BPM, Key (`InitialKey`), and Comment on single tracks or in smart Bulk Edit mode.
+          - **Clean `MUSIC\` Genre Layout + 1-Click `Tidy into MUSIC\`**: Sorts tracks into `<Output>\MUSIC\<Genre>\` while isolating `SETS`, `DUPES`, `UNKNOWN`, `ERRORED`, `LOOPS`, `AI_GENERATED`, `SAMPLEPACKS`, and `APPS` at the root.
+          - **Broken ZIP Salvage (`ERRORED\`) & Clear Activity Log**: Recovers readable audio tracks from damaged or partial archives without stalling remaining files, quarantines problematic ZIPs into `<Output>\ERRORED\`, and adds a `Clear Log` button on Dashboard.
+          - **Live Interactive Spotlight Tours, Context Help (`F1`) & PDF User Manual**: Guided Downloads Organizer and DJ Tag-Only onboarding tours, searchable `F1` Context Help drawer, and downloadable `MuzJetter-User-Manual.pdf`.
+          - **Responsive Resize Layout & Clean Genre Filter Bar**: Toolbars auto-stack without overlapping when resized, side panels budget width dynamically, tables scroll horizontally cleanly, and Library genre filter buttons show colored text by default until toggled on.
+          - **One-Time Offline ONNX Setup & In-App Self-Updater**: First-run popup explains firewall access and 100% offline ONNX execution, plus startup update checks and SHA-256-verified in-app self-updates with clean auto-restart.
 
-          *Also includes everything from `v1.0.5`: DJ Set / Playlist Builder & `SETS` folder exporter, sortable BPM & Duration columns with customizable headers, DJ keyboard controls, virtual Genre Families, multi-select genre pills, right-click context menus, Packs & Apps mode, smart ZIP classifier, and multi-output libraries.*
+          *Also includes Set Builder playlist panel & `SETS` exporter, sortable BPM/Duration/Key/Comment/Folder columns, DJ keyboard crate-digging, local Re-genre Lab & AI Detector ONNX engines, and multi-library profiles.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release
@@ -74,20 +90,23 @@ jobs:
           gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
 
+          $assets = @(
+            "dist/muzjetter.exe",
+            "$zipPath",
+            "dist/SHA256SUMS.txt"
+          )
+          if (Test-Path "dist/MuzJetter-User-Manual.pdf") {
+            $assets += "dist/MuzJetter-User-Manual.pdf"
+          }
+
           if ($exists) {
-            gh release upload "$tag" `
-              "dist/muzjetter.exe" `
-              "$zipPath" `
-              "dist/SHA256SUMS.txt" `
-              --clobber
+            gh release upload "$tag" $assets --clobber
             gh release edit "$tag" `
               --title "MuzJetter $tag" `
               --notes-file "dist/RELEASE_NOTES.md"
           } else {
             gh release create "$tag" `
-              "dist/muzjetter.exe" `
-              "$zipPath" `
-              "dist/SHA256SUMS.txt" `
+              $assets `
               --title "MuzJetter $tag" `
               --notes-file "dist/RELEASE_NOTES.md" `
               --generate-notes

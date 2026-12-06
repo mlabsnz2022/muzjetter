@@ -16,6 +16,9 @@ use crate::db::{normalize_db_path, CatalogDb};
 pub enum AudioFormat {
     Mp3,
     Wav,
+    Flac,
+    Aiff,
+    M4a,
 }
 
 impl AudioFormat {
@@ -25,6 +28,12 @@ impl AudioFormat {
             Some(Self::Mp3)
         } else if ext.eq_ignore_ascii_case("wav") {
             Some(Self::Wav)
+        } else if ext.eq_ignore_ascii_case("flac") {
+            Some(Self::Flac)
+        } else if ext.eq_ignore_ascii_case("aiff") || ext.eq_ignore_ascii_case("aif") {
+            Some(Self::Aiff)
+        } else if ext.eq_ignore_ascii_case("m4a") {
+            Some(Self::M4a)
         } else {
             None
         }
@@ -34,6 +43,9 @@ impl AudioFormat {
         match self {
             Self::Mp3 => "mp3",
             Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::Aiff => "aiff",
+            Self::M4a => "m4a",
         }
     }
 }
@@ -954,8 +966,9 @@ fn peek_zip_contents(
             continue;
         };
         let cap = match entry.format {
-            AudioFormat::Wav => 4096,
-            AudioFormat::Mp3 => 65536,
+            AudioFormat::Wav | AudioFormat::Aiff => 4096,
+            AudioFormat::Flac => 8192,
+            AudioFormat::Mp3 | AudioFormat::M4a => 65536,
         };
         let mut buf = vec![0u8; cap];
         let mut filled = 0usize;
@@ -971,6 +984,9 @@ fn peek_zip_contents(
         let (dur, has_tags) = match entry.format {
             AudioFormat::Wav => peek_wav_info(&buf, entry.uncompressed_size),
             AudioFormat::Mp3 => peek_mp3_info(&buf, entry.uncompressed_size),
+            AudioFormat::Flac => peek_flac_info(&buf),
+            AudioFormat::Aiff => peek_aiff_info(&buf),
+            AudioFormat::M4a => peek_m4a_info(&buf),
         };
         stats.peeked_audio_count += 1;
         if has_tags {
@@ -1121,12 +1137,141 @@ fn peek_mp3_info(bytes: &[u8], uncompressed_size: u64) -> (Option<f64>, bool) {
     (dur, has_tags)
 }
 
+fn peek_flac_info(bytes: &[u8]) -> (Option<f64>, bool) {
+    if bytes.len() < 8 || &bytes[0..4] != b"fLaC" {
+        return (None, false);
+    }
+
+    let mut pos = 4usize;
+    let mut dur: Option<f64> = None;
+    let mut has_tags = false;
+
+    while pos + 4 <= bytes.len() {
+        let header = bytes[pos];
+        let is_last = (header & 0x80) != 0;
+        let block_type = header & 0x7F;
+        let block_len =
+            ((bytes[pos + 1] as usize) << 16) | ((bytes[pos + 2] as usize) << 8) | (bytes[pos + 3] as usize);
+        let payload_start = pos + 4;
+
+        if block_type == 0 && block_len >= 18 && payload_start + 18 <= bytes.len() {
+            // STREAMINFO bytes 10..18 hold sample_rate (20 bits), channels (3), bps (5), total_samples (36)
+            let b = &bytes[payload_start + 10..payload_start + 18];
+            let sample_rate = ((b[0] as u32) << 12) | ((b[1] as u32) << 4) | ((b[2] as u32) >> 4);
+            let total_samples = (((b[3] as u64) & 0x0F) << 32)
+                | ((b[4] as u64) << 24)
+                | ((b[5] as u64) << 16)
+                | ((b[6] as u64) << 8)
+                | (b[7] as u64);
+            if sample_rate > 0 && total_samples > 0 {
+                dur = Some(total_samples as f64 / sample_rate as f64);
+            }
+        } else if block_type == 4 {
+            // VORBIS_COMMENT block
+            has_tags = true;
+        }
+
+        if is_last {
+            break;
+        }
+        pos = match payload_start.checked_add(block_len) {
+            Some(next) if next > pos => next,
+            _ => break,
+        };
+    }
+
+    (dur, has_tags)
+}
+
+fn peek_aiff_info(header: &[u8]) -> (Option<f64>, bool) {
+    if header.len() < 12
+        || &header[0..4] != b"FORM"
+        || (&header[8..12] != b"AIFF" && &header[8..12] != b"AIFC")
+    {
+        return (None, false);
+    }
+
+    let mut pos = 12usize;
+    let mut dur: Option<f64> = None;
+    let mut has_tags = false;
+
+    while pos + 8 <= header.len() {
+        let id = &header[pos..pos + 4];
+        let sz = u32::from_be_bytes([
+            header[pos + 4],
+            header[pos + 5],
+            header[pos + 6],
+            header[pos + 7],
+        ]) as usize;
+        let payload_start = pos + 8;
+
+        if id == b"COMM" && sz >= 18 && payload_start + 18 <= header.len() {
+            let num_frames = u32::from_be_bytes([
+                header[payload_start + 2],
+                header[payload_start + 3],
+                header[payload_start + 4],
+                header[payload_start + 5],
+            ]);
+            if let Some(sr) = decode_ieee754_extended_80(&header[payload_start + 8..payload_start + 18]) {
+                if sr > 0.0 && num_frames > 0 {
+                    dur = Some(num_frames as f64 / sr);
+                }
+            }
+        } else if ((id == b"ID3 " || id == b"id3 ") && sz > 10)
+            || (matches!(id, b"NAME" | b"AUTH" | b"ANNO") && sz > 0)
+        {
+            has_tags = true;
+        }
+
+        let padded = sz.saturating_add(1) & !1;
+        pos = match payload_start.checked_add(padded) {
+            Some(next) if next > pos => next,
+            _ => break,
+        };
+    }
+
+    (dur, has_tags)
+}
+
+fn decode_ieee754_extended_80(bytes: &[u8]) -> Option<f64> {
+    if bytes.len() < 10 {
+        return None;
+    }
+    let exp_raw = (((bytes[0] as u16) & 0x7F) << 8) | (bytes[1] as u16);
+    let mantissa = u64::from_be_bytes([
+        bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+    ]);
+    if exp_raw == 0 && mantissa == 0 {
+        return Some(0.0);
+    }
+    if exp_raw == 0x7FFF {
+        return None;
+    }
+    let exp = (exp_raw as i32) - 16383 - 63;
+    Some((mantissa as f64) * 2.0f64.powi(exp))
+}
+
+fn peek_m4a_info(bytes: &[u8]) -> (Option<f64>, bool) {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return (None, false);
+    }
+    let has_tags = bytes.windows(4).any(|w| {
+        matches!(
+            w,
+            b"\xa9gen" | b"\xa9ART" | b"\xa9nam" | b"gnre" | b"ilst"
+        )
+    });
+    (None, has_tags)
+}
+
 fn is_short_sample_size(format: AudioFormat, uncompressed_size: u64) -> bool {
     match format {
-        // ~47s of 16-bit 44.1kHz stereo PCM WAV is ~8 MB
-        AudioFormat::Wav => uncompressed_size < 8_000_000,
-        // ~60s of 128 kbps MP3 is ~960 KB
-        AudioFormat::Mp3 => uncompressed_size < 960_000,
+        // ~47s of 16-bit 44.1kHz stereo PCM WAV/AIFF is ~8 MB
+        AudioFormat::Wav | AudioFormat::Aiff => uncompressed_size < 8_000_000,
+        // ~45-60s of lossless FLAC is ~4.5 MB
+        AudioFormat::Flac => uncompressed_size < 4_500_000,
+        // ~60s of 128 kbps MP3/M4A is ~960 KB
+        AudioFormat::Mp3 | AudioFormat::M4a => uncompressed_size < 960_000,
     }
 }
 

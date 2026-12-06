@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::normalize_db_path;
 
 pub const CURRENT_DISCLAIMER_VERSION: u32 = 1;
+pub const CURRENT_TOUR_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OutputSwitchBehavior {
@@ -30,6 +31,26 @@ impl OutputSwitchBehavior {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LibraryMode {
+    #[default]
+    Organizer,
+    InPlaceTagger,
+}
+
+impl LibraryMode {
+    pub fn is_in_place(self) -> bool {
+        self == Self::InPlaceTagger
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Organizer => "Organizer",
+            Self::InPlaceTagger => "DJ Tag-Only",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryProfile {
     pub id: String,
@@ -38,6 +59,8 @@ pub struct LibraryProfile {
     pub db_file: String,
     pub watch_dir: Option<PathBuf>,
     pub last_used_at: String,
+    #[serde(default)]
+    pub mode: LibraryMode,
 }
 
 fn default_active_library_id() -> String {
@@ -80,9 +103,12 @@ pub enum DedupeMode {
 pub enum LibraryColumn {
     Genre,
     Bpm,
+    Key,
     Duration,
     Format,
     Album,
+    Comment,
+    Folder,
     Source,
     Size,
     DateAdded,
@@ -94,9 +120,12 @@ impl LibraryColumn {
     pub const ALL: &'static [LibraryColumn] = &[
         Self::Genre,
         Self::Bpm,
+        Self::Key,
         Self::Duration,
         Self::Format,
         Self::Album,
+        Self::Comment,
+        Self::Folder,
         Self::Source,
         Self::Size,
         Self::DateAdded,
@@ -108,9 +137,12 @@ impl LibraryColumn {
         match self {
             Self::Genre => "Genre",
             Self::Bpm => "BPM",
+            Self::Key => "Key",
             Self::Duration => "Duration",
             Self::Format => "Format",
             Self::Album => "Album",
+            Self::Comment => "Comment",
+            Self::Folder => "Folder",
             Self::Source => "Source",
             Self::Size => "Size",
             Self::DateAdded => "Date Added",
@@ -131,6 +163,9 @@ impl LibraryColumn {
             Self::DateAdded => 1 << 7,
             Self::Status => 1 << 8,
             Self::Actions => 1 << 9,
+            Self::Key => 1 << 10,
+            Self::Comment => 1 << 11,
+            Self::Folder => 1 << 12,
         }
     }
 }
@@ -177,10 +212,20 @@ pub struct AppConfig {
     pub custom_sample_pack_keywords: Vec<String>,
     pub output_switch_behavior: OutputSwitchBehavior,
     pub remember_watch_dir_per_library: bool,
+    #[serde(default)]
+    pub library_mode: LibraryMode,
     #[serde(default = "default_active_library_id")]
     pub active_library_id: String,
     pub library_profiles: Vec<LibraryProfile>,
     pub disclaimer_accepted_version: u32,
+    #[serde(default)]
+    pub tour_completed_version: u32,
+    #[serde(default)]
+    pub onnx_setup_prompt_dismissed: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
     pub acknowledged_watch_dirs: Vec<String>,
     pub low_disk_warn_gb: f64,
     pub low_disk_critical_gb: f64,
@@ -222,9 +267,14 @@ impl Default for AppConfig {
             custom_sample_pack_keywords: Vec::new(),
             output_switch_behavior: OutputSwitchBehavior::AskEveryTime,
             remember_watch_dir_per_library: false,
+            library_mode: LibraryMode::Organizer,
             active_library_id: default_active_library_id(),
             library_profiles: Vec::new(),
             disclaimer_accepted_version: 0,
+            tour_completed_version: 0,
+            onnx_setup_prompt_dismissed: false,
+            check_updates_on_startup: true,
+            skipped_update_version: None,
             acknowledged_watch_dirs: Vec::new(),
             low_disk_warn_gb: 10.0,
             low_disk_critical_gb: 2.0,
@@ -338,6 +388,10 @@ impl AppConfig {
         }
     }
 
+    pub fn is_in_place_mode(&self) -> bool {
+        self.library_mode.is_in_place()
+    }
+
     /// Ensures the current `output_dir` is registered as the default `"default"` library profile
     /// when `library_profiles` is still empty.
     pub fn ensure_default_library_profile(&mut self) {
@@ -354,9 +408,17 @@ impl AppConfig {
                     db_file: "catalog.db".to_string(),
                     watch_dir: self.watch_dir.clone(),
                     last_used_at: Utc::now().to_rfc3339(),
+                    mode: self.library_mode,
                 });
             }
         }
+    }
+
+    pub fn most_recent_profile_with_mode(&self, mode: LibraryMode) -> Option<&LibraryProfile> {
+        self.library_profiles
+            .iter()
+            .filter(|p| p.mode == mode)
+            .max_by(|a, b| a.last_used_at.cmp(&b.last_used_at))
     }
 
     pub fn find_profile_by_output_dir(&self, dir: &Path) -> Option<&LibraryProfile> {
@@ -386,8 +448,17 @@ impl AppConfig {
         format!("libraries/{clean_slug}_{short_hash}.db")
     }
 
-    /// Creates or activates a library profile for `output_dir` and returns the resolved profile.
+    /// Creates or activates a library profile for `output_dir` in `Organizer` mode.
     pub fn activate_profile_for_output_dir(&mut self, output_dir: &Path) -> LibraryProfile {
+        self.activate_profile_for_output_dir_with_mode(output_dir, LibraryMode::Organizer)
+    }
+
+    /// Creates or activates a library profile for `output_dir` with explicit `LibraryMode`.
+    pub fn activate_profile_for_output_dir_with_mode(
+        &mut self,
+        output_dir: &Path,
+        mode: LibraryMode,
+    ) -> LibraryProfile {
         self.ensure_default_library_profile();
 
         if self.remember_watch_dir_per_library {
@@ -407,9 +478,11 @@ impl AppConfig {
             .find(|p| normalize_db_path(&p.output_dir) == target_norm)
         {
             existing.last_used_at = Utc::now().to_rfc3339();
+            existing.mode = mode;
             let cloned = existing.clone();
             self.active_library_id = cloned.id.clone();
             self.output_dir = Some(cloned.output_dir.clone());
+            self.library_mode = cloned.mode;
             if self.remember_watch_dir_per_library {
                 if let Some(ref remembered_w) = cloned.watch_dir {
                     self.watch_dir = Some(remembered_w.clone());
@@ -436,11 +509,44 @@ impl AppConfig {
                 None
             },
             last_used_at: Utc::now().to_rfc3339(),
+            mode,
         };
         self.library_profiles.push(profile.clone());
         self.active_library_id = id;
         self.output_dir = Some(output_dir.to_path_buf());
+        self.library_mode = mode;
         profile
+    }
+
+    /// Activates an existing remembered profile by ID and restores its saved `LibraryMode`.
+    pub fn activate_profile_by_id(&mut self, profile_id: &str) -> Option<LibraryProfile> {
+        self.ensure_default_library_profile();
+
+        if self.remember_watch_dir_per_library {
+            if let Some(cur) = self
+                .library_profiles
+                .iter_mut()
+                .find(|p| p.id == self.active_library_id)
+            {
+                cur.watch_dir = self.watch_dir.clone();
+            }
+        }
+
+        let existing = self
+            .library_profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)?;
+        existing.last_used_at = Utc::now().to_rfc3339();
+        let cloned = existing.clone();
+        self.active_library_id = cloned.id.clone();
+        self.output_dir = Some(cloned.output_dir.clone());
+        self.library_mode = cloned.mode;
+        if self.remember_watch_dir_per_library {
+            if let Some(ref remembered_w) = cloned.watch_dir {
+                self.watch_dir = Some(remembered_w.clone());
+            }
+        }
+        Some(cloned)
     }
 
     pub fn record_recent_genre(&mut self, genre: &str) {
@@ -616,5 +722,49 @@ mod tests {
             "dry_run = false\n"
         );
         assert!(!new_dir.join("catalog.db").exists());
+    }
+
+    #[test]
+    fn onnx_setup_and_update_config_defaults_and_legacy_toml_deserialize() {
+        let def = AppConfig::default();
+        assert!(!def.onnx_setup_prompt_dismissed);
+        assert!(def.check_updates_on_startup);
+        assert!(def.skipped_update_version.is_none());
+
+        // Older config files missing the new keys should deserialize with safe defaults.
+        let legacy_toml = r#"
+            auto_scan_enabled = false
+            scan_interval_secs = 300
+            instant_watch_enabled = false
+            auto_watch_catchup_scan = true
+            stability_delay_secs = 5
+            dry_run = false
+            dedupe_mode = "SizeAndBlake3"
+            delete_to_recycle_bin = true
+            hide_loops_in_library = false
+            copy_instead_of_move = false
+            pack_and_app_mode = false
+            ambiguous_zip_policy = "AskBeforeExtracting"
+            custom_sample_pack_keywords = []
+            output_switch_behavior = "AskEveryTime"
+            remember_watch_dir_per_library = false
+            library_profiles = []
+            disclaimer_accepted_version = 1
+            acknowledged_watch_dirs = []
+            low_disk_warn_gb = 10.0
+            low_disk_critical_gb = 2.0
+            audio_volume = 0.85
+            pinned_genre_pills = []
+            group_genres_by_family = false
+            auto_play_on_nav = false
+            needle_drop_preview = false
+            recent_assigned_genres = []
+            playlist_panel_open = false
+            genre_aliases = {}
+        "#;
+        let parsed: AppConfig = toml::from_str(legacy_toml).unwrap();
+        assert!(!parsed.onnx_setup_prompt_dismissed);
+        assert!(parsed.check_updates_on_startup);
+        assert!(parsed.skipped_update_version.is_none());
     }
 }

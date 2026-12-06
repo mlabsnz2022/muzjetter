@@ -16,8 +16,10 @@ use crate::audio_dsp::{
 };
 use crate::db::CatalogDb;
 use crate::events::{EngineEvent, TaskKind, TaskProgress};
-use crate::organizer::{reassign_tracks_genre, TrackReassignResult};
-use crate::regene::{download_with_fallback, models_dir, ReGenreScope};
+use crate::organizer::{
+    edit_tracks_tags, reassign_tracks_genre, TrackReassignResult, TrackTagEditResult,
+};
+use crate::regene::{download_with_fallback, models_dir, ReGenreScope, TagEditPatch, TagFieldEdit};
 
 pub const AI_MODEL_FILENAME: &str = "ai_music_detector.onnx";
 pub const AI_DETECTOR_MODEL_NAME: &str = "lofcz/ai-music-detector (Fakeprint ONNX)";
@@ -443,4 +445,31 @@ pub fn move_tracks_to_ai_folder(
     track_ids: &[i64],
 ) -> Vec<TrackReassignResult> {
     reassign_tracks_genre(db, output_dir, track_ids, "AI_GENERATED")
+}
+
+/// Tags selected tracks in place by appending `[AI?]` to their Comment tag without moving any files.
+pub fn tag_tracks_as_ai_in_place(db: &CatalogDb, track_ids: &[i64]) -> Vec<TrackTagEditResult> {
+    let mut results = Vec::with_capacity(track_ids.len());
+    for &id in track_ids {
+        let existing_comment = db
+            .get_track_by_id(id)
+            .ok()
+            .flatten()
+            .and_then(|t| t.comment)
+            .unwrap_or_default();
+        let trimmed = existing_comment.trim();
+        let updated_comment = if trimmed.to_ascii_lowercase().contains("[ai?]") {
+            trimmed.to_string()
+        } else if trimmed.is_empty() {
+            "[AI?]".to_string()
+        } else {
+            format!("{trimmed} [AI?]")
+        };
+        let patch = TagEditPatch {
+            comment: TagFieldEdit::Set(updated_comment),
+            ..Default::default()
+        };
+        results.extend(edit_tracks_tags(db, &[id], &patch));
+    }
+    results
 }

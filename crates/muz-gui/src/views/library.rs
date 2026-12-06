@@ -7,14 +7,14 @@ use egui::{RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
 use muz_core::{
     resolve_existing_genre_dir, AiVerdict, AppConfig, EngineCommand, EngineHandle, GenreCount,
-    GenreEngine, LibraryColumn, TrackFilter, TrackRecord, TrackStatus,
+    GenreEngine, LibraryColumn, TagEditPatch, TagFieldEdit, TrackFilter, TrackRecord, TrackStatus,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, format_bytes, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED,
-    TEXT_ON_ACCENT, TEXT_PRIMARY,
+    card_frame, format_bytes, responsive_split_bar, status_pill, styled_tab_button,
+    toolbar_wrapped, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED,
+    BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -25,9 +25,12 @@ pub enum SortColumn {
     Name,
     Genre,
     Bpm,
+    Key,
     Duration,
     Format,
     Album,
+    Comment,
+    Folder,
     Source,
     Size,
     DateAdded,
@@ -38,9 +41,12 @@ fn sort_column_for_library_column(col: LibraryColumn) -> Option<SortColumn> {
     match col {
         LibraryColumn::Genre => Some(SortColumn::Genre),
         LibraryColumn::Bpm => Some(SortColumn::Bpm),
+        LibraryColumn::Key => Some(SortColumn::Key),
         LibraryColumn::Duration => Some(SortColumn::Duration),
         LibraryColumn::Format => Some(SortColumn::Format),
         LibraryColumn::Album => Some(SortColumn::Album),
+        LibraryColumn::Comment => Some(SortColumn::Comment),
+        LibraryColumn::Folder => Some(SortColumn::Folder),
         LibraryColumn::Source => Some(SortColumn::Source),
         LibraryColumn::Size => Some(SortColumn::Size),
         LibraryColumn::DateAdded => Some(SortColumn::DateAdded),
@@ -54,14 +60,41 @@ fn library_column_for_sort_column(col: SortColumn) -> Option<LibraryColumn> {
         SortColumn::Name => None,
         SortColumn::Genre => Some(LibraryColumn::Genre),
         SortColumn::Bpm => Some(LibraryColumn::Bpm),
+        SortColumn::Key => Some(LibraryColumn::Key),
         SortColumn::Duration => Some(LibraryColumn::Duration),
         SortColumn::Format => Some(LibraryColumn::Format),
         SortColumn::Album => Some(LibraryColumn::Album),
+        SortColumn::Comment => Some(LibraryColumn::Comment),
+        SortColumn::Folder => Some(LibraryColumn::Folder),
         SortColumn::Source => Some(LibraryColumn::Source),
         SortColumn::Size => Some(LibraryColumn::Size),
         SortColumn::DateAdded => Some(LibraryColumn::DateAdded),
         SortColumn::Status => Some(LibraryColumn::Status),
     }
+}
+
+#[derive(Default)]
+pub struct TagEditorState {
+    pub target_ids: Vec<i64>,
+    pub is_bulk: bool,
+    pub header_label: String,
+    pub format_summary: String,
+    pub sample_path: String,
+    pub just_opened: bool,
+    pub genre: String,
+    pub apply_genre: bool,
+    pub artist: String,
+    pub apply_artist: bool,
+    pub title: String,
+    pub apply_title: bool,
+    pub album: String,
+    pub apply_album: bool,
+    pub bpm: String,
+    pub apply_bpm: bool,
+    pub musical_key: String,
+    pub apply_musical_key: bool,
+    pub comment: String,
+    pub apply_comment: bool,
 }
 
 #[derive(Default)]
@@ -103,6 +136,7 @@ pub struct LibraryViewState {
     pub assign_target_track_ids: Vec<i64>,
     pub assign_genre_input: String,
     pub assign_just_opened: bool,
+    pub tag_editor: Option<TagEditorState>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -114,63 +148,75 @@ pub fn render_library(
     ai_badges: &HashMap<i64, (AiVerdict, f32)>,
     is_rescanning_db: bool,
     active_playlist_name: &str,
+    playlist_panel_visible: bool,
     state: &mut LibraryViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
 ) -> LibraryRenderOutcome {
     let mut outcome = LibraryRenderOutcome::default();
+    let in_place = config.is_in_place_mode();
 
     card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (label, f) in [
-                ("All", TrackFilter::All),
-                ("Sorted", TrackFilter::Sorted),
-                ("UNKNOWN", TrackFilter::Unknown),
-                ("DUPES", TrackFilter::Dupe),
-            ] {
-                if styled_tab_button(ui, state.filter == f, label, TEXT_PRIMARY).clicked() {
-                    state.filter = f;
+        let hide_loops = config.hide_loops_in_library;
+        let shown_count = tracks.len();
+        let mut rescan_clicked = false;
+        let mut toggle_set_clicked = false;
+
+        responsive_split_bar(
+            ui,
+            "library_filter_bar",
+            860.0,
+            |ui| {
+                let filters: &[(&str, TrackFilter)] = if in_place {
+                    &[
+                        ("All", TrackFilter::All),
+                        ("Tagged", TrackFilter::Sorted),
+                        ("Untagged", TrackFilter::Unknown),
+                    ]
+                } else {
+                    &[
+                        ("All", TrackFilter::All),
+                        ("Sorted", TrackFilter::Sorted),
+                        ("UNKNOWN", TrackFilter::Unknown),
+                        ("DUPES", TrackFilter::Dupe),
+                    ]
+                };
+                for &(label, f) in filters {
+                    if styled_tab_button(ui, state.filter == f, label, TEXT_PRIMARY).clicked() {
+                        state.filter = f;
+                        outcome.query_changed = true;
+                    }
+                }
+
+                ui.separator();
+
+                ui.label(RichText::new("Search:").color(TEXT_MUTED));
+                let search_w = ui.available_width().clamp(140.0, 210.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut state.search)
+                        .hint_text("Filename, artist, title, genre…  (/ or Ctrl+F)")
+                        .desired_width(search_w),
+                );
+                if state.focus_search_requested {
+                    resp.request_focus();
+                    state.focus_search_requested = false;
+                }
+                if resp.changed() {
                     outcome.query_changed = true;
                 }
-            }
-
-            ui.separator();
-
-            ui.label(RichText::new("Search:").color(TEXT_MUTED));
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut state.search)
-                    .hint_text("Filename, artist, title, genre…  (/ or Ctrl+F)")
-                    .desired_width(210.0),
-            );
-            if state.focus_search_requested {
-                resp.request_focus();
-                state.focus_search_requested = false;
-            }
-            if resp.changed() {
-                outcome.query_changed = true;
-            }
-            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                resp.surrender_focus();
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let set_btn_label = if config.playlist_panel_open {
-                    "🎧 Hide Set"
-                } else {
-                    "🎧 Set Builder"
-                };
-                if styled_tab_button(
-                    ui,
-                    config.playlist_panel_open,
-                    set_btn_label,
-                    ACCENT_CYAN,
-                )
-                .on_hover_text("Toggle the Set / Playlist Builder panel on the right")
-                .clicked()
-                {
-                    outcome.toggle_playlist_panel = true;
+                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    resp.surrender_focus();
                 }
-
+            },
+            |ui| {
+                if hide_loops {
+                    status_pill(ui, "LOOPS hidden (Settings)", ACCENT_AMBER);
+                }
+                ui.label(
+                    RichText::new(format!("Showing {shown_count} track(s)"))
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_enabled_ui(!is_rescanning_db, |ui| {
                     let btn_label = if is_rescanning_db {
                         "↻ Rescanning…"
@@ -184,25 +230,35 @@ pub fn render_library(
                         )
                         .clicked()
                     {
-                        engine.send(EngineCommand::RescanDatabase);
+                        rescan_clicked = true;
                     }
                 });
-                ui.label(
-                    RichText::new(format!("Showing {} track(s)", tracks.len()))
-                        .size(12.0)
-                        .color(TEXT_MUTED),
-                );
-                if config.hide_loops_in_library {
-                    status_pill(ui, "LOOPS hidden (Settings)", ACCENT_AMBER);
+                let set_btn_label = if playlist_panel_visible {
+                    "🎧 Hide Set"
+                } else {
+                    "🎧 Set Builder"
+                };
+                if styled_tab_button(ui, playlist_panel_visible, set_btn_label, ACCENT_CYAN)
+                    .on_hover_text("Toggle the Set / Playlist Builder panel on the right")
+                    .clicked()
+                {
+                    toggle_set_clicked = true;
                 }
-            });
-        });
+            },
+        );
 
-        // Quick Multi-Select Colored Genre Pill Bar
+        if rescan_clicked {
+            engine.send(EngineCommand::RescanDatabase);
+        }
+        if toggle_set_clicked {
+            outcome.toggle_playlist_panel = true;
+        }
+
+        // Quick Multi-Select Genre Filter Bar (colored text by default; filled pill when toggled on)
         let quick_pills = build_quick_genre_pills(config, library_genres, 8);
         if !quick_pills.is_empty() || !state.genre_filters.is_empty() {
             ui.add_space(5.0);
-            ui.horizontal_wrapped(|ui| {
+            toolbar_wrapped(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
                 ui.label(
                     RichText::new("Genres:")
@@ -231,24 +287,13 @@ pub fn render_library(
                         .fill(col)
                         .stroke(egui::Stroke::new(1.0_f32, col))
                         .rounding(egui::Rounding::same(12.0))
+                        .wrap_mode(egui::TextWrapMode::Extend)
                     } else {
                         egui::Button::new(RichText::new(&label).size(11.5).color(col))
-                            .fill(egui::Color32::from_rgba_unmultiplied(
-                                col.r(),
-                                col.g(),
-                                col.b(),
-                                22,
-                            ))
-                            .stroke(egui::Stroke::new(
-                                1.0_f32,
-                                egui::Color32::from_rgba_unmultiplied(
-                                    col.r(),
-                                    col.g(),
-                                    col.b(),
-                                    135,
-                                ),
-                            ))
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE)
                             .rounding(egui::Rounding::same(12.0))
+                            .wrap_mode(egui::TextWrapMode::Extend)
                     };
                     let pill_resp = ui
                         .add(btn)
@@ -289,11 +334,13 @@ pub fn render_library(
                             outcome.config_changed = true;
                             ui.close_menu();
                         }
-                        if let Some(ref out) = config.output_dir {
-                            let folder = resolve_existing_genre_dir(out, pill_genre);
-                            if ui.button("📁 Open Genre Folder").clicked() {
-                                open_in_explorer(&folder);
-                                ui.close_menu();
+                        if !in_place {
+                            if let Some(ref out) = config.output_dir {
+                                let folder = resolve_existing_genre_dir(out, pill_genre);
+                                if ui.button("📁 Open Genre Folder").clicked() {
+                                    open_in_explorer(&folder);
+                                    ui.close_menu();
+                                }
                             }
                         }
                     });
@@ -317,7 +364,8 @@ pub fn render_library(
                                     .color(TEXT_ON_ACCENT),
                             )
                             .fill(col)
-                            .rounding(egui::Rounding::same(12.0)),
+                            .rounding(egui::Rounding::same(12.0))
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         )
                         .clicked()
                     {
@@ -344,12 +392,14 @@ pub fn render_library(
                         )
                         .fill(ACCENT_AMBER)
                         .rounding(egui::Rounding::same(10.0))
+                        .wrap_mode(egui::TextWrapMode::Extend)
                     } else {
                         egui::Button::new(
                             RichText::new("Exclude").size(11.5).color(TEXT_MUTED),
                         )
                         .fill(BG_ELEVATED)
                         .rounding(egui::Rounding::same(10.0))
+                        .wrap_mode(egui::TextWrapMode::Extend)
                     };
                     if ui
                         .add(excl_btn)
@@ -407,6 +457,7 @@ pub fn render_library(
     // DJ Keyboard Controls (active when no text box, modal, or context menu has focus)
     let modal_open = state.confirm_permanent_ids.is_some()
         || !state.assign_target_track_ids.is_empty()
+        || state.tag_editor.is_some()
         || state.more_genres_open
         || state.context_menu.is_some();
     if !ui.ctx().wants_keyboard_input() && !modal_open {
@@ -556,6 +607,12 @@ pub fn render_library(
                 state.assign_just_opened = true;
             }
         }
+        if ui.input(|i| i.key_pressed(egui::Key::E)) {
+            let targets = selected_or_focused_in_order(&sorted_ids, &state.selection);
+            if !targets.is_empty() {
+                open_tag_editor(&mut state.tag_editor, tracks, &targets);
+            }
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
             let targets: Vec<i64> = if !state.selection.checked_ids.is_empty() {
                 state.selection.checked_ids.iter().copied().collect()
@@ -602,84 +659,97 @@ pub fn render_library(
     let any_selected = !selected_vec.is_empty();
 
     card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Select All").clicked() {
-                state.selection.select_all_checked(&sorted_ids);
-            }
-            if ui.button("Select None").clicked() {
-                state.selection.clear_checked();
-            }
+        let mut open_assign = false;
+        let mut open_edit_tags = false;
+        let mut add_to_set = false;
+        let mut delete_recycle = false;
+        let mut confirm_permanent = false;
+        let selected_count = selected_vec.len();
 
-            ui.separator();
+        responsive_split_bar(
+            ui,
+            "library_batch_bar",
+            980.0,
+            |ui| {
+                if ui.button("Select All").clicked() {
+                    state.selection.select_all_checked(&sorted_ids);
+                }
+                if ui.button("Select None").clicked() {
+                    state.selection.clear_checked();
+                }
 
-            ui.label(
-                RichText::new(format!(
-                    "{} selected • {}",
-                    selected_vec.len(),
-                    format_bytes(selected_bytes)
-                ))
-                .strong()
-                .color(ACCENT_CYAN),
-            );
-            if !state.selection.highlighted_ids.is_empty() {
-                status_pill(
-                    ui,
-                    &format!("{} highlighted", state.selection.highlighted_ids.len()),
-                    TEXT_MUTED,
+                ui.separator();
+
+                ui.label(
+                    RichText::new(format!(
+                        "{selected_count} selected • {}",
+                        format_bytes(selected_bytes)
+                    ))
+                    .strong()
+                    .color(ACCENT_CYAN),
                 );
-            }
+                if !state.selection.highlighted_ids.is_empty() {
+                    status_pill(
+                        ui,
+                        &format!("{} highlighted", state.selection.highlighted_ids.len()),
+                        TEXT_MUTED,
+                    );
+                }
 
-            ui.separator();
+                ui.separator();
 
-            if ui
-                .checkbox(&mut config.auto_play_on_nav, "Auto-play ↑↓/WS")
-                .on_hover_text("Automatically start playing when stepping rows with Up/Down or W/S")
-                .changed()
-            {
-                outcome.config_changed = true;
-            }
-            if ui
-                .checkbox(&mut config.needle_drop_preview, "Needle-drop 25%")
-                .on_hover_text("Jump 25% into tracks (>20s) on keyboard playback to preview drops faster")
-                .changed()
-            {
-                outcome.config_changed = true;
-            }
-            if ui
-                .small_button("⌨ Shortcuts")
-                .on_hover_text("Show DJ keyboard shortcuts (?)")
-                .clicked()
-            {
-                state.show_shortcuts_help = !state.show_shortcuts_help;
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .checkbox(&mut config.auto_play_on_nav, "Auto-play Up/Dn/WS")
+                    .on_hover_text("Automatically start playing when stepping rows with Up/Down or W/S")
+                    .changed()
+                {
+                    outcome.config_changed = true;
+                }
+                if ui
+                    .checkbox(&mut config.needle_drop_preview, "Needle-drop 25%")
+                    .on_hover_text("Jump 25% into tracks (>20s) on keyboard playback to preview drops faster")
+                    .changed()
+                {
+                    outcome.config_changed = true;
+                }
+                if ui
+                    .small_button("⌨ Shortcuts")
+                    .on_hover_text("Show DJ keyboard shortcuts (?)")
+                    .clicked()
+                {
+                    state.show_shortcuts_help = !state.show_shortcuts_help;
+                }
+            },
+            |ui| {
                 ui.add_enabled_ui(any_selected, |ui| {
+                    let assign_lbl = if in_place { "Tag Genre…" } else { "Assign Genre…" };
+                    let assign_tip = if in_place {
+                        "Write Genre tag into selected tracks in place (0 files moved) (G)"
+                    } else {
+                        "Move all selected tracks into a genre folder & update Genre tag (G)"
+                    };
                     if ui
-                        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+                        .button(
+                            RichText::new(assign_lbl)
+                                .strong()
+                                .color(ACCENT_CYAN),
+                        )
+                        .on_hover_text(assign_tip)
                         .clicked()
                     {
-                        state.confirm_permanent_ids = Some(selected_vec.clone());
+                        open_assign = true;
                     }
 
                     if ui
                         .button(
-                            RichText::new("Move Selected to Recycle Bin")
+                            RichText::new("🏷 Edit Tags…")
                                 .strong()
-                                .color(ACCENT_AMBER),
+                                .color(ACCENT_EMERALD),
                         )
+                        .on_hover_text("Edit Genre, Artist, Title, Album, BPM, Key & Comment in place (E)")
                         .clicked()
                     {
-                        if let Some(playing_id) = audio.current_track_id() {
-                            if state.selection.is_checked(playing_id) {
-                                audio.stop();
-                            }
-                        }
-                        engine.send(EngineCommand::DeleteTracks {
-                            ids: selected_vec.clone(),
-                            permanent: false,
-                        });
-                        state.selection.clear_checked();
+                        open_edit_tags = true;
                     }
 
                     if ui
@@ -693,35 +763,66 @@ pub fn render_library(
                         ))
                         .clicked()
                     {
-                        outcome.add_to_playlist_ids = sorted_ids
-                            .iter()
-                            .copied()
-                            .filter(|id| state.selection.is_checked(*id))
-                            .collect();
+                        add_to_set = true;
                     }
 
                     if ui
                         .button(
-                            RichText::new("Assign Genre…")
+                            RichText::new("Move Selected to Recycle Bin")
                                 .strong()
-                                .color(ACCENT_CYAN),
+                                .color(ACCENT_AMBER),
                         )
-                        .on_hover_text("Move all selected tracks into a genre folder (G)")
                         .clicked()
                     {
-                        state.assign_target_track_ids = selected_vec.clone();
-                        state.assign_just_opened = true;
-                        let first_genre = selected_vec
-                            .first()
-                            .and_then(|id| tracks.iter().find(|t| t.id == *id))
-                            .map(|t| t.genre.as_str())
-                            .filter(|g| *g != "UNKNOWN" && *g != "DUPES")
-                            .unwrap_or("");
-                        state.assign_genre_input = first_genre.to_string();
+                        delete_recycle = true;
+                    }
+
+                    if ui
+                        .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
+                        .clicked()
+                    {
+                        confirm_permanent = true;
                     }
                 });
+            },
+        );
+
+        if open_assign {
+            state.assign_target_track_ids = selected_vec.clone();
+            state.assign_just_opened = true;
+            let first_genre = selected_vec
+                .first()
+                .and_then(|id| tracks.iter().find(|t| t.id == *id))
+                .map(|t| t.genre.as_str())
+                .filter(|g| *g != "UNKNOWN" && *g != "DUPES")
+                .unwrap_or("");
+            state.assign_genre_input = first_genre.to_string();
+        }
+        if open_edit_tags {
+            open_tag_editor(&mut state.tag_editor, tracks, &selected_vec);
+        }
+        if add_to_set {
+            outcome.add_to_playlist_ids = sorted_ids
+                .iter()
+                .copied()
+                .filter(|id| state.selection.is_checked(*id))
+                .collect();
+        }
+        if delete_recycle {
+            if let Some(playing_id) = audio.current_track_id() {
+                if state.selection.is_checked(playing_id) {
+                    audio.stop();
+                }
+            }
+            engine.send(EngineCommand::DeleteTracks {
+                ids: selected_vec.clone(),
+                permanent: false,
             });
-        });
+            state.selection.clear_checked();
+        }
+        if confirm_permanent {
+            state.confirm_permanent_ids = Some(selected_vec.clone());
+        }
     });
 
     ui.add_space(6.0);
@@ -734,26 +835,33 @@ pub fn render_library(
     let col_mask: u32 = visible_cols.iter().fold(0u32, |acc, c| acc | c.bit());
 
     card_frame().show(ui, |ui| {
-        ui.push_id(("library_table_cols", col_mask), |ui| {
-            let mut table = TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
-                .sense(egui::Sense::click())
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(Column::exact(28.0))
-                .column(Column::remainder().at_least(300.0));
+        ScrollArea::horizontal()
+            .id_salt("library_table_hscroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.push_id(("library_table_cols", col_mask), |ui| {
+                    let mut table = TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .sense(egui::Sense::click())
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::exact(28.0))
+                        .column(Column::remainder().at_least(300.0));
             for &col in &visible_cols {
                 let col_spec = match col {
                     LibraryColumn::Genre => Column::initial(115.0).at_least(80.0),
                     LibraryColumn::Bpm => Column::initial(62.0).at_least(52.0),
+                    LibraryColumn::Key => Column::initial(64.0).at_least(50.0),
                     LibraryColumn::Duration => Column::initial(68.0).at_least(56.0),
                     LibraryColumn::Format => Column::initial(60.0).at_least(50.0),
                     LibraryColumn::Album => Column::initial(130.0).at_least(80.0),
+                    LibraryColumn::Comment => Column::initial(160.0).at_least(90.0),
+                    LibraryColumn::Folder => Column::initial(135.0).at_least(85.0),
                     LibraryColumn::Source => Column::initial(88.0).at_least(68.0),
                     LibraryColumn::Size => Column::initial(72.0).at_least(58.0),
                     LibraryColumn::DateAdded => Column::initial(92.0).at_least(78.0),
                     LibraryColumn::Status => Column::initial(140.0).at_least(90.0),
-                    LibraryColumn::Actions => Column::initial(135.0).at_least(115.0),
+                    LibraryColumn::Actions => Column::initial(178.0).at_least(155.0),
                 };
                 table = table.column(col_spec);
             }
@@ -951,6 +1059,20 @@ pub fn render_library(
                                         ui.label(RichText::new(txt).monospace().color(color));
                                     });
                                 }
+                                LibraryColumn::Key => {
+                                    row.col(|ui| {
+                                        let key_text = t
+                                            .musical_key
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let (label, color) = match key_text {
+                                            Some(k) => (k, ACCENT_CYAN),
+                                            None => ("-", TEXT_MUTED),
+                                        };
+                                        ui.label(RichText::new(label).monospace().size(11.5).color(color));
+                                    });
+                                }
                                 LibraryColumn::Duration => {
                                     row.col(|ui| {
                                         let txt = format_duration_col(t.duration_secs);
@@ -996,6 +1118,33 @@ pub fn render_library(
                                         ui.label(RichText::new(label).size(11.5).color(color));
                                     });
                                 }
+                                LibraryColumn::Comment => {
+                                    row.col(|ui| {
+                                        let cmt = t
+                                            .comment
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let (label, color) = match cmt {
+                                            Some(c) => (c, TEXT_PRIMARY),
+                                            None => ("-", TEXT_MUTED),
+                                        };
+                                        ui.label(RichText::new(label).size(11.5).color(color))
+                                            .on_hover_text(cmt.unwrap_or(""));
+                                    });
+                                }
+                                LibraryColumn::Folder => {
+                                    row.col(|ui| {
+                                        let folder_name = track_folder_name(t);
+                                        let color = if folder_name == "-" {
+                                            TEXT_MUTED
+                                        } else {
+                                            TEXT_PRIMARY
+                                        };
+                                        ui.label(RichText::new(folder_name).size(11.5).color(color))
+                                            .on_hover_text(&t.file_path);
+                                    });
+                                }
                                 LibraryColumn::Source => {
                                     row.col(|ui| {
                                         ui.label(
@@ -1024,8 +1173,14 @@ pub fn render_library(
                                 LibraryColumn::Status => {
                                     row.col(|ui| {
                                         let (lbl, col) = match t.status {
-                                            TrackStatus::Sorted => ("Sorted", ACCENT_EMERALD),
-                                            TrackStatus::Unknown => ("UNKNOWN", ACCENT_AMBER),
+                                            TrackStatus::Sorted => (
+                                                if in_place { "Tagged" } else { "Sorted" },
+                                                ACCENT_EMERALD,
+                                            ),
+                                            TrackStatus::Unknown => (
+                                                if in_place { "Untagged" } else { "UNKNOWN" },
+                                                ACCENT_AMBER,
+                                            ),
                                             TrackStatus::Dupe => ("DUPES", ACCENT_PURPLE),
                                         };
                                         status_pill(ui, lbl, col);
@@ -1049,16 +1204,29 @@ pub fn render_library(
                                 }
                                 LibraryColumn::Actions => {
                                     row.col(|ui| {
-                                        if t.status != TrackStatus::Dupe
-                                            && ui.small_button("Assign Genre").clicked()
-                                        {
-                                            state.assign_target_track_ids = vec![t.id];
-                                            state.assign_just_opened = true;
-                                            state.assign_genre_input = if t.genre == "UNKNOWN" {
-                                                String::new()
+                                        if t.status != TrackStatus::Dupe {
+                                            let btn_lbl = if in_place {
+                                                "Tag Genre"
                                             } else {
-                                                t.genre.clone()
+                                                "Assign Genre"
                                             };
+                                            if ui.small_button(btn_lbl).clicked() {
+                                                state.assign_target_track_ids = vec![t.id];
+                                                state.assign_just_opened = true;
+                                                state.assign_genre_input = if t.genre == "UNKNOWN" {
+                                                    String::new()
+                                                } else {
+                                                    t.genre.clone()
+                                                };
+                                                row_click_handled = true;
+                                            }
+                                        }
+                                        if ui
+                                            .small_button("Tags")
+                                            .on_hover_text("Edit embedded audio tags in place (E)")
+                                            .clicked()
+                                        {
+                                            open_tag_editor(&mut state.tag_editor, tracks, &[t.id]);
                                             row_click_handled = true;
                                         }
                                         if let Some(parent) = Path::new(&t.file_path).parent() {
@@ -1119,6 +1287,7 @@ pub fn render_library(
                         }
                     });
                 });
+            });
         });
     });
 
@@ -1172,7 +1341,13 @@ pub fn render_library(
     if !state.assign_target_track_ids.is_empty() {
         let target_ids = state.assign_target_track_ids.clone();
         let target_count = target_ids.len();
-        let move_btn_label = if target_count == 1 {
+        let move_btn_label = if in_place {
+            if target_count == 1 {
+                "Write Tag".to_string()
+            } else {
+                format!("Write Tag ({target_count} Tracks)")
+            }
+        } else if target_count == 1 {
             "Move Track".to_string()
         } else {
             format!("Move {target_count} Tracks")
@@ -1186,13 +1361,31 @@ pub fn render_library(
                 .iter()
                 .any(|g| g.eq_ignore_ascii_case(state.assign_genre_input.trim()));
 
-        egui::Window::new("Assign Genre Folder")
+        let win_title = if in_place {
+            "Update Genre Tag In-Place"
+        } else {
+            "Assign Genre Folder"
+        };
+
+        egui::Window::new(win_title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
                 ui.set_min_width(280.0);
-                if target_count == 1 {
+                if in_place {
+                    if target_count == 1 {
+                        ui.label("Write Genre tag directly into the audio file (0 files moved):");
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "Write Genre tag directly into {target_count} selected tracks (0 files moved):"
+                            ))
+                            .strong()
+                            .color(ACCENT_EMERALD),
+                        );
+                    }
+                } else if target_count == 1 {
                     ui.label("Enter or pick a destination genre folder:");
                 } else {
                     ui.label(
@@ -1227,13 +1420,21 @@ pub fn render_library(
                     .show(ui, |ui| {
                         ui.set_min_width(268.0);
                         if filtered.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
+                            let hint_msg = if in_place {
+                                format!(
+                                    "No known genre matches '{}' - will write custom genre tag",
+                                    state.assign_genre_input.trim()
+                                )
+                            } else {
+                                format!(
                                     "No known genre matches '{}' - will create new folder",
                                     state.assign_genre_input.trim()
-                                ))
-                                .size(11.5)
-                                .color(ACCENT_AMBER),
+                                )
+                            };
+                            ui.label(
+                                RichText::new(hint_msg)
+                                    .size(11.5)
+                                    .color(ACCENT_AMBER),
                             );
                         } else {
                             ScrollArea::vertical()
@@ -1255,13 +1456,21 @@ pub fn render_library(
                                 });
                             if !needle.is_empty() && !exact_match {
                                 ui.separator();
-                                ui.label(
-                                    RichText::new(format!(
+                                let or_msg = if in_place {
+                                    format!(
+                                        "Or press {move_btn_label} to write custom genre '{}'",
+                                        state.assign_genre_input.trim()
+                                    )
+                                } else {
+                                    format!(
                                         "Or press {move_btn_label} to create new folder '{}'",
                                         state.assign_genre_input.trim()
-                                    ))
-                                    .size(11.0)
-                                    .color(TEXT_MUTED),
+                                    )
+                                };
+                                ui.label(
+                                    RichText::new(or_msg)
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
                                 );
                             }
                         }
@@ -1293,11 +1502,21 @@ pub fn render_library(
             });
     }
 
+    render_tag_editor_modal(
+        ui.ctx(),
+        config,
+        library_genres,
+        state,
+        audio,
+        engine,
+        &mut outcome,
+    );
     render_more_genres_window(ui.ctx(), config, library_genres, state, &mut outcome);
     render_shortcuts_window(ui.ctx(), state);
     render_track_context_menu(
         ui.ctx(),
         config,
+        tracks,
         library_genres,
         active_playlist_name,
         state,
@@ -1544,7 +1763,8 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
                 ("M", "Mute / Unmute preview audio"),
                 ("X", "Tick / untick checkboxes for highlighted rows"),
                 ("P", "Add checked / highlighted track(s) to current Set"),
-                ("G", "Assign Genre to selected / focused tracks"),
+                ("G", "Assign / update Genre on selected / focused tracks"),
+                ("E", "Edit embedded tags in place (Genre, Artist, Title, Album, BPM, Key, Comment)"),
                 ("Delete", "Move selected / focused tracks to Recycle Bin"),
                 ("Ctrl+F or /", "Focus search box"),
                 ("Ctrl+A / Esc", "Tick all visible / Clear row highlight"),
@@ -1568,6 +1788,7 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
 fn render_track_context_menu(
     ctx: &egui::Context,
     config: &mut AppConfig,
+    tracks: &[TrackRecord],
     library_genres: &[GenreCount],
     active_playlist_name: &str,
     state: &mut LibraryViewState,
@@ -1578,6 +1799,7 @@ fn render_track_context_menu(
     let Some(mut menu) = state.context_menu.take() else {
         return;
     };
+    let in_place = config.is_in_place_mode();
 
     let all_genres = collect_all_genres(&config.genre_aliases, library_genres);
     let needle = menu.genre_input.trim().to_lowercase();
@@ -1622,7 +1844,11 @@ fn render_track_context_menu(
 
                     let filter_resp = ui.add(
                         egui::TextEdit::singleline(&mut menu.genre_input)
-                            .hint_text("Move to genre… (type to filter)")
+                            .hint_text(if in_place {
+                                "Write genre tag… (type to filter)"
+                            } else {
+                                "Move to genre… (type to filter)"
+                            })
                             .desired_width(250.0),
                     );
                     if menu.just_opened {
@@ -1674,24 +1900,31 @@ fn render_track_context_menu(
                                 let custom = menu.genre_input.trim();
                                 if custom.is_empty() {
                                     ui.label(RichText::new("No genres available").color(TEXT_MUTED));
-                                } else if ui
-                                    .button(
-                                        RichText::new(format!("+ Create & Move to '{custom}'"))
-                                            .strong()
-                                            .color(ACCENT_EMERALD),
-                                    )
-                                    .clicked()
-                                {
-                                    apply_genre_reassignment(
-                                        &menu.target_ids,
-                                        custom,
-                                        config,
-                                        audio,
-                                        engine,
-                                        &mut state.selection.checked_ids,
-                                    );
-                                    outcome.config_changed = true;
-                                    close_menu = true;
+                                } else {
+                                    let custom_btn_lbl = if in_place {
+                                        format!("+ Write Tag '{custom}'")
+                                    } else {
+                                        format!("+ Create & Move to '{custom}'")
+                                    };
+                                    if ui
+                                        .button(
+                                            RichText::new(custom_btn_lbl)
+                                                .strong()
+                                                .color(ACCENT_EMERALD),
+                                        )
+                                        .clicked()
+                                    {
+                                        apply_genre_reassignment(
+                                            &menu.target_ids,
+                                            custom,
+                                            config,
+                                            audio,
+                                            engine,
+                                            &mut state.selection.checked_ids,
+                                        );
+                                        outcome.config_changed = true;
+                                        close_menu = true;
+                                    }
                                 }
                             } else {
                                 ScrollArea::vertical()
@@ -1739,6 +1972,17 @@ fn render_track_context_menu(
                     if ui
                         .selectable_label(
                             false,
+                            RichText::new("🏷 Edit All Tags… (E)").color(ACCENT_CYAN),
+                        )
+                        .clicked()
+                    {
+                        open_tag_editor(&mut state.tag_editor, tracks, &menu.target_ids);
+                        close_menu = true;
+                    }
+
+                    if ui
+                        .selectable_label(
+                            false,
                             RichText::new(format!("🎧 Add to Set ({active_playlist_name})"))
                                 .color(ACCENT_EMERALD),
                         )
@@ -1776,7 +2020,28 @@ fn render_track_context_menu(
                         ctx.copy_text(menu.primary_path.clone());
                         close_menu = true;
                     }
-                    if config.output_dir.is_some()
+                    if in_place {
+                        if ui
+                            .selectable_label(
+                                false,
+                                RichText::new("🤖 Tag Comment [AI?]").color(ACCENT_PURPLE),
+                            )
+                            .clicked()
+                        {
+                            if let Some(playing_id) = audio.current_track_id() {
+                                if menu.target_ids.contains(&playing_id) {
+                                    audio.stop();
+                                }
+                            }
+                            engine.send(EngineCommand::TagTracksAsAi {
+                                track_ids: menu.target_ids.clone(),
+                            });
+                            for id in &menu.target_ids {
+                                state.selection.checked_ids.remove(id);
+                            }
+                            close_menu = true;
+                        }
+                    } else if config.output_dir.is_some()
                         && ui
                             .selectable_label(
                                 false,
@@ -1856,9 +2121,9 @@ fn render_header_cell(
     let active = sort_col.is_some() && state.sort_col == sort_col;
     let arrow = if active {
         if state.sort_asc {
-            " ↑"
+            " ^"
         } else {
-            " ↓"
+            " v"
         }
     } else {
         ""
@@ -1930,12 +2195,12 @@ fn render_column_header_menu(
     clicked_sort: Option<SortColumn>,
 ) {
     if let Some(sc) = clicked_sort {
-        if ui.button("Sort Ascending ↑").clicked() {
+        if ui.button("Sort Ascending").clicked() {
             state.sort_col = Some(sc);
             state.sort_asc = true;
             ui.close_menu();
         }
-        if ui.button("Sort Descending ↓").clicked() {
+        if ui.button("Sort Descending").clicked() {
             state.sort_col = Some(sc);
             state.sort_asc = false;
             ui.close_menu();
@@ -2011,6 +2276,11 @@ fn compare_tracks(a: &TrackRecord, b: &TrackRecord, col: SortColumn, asc: bool) 
             }
         }
         SortColumn::Bpm => compare_opt_f64_missing_last(a.bpm, b.bpm, asc),
+        SortColumn::Key => compare_opt_str_missing_last(
+            a.musical_key.as_deref(),
+            b.musical_key.as_deref(),
+            asc,
+        ),
         SortColumn::Duration => {
             compare_opt_f64_missing_last(a.duration_secs, b.duration_secs, asc)
         }
@@ -2023,6 +2293,18 @@ fn compare_tracks(a: &TrackRecord, b: &TrackRecord, col: SortColumn, asc: bool) 
             }
         }
         SortColumn::Album => compare_opt_str_missing_last(a.album.as_deref(), b.album.as_deref(), asc),
+        SortColumn::Comment => {
+            compare_opt_str_missing_last(a.comment.as_deref(), b.comment.as_deref(), asc)
+        }
+        SortColumn::Folder => {
+            let fa = track_folder_name(a);
+            let fb = track_folder_name(b);
+            compare_opt_str_missing_last(
+                (fa != "-").then_some(fa),
+                (fb != "-").then_some(fb),
+                asc,
+            )
+        }
         SortColumn::Source => {
             let o = a
                 .genre_source
@@ -2154,6 +2436,385 @@ fn format_mm_ss(secs: f64) -> String {
     format_duration_hms(secs)
 }
 
+fn track_folder_name(t: &TrackRecord) -> &str {
+    Path::new(&t.file_path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("-")
+}
+
+fn shared_value<F>(selected: &[&TrackRecord], f: F) -> String
+where
+    F: Fn(&TrackRecord) -> Option<String>,
+{
+    let Some(first) = selected.first().and_then(|t| f(t)) else {
+        return String::new();
+    };
+    if selected
+        .iter()
+        .skip(1)
+        .all(|t| f(t).as_deref() == Some(first.as_str()))
+    {
+        first
+    } else {
+        String::new()
+    }
+}
+
+fn open_tag_editor(
+    slot: &mut Option<TagEditorState>,
+    all_tracks: &[TrackRecord],
+    target_ids: &[i64],
+) {
+    let selected: Vec<&TrackRecord> = all_tracks
+        .iter()
+        .filter(|t| target_ids.contains(&t.id))
+        .collect();
+    if selected.is_empty() {
+        return;
+    }
+
+    let is_bulk = selected.len() > 1;
+    let first = selected[0];
+    let header_label = if is_bulk {
+        format!("Bulk Edit {} Selected Tracks", selected.len())
+    } else {
+        track_display_label(first)
+    };
+    let mut exts: BTreeSet<String> = BTreeSet::new();
+    for t in &selected {
+        exts.insert(t.extension.to_uppercase());
+    }
+    let format_summary = exts.into_iter().collect::<Vec<_>>().join(" / ");
+    let sample_path = if is_bulk {
+        format!("{} files selected", selected.len())
+    } else {
+        first.file_path.clone()
+    };
+
+    let genre_fn = |t: &TrackRecord| {
+        if t.status == TrackStatus::Unknown && t.raw_tag_genre.is_none() {
+            None
+        } else {
+            t.raw_tag_genre
+                .clone()
+                .or_else(|| (t.genre != "UNKNOWN").then(|| t.genre.clone()))
+        }
+    };
+    let bpm_fn = |t: &TrackRecord| {
+        t.bpm.map(|v| {
+            if (v - v.round()).abs() < 0.05 {
+                format!("{:.0}", v.round())
+            } else {
+                format!("{:.1}", v)
+            }
+        })
+    };
+
+    let apply_all = !is_bulk;
+    *slot = Some(TagEditorState {
+        target_ids: selected.iter().map(|t| t.id).collect(),
+        is_bulk,
+        header_label,
+        format_summary,
+        sample_path,
+        just_opened: true,
+        genre: shared_value(&selected, genre_fn),
+        apply_genre: apply_all,
+        artist: shared_value(&selected, |t| t.artist.clone()),
+        apply_artist: apply_all,
+        title: shared_value(&selected, |t| t.title.clone()),
+        apply_title: apply_all,
+        album: shared_value(&selected, |t| t.album.clone()),
+        apply_album: apply_all,
+        bpm: shared_value(&selected, bpm_fn),
+        apply_bpm: apply_all,
+        musical_key: shared_value(&selected, |t| t.musical_key.clone()),
+        apply_musical_key: apply_all,
+        comment: shared_value(&selected, |t| t.comment.clone()),
+        apply_comment: apply_all,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tag_editor_modal(
+    ctx: &egui::Context,
+    config: &mut AppConfig,
+    library_genres: &[GenreCount],
+    state: &mut LibraryViewState,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+    outcome: &mut LibraryRenderOutcome,
+) {
+    let Some(mut ed) = state.tag_editor.take() else {
+        return;
+    };
+
+    let mut close_modal = false;
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close_modal = true;
+    }
+
+    let all_genres = collect_all_genres(&config.genre_aliases, library_genres);
+    let needle = ed.genre.trim().to_lowercase();
+    let genre_matches = filter_genres_by_query(&all_genres, &config.recent_assigned_genres, &needle);
+
+    egui::Window::new("Edit Audio Tags (In-Place)")
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([520.0, 0.0])
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(&ed.header_label)
+                        .size(14.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                status_pill(ui, &ed.format_summary, ACCENT_CYAN);
+            });
+            ui.label(RichText::new(&ed.sample_path).size(11.0).color(TEXT_MUTED));
+            ui.add_space(4.0);
+            status_pill(
+                ui,
+                "🔒 Files stay in place - artworks & Serato/Traktor cues are preserved",
+                ACCENT_EMERALD,
+            );
+            if ed.is_bulk {
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(
+                        "Bulk Edit: tick a field to overwrite or clear it across all selected tracks. Unticked fields stay untouched per file.",
+                    )
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+                );
+            }
+            ui.add_space(6.0);
+            ui.separator();
+
+            egui::Grid::new("tag_editor_fields_grid")
+                .num_columns(if ed.is_bulk { 3 } else { 2 })
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_genre, "");
+                    }
+                    ui.label(RichText::new("Genre:").strong());
+                    let genre_resp = ui.add(
+                        egui::TextEdit::singleline(&mut ed.genre)
+                            .hint_text("e.g. Melodic House & Techno")
+                            .desired_width(330.0),
+                    );
+                    if ed.just_opened {
+                        genre_resp.request_focus();
+                        ed.just_opened = false;
+                    }
+                    if genre_resp.changed() && ed.is_bulk {
+                        ed.apply_genre = true;
+                    }
+                    ui.end_row();
+
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_artist, "");
+                    }
+                    ui.label("Artist:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut ed.artist)
+                                .hint_text("Track artist")
+                                .desired_width(330.0),
+                        )
+                        .changed()
+                        && ed.is_bulk
+                    {
+                        ed.apply_artist = true;
+                    }
+                    ui.end_row();
+
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_title, "");
+                    }
+                    ui.label("Title:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut ed.title)
+                                .hint_text("Track title")
+                                .desired_width(330.0),
+                        )
+                        .changed()
+                        && ed.is_bulk
+                    {
+                        ed.apply_title = true;
+                    }
+                    ui.end_row();
+
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_album, "");
+                    }
+                    ui.label("Album:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut ed.album)
+                                .hint_text("Album / EP / Release")
+                                .desired_width(330.0),
+                        )
+                        .changed()
+                        && ed.is_bulk
+                    {
+                        ed.apply_album = true;
+                    }
+                    ui.end_row();
+
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_bpm, "");
+                    }
+                    ui.label("BPM:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut ed.bpm)
+                                .hint_text("e.g. 128 or 126.5")
+                                .desired_width(140.0),
+                        )
+                        .changed()
+                        && ed.is_bulk
+                    {
+                        ed.apply_bpm = true;
+                    }
+                    ui.end_row();
+
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_musical_key, "");
+                    }
+                    ui.label("Key:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut ed.musical_key)
+                                .hint_text("e.g. 8A, Am, F#m")
+                                .desired_width(140.0),
+                        )
+                        .changed()
+                        && ed.is_bulk
+                    {
+                        ed.apply_musical_key = true;
+                    }
+                    ui.end_row();
+
+                    if ed.is_bulk {
+                        ui.checkbox(&mut ed.apply_comment, "");
+                    }
+                    ui.label("Comment:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut ed.comment)
+                                .hint_text("DJ notes / energy / tags")
+                                .desired_width(330.0),
+                        )
+                        .changed()
+                        && ed.is_bulk
+                    {
+                        ed.apply_comment = true;
+                    }
+                    ui.end_row();
+                });
+
+            if !genre_matches.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Quick Genre Suggestions:")
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for g in genre_matches.iter().take(10) {
+                        if ui
+                            .small_button(RichText::new(g).size(11.0).color(genre_color(g)))
+                            .clicked()
+                        {
+                            ed.genre = g.clone();
+                            ed.apply_genre = true;
+                        }
+                    }
+                });
+            }
+
+            ui.add_space(8.0);
+            let bpm_valid = !ed.apply_bpm
+                || ed.bpm.trim().is_empty()
+                || muz_core::parse_bpm_tag(ed.bpm.trim()).is_some();
+            if !bpm_valid {
+                ui.label(
+                    RichText::new("BPM must be a number between 30 and 300 (or leave blank to clear)")
+                        .size(11.5)
+                        .color(ACCENT_RED),
+                );
+            }
+
+            let any_applied = !ed.is_bulk
+                || ed.apply_genre
+                || ed.apply_artist
+                || ed.apply_title
+                || ed.apply_album
+                || ed.apply_bpm
+                || ed.apply_musical_key
+                || ed.apply_comment;
+
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(bpm_valid && any_applied, |ui| {
+                    if ui
+                        .button(
+                            RichText::new("✓ Save Tags In-Place")
+                                .strong()
+                                .color(ACCENT_EMERALD),
+                        )
+                        .clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if ed.target_ids.contains(&playing_id) {
+                                audio.stop();
+                            }
+                        }
+                        let patch = TagEditPatch {
+                            genre: TagFieldEdit::from_optional_input(ed.apply_genre, &ed.genre),
+                            artist: TagFieldEdit::from_optional_input(ed.apply_artist, &ed.artist),
+                            title: TagFieldEdit::from_optional_input(ed.apply_title, &ed.title),
+                            album: TagFieldEdit::from_optional_input(ed.apply_album, &ed.album),
+                            bpm: TagFieldEdit::from_optional_input(ed.apply_bpm, &ed.bpm),
+                            musical_key: TagFieldEdit::from_optional_input(
+                                ed.apply_musical_key,
+                                &ed.musical_key,
+                            ),
+                            comment: TagFieldEdit::from_optional_input(
+                                ed.apply_comment,
+                                &ed.comment,
+                            ),
+                        };
+                        if let TagFieldEdit::Set(ref g) = patch.genre {
+                            config.record_recent_genre(g);
+                            outcome.config_changed = true;
+                        }
+                        engine.send(EngineCommand::EditTracksTags {
+                            track_ids: ed.target_ids.clone(),
+                            patch,
+                        });
+                        close_modal = true;
+                    }
+                });
+                if ui.button("Cancel").clicked() {
+                    close_modal = true;
+                }
+            });
+        });
+
+    if !close_modal {
+        state.tag_editor = Some(ed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2176,6 +2837,9 @@ mod tests {
             album: None,
             bpm,
             duration_secs,
+            comment: None,
+            musical_key: None,
+            file_mtime: None,
             status: TrackStatus::Sorted,
             duplicate_of_path: None,
             processed_at: "2026-12-06T03:00:00Z".to_string(),

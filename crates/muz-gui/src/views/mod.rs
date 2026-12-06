@@ -1,6 +1,7 @@
 pub mod ai_detect_tab;
 pub mod dashboard;
 pub mod genre_ui;
+pub mod help;
 pub mod library;
 pub mod playlist;
 pub mod regene_tab;

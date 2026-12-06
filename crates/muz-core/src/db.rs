@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 pub type MissingTrackTiming = (i64, String, Option<f64>, Option<f64>);
+pub type TrackStampMap = HashMap<String, (i64, u64, Option<i64>)>;
 
 const EXCLUDE_LOOPS_SQL: &str =
     " AND LOWER(genre) != 'loops' AND LOWER(REPLACE(file_path, '/', '\\')) NOT LIKE '%\\loops\\%'";
@@ -143,6 +144,9 @@ pub struct TrackRecord {
     pub album: Option<String>,
     pub bpm: Option<f64>,
     pub duration_secs: Option<f64>,
+    pub comment: Option<String>,
+    pub musical_key: Option<String>,
+    pub file_mtime: Option<i64>,
     pub status: TrackStatus,
     pub duplicate_of_path: Option<String>,
     pub processed_at: String,
@@ -166,6 +170,9 @@ pub struct NewTrack {
     pub album: Option<String>,
     pub bpm: Option<f64>,
     pub duration_secs: Option<f64>,
+    pub comment: Option<String>,
+    pub musical_key: Option<String>,
+    pub file_mtime: Option<i64>,
     pub status: TrackStatus,
     pub duplicate_of_path: Option<String>,
     pub batch_id: String,
@@ -418,6 +425,9 @@ impl CatalogDb {
                 album TEXT,
                 bpm REAL,
                 duration_secs REAL,
+                comment TEXT,
+                musical_key TEXT,
+                file_mtime INTEGER,
                 status TEXT NOT NULL,
                 duplicate_of_path TEXT,
                 processed_at TEXT NOT NULL,
@@ -551,6 +561,28 @@ impl CatalogDb {
                 ON playlist_items(playlist_id, position);
             "#,
         )?;
+
+        // Idempotent column migrations for existing databases
+        let mut existing_cols = HashSet::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for row in rows {
+                existing_cols.insert(row?);
+            }
+        }
+        for (col_name, col_type) in [
+            ("comment", "TEXT"),
+            ("musical_key", "TEXT"),
+            ("file_mtime", "INTEGER"),
+        ] {
+            if !existing_cols.contains(col_name) {
+                conn.execute(
+                    &format!("ALTER TABLE tracks ADD COLUMN {col_name} {col_type}"),
+                    [],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -563,12 +595,14 @@ impl CatalogDb {
                 file_path, original_path, source_zip, file_name, extension,
                 file_size, blake3_hash, genre, genre_source, raw_tag_genre,
                 artist, title, album, bpm, duration_secs,
+                comment, musical_key, file_mtime,
                 status, duplicate_of_path, processed_at, batch_id
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15,
-                ?16, ?17, ?18, ?19
+                ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22
             )
             ON CONFLICT(file_path) DO UPDATE SET
                 file_size = excluded.file_size,
@@ -581,6 +615,9 @@ impl CatalogDb {
                 album = excluded.album,
                 bpm = excluded.bpm,
                 duration_secs = excluded.duration_secs,
+                comment = excluded.comment,
+                musical_key = excluded.musical_key,
+                file_mtime = excluded.file_mtime,
                 status = excluded.status,
                 duplicate_of_path = excluded.duplicate_of_path,
                 processed_at = excluded.processed_at,
@@ -602,6 +639,9 @@ impl CatalogDb {
                 track.album,
                 track.bpm,
                 track.duration_secs,
+                track.comment,
+                track.musical_key,
+                track.file_mtime,
                 track.status.as_str(),
                 track.duplicate_of_path,
                 now,
@@ -768,9 +808,9 @@ impl CatalogDb {
         if !trimmed_search.is_empty() {
             let pattern = format!("%{}%", trimmed_search.to_lowercase());
             sql.push_str(
-                " AND (LOWER(file_name) LIKE ? OR LOWER(genre) LIKE ? OR LOWER(COALESCE(artist,'')) LIKE ? OR LOWER(COALESCE(title,'')) LIKE ?)",
+                " AND (LOWER(file_name) LIKE ? OR LOWER(genre) LIKE ? OR LOWER(COALESCE(artist,'')) LIKE ? OR LOWER(COALESCE(title,'')) LIKE ? OR LOWER(COALESCE(comment,'')) LIKE ? OR LOWER(COALESCE(musical_key,'')) LIKE ? OR LOWER(file_path) LIKE ?)",
             );
-            for _ in 0..4 {
+            for _ in 0..7 {
                 bind_vals.push(rusqlite::types::Value::Text(pattern.clone()));
             }
         }
@@ -1720,6 +1760,7 @@ impl CatalogDb {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
+        let file_mtime = file_mtime_epoch(new_path);
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
@@ -1731,10 +1772,95 @@ impl CatalogDb {
                 genre_source = 'Re-genre AI',
                 status = 'Sorted',
                 file_size = ?4,
-                blake3_hash = ?5
-            WHERE id = ?6
+                file_mtime = ?5,
+                blake3_hash = ?6
+            WHERE id = ?7
             "#,
-            params![path_str, file_name, new_genre, new_size as i64, new_hash, id],
+            params![
+                path_str,
+                file_name,
+                new_genre,
+                new_size as i64,
+                file_mtime,
+                new_hash,
+                id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_indexed_track_stamps(&self) -> Result<TrackStampMap> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id, file_path, file_size, file_mtime FROM tracks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? as u64,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id, path, size, mtime) = row?;
+            out.insert(normalize_stored_path(&path), (id, size, mtime));
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_track_metadata_in_place(
+        &self,
+        id: i64,
+        genre: &str,
+        raw_tag_genre: Option<&str>,
+        genre_source: &str,
+        artist: Option<&str>,
+        title: Option<&str>,
+        album: Option<&str>,
+        bpm: Option<f64>,
+        comment: Option<&str>,
+        musical_key: Option<&str>,
+        status: TrackStatus,
+        file_size: u64,
+        file_mtime: Option<i64>,
+        blake3_hash: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET genre = ?1,
+                raw_tag_genre = ?2,
+                genre_source = ?3,
+                artist = ?4,
+                title = ?5,
+                album = ?6,
+                bpm = ?7,
+                comment = ?8,
+                musical_key = ?9,
+                status = ?10,
+                file_size = ?11,
+                file_mtime = ?12,
+                blake3_hash = COALESCE(?13, blake3_hash)
+            WHERE id = ?14
+            "#,
+            params![
+                genre,
+                raw_tag_genre,
+                genre_source,
+                artist,
+                title,
+                album,
+                bpm,
+                comment,
+                musical_key,
+                status.as_str(),
+                file_size as i64,
+                file_mtime,
+                blake3_hash,
+                id
+            ],
         )?;
         Ok(())
     }
@@ -2181,29 +2307,40 @@ impl CatalogDb {
 }
 
 fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
-    let status_str: String = r.get(16)?;
+    let status_str: String = r.get("status")?;
     Ok(TrackRecord {
-        id: r.get(0)?,
-        file_path: r.get(1)?,
-        original_path: r.get(2)?,
-        source_zip: r.get(3)?,
-        file_name: r.get(4)?,
-        extension: r.get(5)?,
-        file_size: r.get::<_, i64>(6)? as u64,
-        blake3_hash: r.get(7)?,
-        genre: r.get(8)?,
-        genre_source: r.get(9)?,
-        raw_tag_genre: r.get(10)?,
-        artist: r.get(11)?,
-        title: r.get(12)?,
-        album: r.get(13)?,
-        bpm: r.get(14)?,
-        duration_secs: r.get(15)?,
+        id: r.get("id")?,
+        file_path: r.get("file_path")?,
+        original_path: r.get("original_path")?,
+        source_zip: r.get("source_zip")?,
+        file_name: r.get("file_name")?,
+        extension: r.get("extension")?,
+        file_size: r.get::<_, i64>("file_size")? as u64,
+        blake3_hash: r.get("blake3_hash")?,
+        genre: r.get("genre")?,
+        genre_source: r.get("genre_source")?,
+        raw_tag_genre: r.get("raw_tag_genre")?,
+        artist: r.get("artist")?,
+        title: r.get("title")?,
+        album: r.get("album")?,
+        bpm: r.get("bpm")?,
+        duration_secs: r.get("duration_secs")?,
+        comment: r.get("comment").unwrap_or(None),
+        musical_key: r.get("musical_key").unwrap_or(None),
+        file_mtime: r.get("file_mtime").unwrap_or(None),
         status: TrackStatus::from_db_str(&status_str),
-        duplicate_of_path: r.get(17)?,
-        processed_at: r.get(18)?,
-        batch_id: r.get(19)?,
+        duplicate_of_path: r.get("duplicate_of_path")?,
+        processed_at: r.get("processed_at")?,
+        batch_id: r.get("batch_id")?,
     })
+}
+
+pub fn file_mtime_epoch(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
 }
 
 fn row_to_pending_zip(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingZipRecord> {

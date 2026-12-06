@@ -7,7 +7,7 @@ use anyhow::Result;
 use walkdir::WalkDir;
 
 use crate::config::DedupeMode;
-use crate::db::{CatalogDb, NewTrack, TrackStatus};
+use crate::db::{file_mtime_epoch, normalize_db_path, CatalogDb, NewTrack, TrackStatus};
 use crate::genre::{sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER};
 use crate::metadata::{extract_metadata, MetadataHints};
 use crate::scanner::AudioFormat;
@@ -200,6 +200,7 @@ pub fn sync_existing_output_library(
         }
 
         let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let mtime = file_mtime_epoch(path);
         let rel = path.strip_prefix(output_dir).unwrap_or(path);
         let mut comps = rel.components();
         let top_folder = comps
@@ -251,6 +252,9 @@ pub fn sync_existing_output_library(
             album: meta.album,
             bpm: meta.bpm,
             duration_secs: meta.duration_secs,
+            comment: meta.comment,
+            musical_key: meta.musical_key,
+            file_mtime: mtime,
             status,
             duplicate_of_path: None,
             batch_id: "existing_sync".to_string(),
@@ -261,6 +265,155 @@ pub fn sync_existing_output_library(
     }
 
     Ok(added)
+}
+
+fn is_skipped_dj_system_dir(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".muzjetter_tmp")
+        || name.eq_ignore_ascii_case("_Serato_")
+        || name.eq_ignore_ascii_case("_Serato_Backup")
+        || name.eq_ignore_ascii_case("PIONEER")
+        || name.eq_ignore_ascii_case("Engine Library")
+        || name.eq_ignore_ascii_case(".git")
+        || name.eq_ignore_ascii_case("$RECYCLE.BIN")
+        || name.eq_ignore_ascii_case("System Volume Information")
+}
+
+/// Scans an existing DJ / music library (`library_dir`) read-only without moving or renaming any files.
+/// Uses embedded audio tags verbatim (`UNKNOWN` / Untagged when no genre tag exists) and refreshes
+/// SQLite rows whenever a file's size or mtime changes externally.
+pub fn sync_in_place_library<F>(
+    library_dir: &Path,
+    genre_engine: &GenreEngine,
+    db: &CatalogDb,
+    mut on_progress: F,
+) -> Result<usize>
+where
+    F: FnMut(u64, u64, &str),
+{
+    if !library_dir.exists() {
+        return Ok(0);
+    }
+
+    let _ = db.remove_missing_tracks_under(library_dir);
+    let existing_stamps = db.list_indexed_track_stamps()?;
+
+    let walker = WalkDir::new(library_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().is_dir() {
+                let name = e.file_name().to_string_lossy();
+                if is_skipped_dj_system_dir(&name) {
+                    return false;
+                }
+            }
+            true
+        });
+
+    let mut audio_files: Vec<(PathBuf, AudioFormat)> = Vec::new();
+    for entry_res in walker {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(fmt) = AudioFormat::from_path(path) {
+            audio_files.push((path.to_path_buf(), fmt));
+        }
+    }
+
+    let total = audio_files.len() as u64;
+    let mut updated_count = 0usize;
+
+    for (idx, (path, fmt)) in audio_files.into_iter().enumerate() {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+
+        if idx == 0 || idx % 25 == 0 || idx + 1 == total as usize {
+            on_progress((idx + 1) as u64, total, &file_name);
+        }
+
+        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let mtime = file_mtime_epoch(&path);
+        let norm_key = normalize_db_path(&path);
+
+        if let Some(&(_id, prev_size, prev_mtime)) = existing_stamps.get(&norm_key) {
+            let mtime_unchanged = match (prev_mtime, mtime) {
+                (Some(a), Some(b)) => (a - b).abs() <= 2,
+                (None, None) => true,
+                _ => false,
+            };
+            if prev_size == size && mtime_unchanged {
+                continue;
+            }
+        }
+
+        let meta = extract_metadata(&path, genre_engine, MetadataHints::default());
+        let raw_clean = meta
+            .raw_genre
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "unknown" | "none" | "untagged" | "n/a"
+                    )
+            })
+            .map(ToString::to_string);
+
+        let (status, genre_name, genre_source) = match raw_clean {
+            Some(exact_tag) => {
+                let src = meta
+                    .genre_source
+                    .map(|s| s.as_str().to_string())
+                    .unwrap_or_else(|| "ID3 Tag".to_string());
+                (TrackStatus::Sorted, exact_tag, src)
+            }
+            None => (
+                TrackStatus::Unknown,
+                "UNKNOWN".to_string(),
+                "Untagged".to_string(),
+            ),
+        };
+
+        let track = NewTrack {
+            file_path: path.to_string_lossy().to_string(),
+            original_path: path.to_string_lossy().to_string(),
+            source_zip: None,
+            file_name,
+            extension: fmt.ext_str().to_string(),
+            file_size: size,
+            blake3_hash: None,
+            genre: genre_name,
+            genre_source,
+            raw_tag_genre: meta.raw_genre,
+            artist: meta.artist,
+            title: meta.title,
+            album: meta.album,
+            bpm: meta.bpm,
+            duration_secs: meta.duration_secs,
+            comment: meta.comment,
+            musical_key: meta.musical_key,
+            file_mtime: mtime,
+            status,
+            duplicate_of_path: None,
+            batch_id: "in_place_sync".to_string(),
+        };
+
+        db.insert_track(&track)?;
+        updated_count += 1;
+    }
+
+    Ok(updated_count)
 }
 
 /// Computes a collision-free destination path inside `target_dir`.

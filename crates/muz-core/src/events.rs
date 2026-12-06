@@ -8,8 +8,9 @@ use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
 use crate::organizer::TidyFoldersSummary;
 use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
-use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope};
+use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope, TagEditPatch};
 use crate::scanner::ZipKind;
+use crate::updater::{UpdateCheckOutcome, UpdateInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskKind {
@@ -25,6 +26,7 @@ pub enum TaskKind {
     DetectingAi,
     ExportingPlaylist,
     TidyingFolders,
+    DownloadingUpdate,
 }
 
 impl TaskKind {
@@ -42,6 +44,7 @@ impl TaskKind {
             Self::DetectingAi => "Scanning for AI-Generated Audio",
             Self::ExportingPlaylist => "Exporting Playlist Set",
             Self::TidyingFolders => "Tidying Library Folders",
+            Self::DownloadingUpdate => "Downloading App Update",
         }
     }
 }
@@ -119,6 +122,25 @@ pub enum EngineEvent {
     AiDetectionFinished(AiScanSummary),
     PlaylistExportFinished(PlaylistExportSummary),
     TidyFoldersFinished(TidyFoldersSummary),
+    TagEditFinished {
+        updated: usize,
+        failed: usize,
+        in_place: bool,
+    },
+    AllModelsDownloadFinished {
+        regene_installed: bool,
+        ai_installed: bool,
+        error: Option<String>,
+    },
+    UpdateCheckFinished {
+        manual: bool,
+        outcome: Result<UpdateCheckOutcome, String>,
+    },
+    UpdateInstalledRestartRequired {
+        exe_path: PathBuf,
+        version: String,
+    },
+    UpdateInstallFailed(String),
     CatalogChanged,
     Error(String),
 }
@@ -169,8 +191,18 @@ pub enum EngineCommand {
     MoveTracksToAiFolder {
         track_ids: Vec<i64>,
     },
+    EditTracksTags {
+        track_ids: Vec<i64>,
+        patch: TagEditPatch,
+    },
+    TagTracksAsAi {
+        track_ids: Vec<i64>,
+    },
     ExportPlaylist(PlaylistExportOptions),
     ClearActivityLog,
     TidyOutputFolders,
+    DownloadAllModels,
+    CheckForUpdates { manual: bool },
+    InstallUpdate(UpdateInfo),
     Shutdown,
 }

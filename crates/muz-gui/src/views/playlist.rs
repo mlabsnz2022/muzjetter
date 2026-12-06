@@ -403,7 +403,7 @@ pub fn render_playlist_panel(
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(draft_tracks.len() >= 2, |ui| {
                 if ui
-                    .small_button("Sort BPM ↑")
+                    .small_button("Sort BPM (Asc)")
                     .on_hover_text("Sort set tracks from lowest to highest BPM (missing BPM last)")
                     .clicked()
                 {

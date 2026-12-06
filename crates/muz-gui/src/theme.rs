@@ -1,4 +1,6 @@
-use egui::{Color32, Margin, RichText, Rounding, Stroke, Ui, Vec2};
+use egui::{
+    Color32, Margin, RichText, Rounding, Stroke, TextStyle, TextWrapMode, Ui, Vec2, WidgetText,
+};
 
 pub const BG_PRIMARY: Color32 = Color32::from_rgb(17, 20, 27);
 pub const BG_SURFACE: Color32 = Color32::from_rgb(24, 29, 39);
@@ -63,14 +65,19 @@ pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) {
         1.0_f32,
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 140),
     );
-    egui::Frame::none()
-        .fill(fill)
-        .stroke(stroke)
-        .rounding(Rounding::same(12.0))
-        .inner_margin(Margin::symmetric(8.0, 3.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(color));
-        });
+    let galley = WidgetText::from(RichText::new(text).size(11.5).strong().color(color)).into_galley(
+        ui,
+        Some(TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Body,
+    );
+    let pad = Vec2::new(8.0, 3.0);
+    let desired = galley.size() + pad * 2.0;
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(rect, Rounding::same(12.0), fill, stroke);
+        ui.painter().galley(rect.min + pad, galley, color);
+    }
 }
 
 pub fn styled_tab_button(
@@ -89,13 +96,116 @@ pub fn styled_tab_button(
             .fill(ACCENT_CYAN)
             .stroke(Stroke::new(1.0_f32, ACCENT_CYAN))
             .rounding(Rounding::same(6.0))
+            .wrap_mode(TextWrapMode::Extend)
     } else {
         egui::Button::new(text)
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .rounding(Rounding::same(6.0))
+            .wrap_mode(TextWrapMode::Extend)
     };
     ui.add(btn)
+}
+
+/// Renders a wrapping toolbar where individual widgets stay single-line and wrap
+/// cleanly between controls instead of splitting labels mid-word.
+pub fn toolbar_wrapped(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+        add_contents(ui);
+    });
+}
+
+/// Pure hysteresis decision helper for single-row vs two-row split toolbars.
+pub fn choose_single_row_layout(
+    avail_w: f32,
+    prev_single_row: bool,
+    needed_w: f32,
+    hysteresis: f32,
+) -> bool {
+    if prev_single_row {
+        avail_w >= needed_w
+    } else {
+        avail_w >= needed_w + hysteresis
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SplitBarMemory {
+    initialized: bool,
+    single_row: bool,
+    left_w: f32,
+    right_w: f32,
+}
+
+/// Renders a split toolbar with left and right control groups.
+/// On wide viewports, left and right sit on one row; when available width drops below
+/// what both groups require, they break cleanly into two wrapping rows with zero overlap.
+pub fn responsive_split_bar(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    min_single_row_hint: f32,
+    add_left: impl FnOnce(&mut Ui),
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let id = ui.make_persistent_id(id_salt);
+    let mut mem = ui
+        .data(|d| d.get_temp::<SplitBarMemory>(id))
+        .unwrap_or_default();
+
+    let avail = ui.available_width();
+    let needed = if mem.left_w > 0.0 && mem.right_w > 0.0 {
+        mem.left_w + mem.right_w + 18.0
+    } else {
+        min_single_row_hint
+    };
+    let prev_single = if mem.initialized {
+        mem.single_row
+    } else {
+        avail >= min_single_row_hint
+    };
+    let use_single_row = choose_single_row_layout(avail, prev_single, needed, 24.0);
+
+    if use_single_row {
+        let mut left_w = 0.0_f32;
+        let mut right_w = 0.0_f32;
+        ui.horizontal(|ui| {
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+            let l = ui.horizontal(|ui| add_left(ui)).response;
+            left_w = l.rect.width();
+            let spacing_x = ui.spacing().item_spacing.x;
+            let gap = if mem.right_w > 0.0 {
+                (avail - left_w - mem.right_w - spacing_x * 2.0).max(0.0)
+            } else {
+                8.0
+            };
+            if gap > 0.5 {
+                ui.add_space(gap);
+            }
+            let r = ui.horizontal(|ui| add_right(ui)).response;
+            right_w = r.rect.width();
+        });
+        if (left_w - mem.left_w).abs() > 1.0
+            || (right_w - mem.right_w).abs() > 1.0
+            || (left_w + right_w + 18.0) > avail
+        {
+            ui.ctx().request_repaint();
+        }
+        mem = SplitBarMemory {
+            initialized: true,
+            single_row: true,
+            left_w,
+            right_w,
+        };
+    } else {
+        toolbar_wrapped(ui, add_left);
+        ui.add_space(4.0);
+        toolbar_wrapped(ui, add_right);
+        mem.initialized = true;
+        mem.single_row = false;
+    }
+
+    ui.data_mut(|d| d.insert_temp(id, mem));
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -111,5 +221,26 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.0} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_single_row_layout;
+
+    #[test]
+    fn split_bar_breakpoint_and_hysteresis_prevent_oscillation() {
+        // Wide viewport enters and stays single-row.
+        assert!(choose_single_row_layout(1200.0, true, 900.0, 24.0));
+        assert!(choose_single_row_layout(900.0, true, 900.0, 24.0));
+
+        // Dropping below needed width collapses to two-row mode.
+        assert!(!choose_single_row_layout(899.0, true, 900.0, 24.0));
+
+        // While already collapsed, widening slightly above needed_w stays collapsed
+        // until clearing the hysteresis band (900 + 24 = 924).
+        assert!(!choose_single_row_layout(905.0, false, 900.0, 24.0));
+        assert!(!choose_single_row_layout(923.5, false, 900.0, 24.0));
+        assert!(choose_single_row_layout(924.0, false, 900.0, 24.0));
     }
 }

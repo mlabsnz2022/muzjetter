@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MuzJetter v1.0.7 User Manual - Complete DJ &amp; Producer Guide</title>
+  <link rel="icon" type="image/png" href="logo.png" />
+  <style>
+    :root {
+      --bg-page: #11141b;
+      --bg-card: #181d27;
+      --bg-soft: #202735;
+      --bg-deep: #0c0e13;
+      --border: #30394d;
+      --ink: #ecf1f9;
+      --muted: #94a3b8;
+      --cyan: #22d3ee;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Inter, Arial, sans-serif;
+      background: var(--bg-page);
+      color: var(--ink);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      background: var(--bg-deep);
+      color: var(--cyan);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-family: ui-monospace, Consolas, Menlo, monospace;
+      font-size: 0.88em;
+    }
+    kbd {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      color: var(--ink);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.84em;
+      font-weight: 700;
+    }
+
+    /* Top Bar (Web) */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(17, 20, 27, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1rem;
+      color: var(--ink);
+    }
+    .topbar-brand img { height: 26px; width: auto; }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-weight: 700;
+      font-size: 0.86rem;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      color: var(--ink);
+      cursor: pointer;
+      text-decoration: none !important;
+    }
+    .btn-cyan {
+      background: var(--cyan);
+      color: #0b1017;
+      border-color: var(--cyan);
+    }
+    .btn-emerald {
+      background: var(--emerald);
+      color: #0b1017;
+      border-color: var(--emerald);
+    }
+
+    /* Shell */
+    .layout {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 24px 20px 60px;
+      display: grid;
+      grid-template-columns: 260px 1fr;
+      gap: 28px;
+      align-items: start;
+    }
+    .sidebar {
+      position: sticky;
+      top: 72px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .sidebar h4 {
+      margin: 0 0 10px;
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .sidebar a {
+      display: block;
+      padding: 6px 8px;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 500;
+    }
+    .sidebar a:hover {
+      background: var(--bg-soft);
+      color: var(--cyan);
+      text-decoration: none;
+    }
+
+    .doc-body { min-width: 0; }
+
+    /* Dark Branded Cover Page (stays dark in both screen & PDF!) */
+    .cover-page {
+      background:
+        radial-gradient(640px 320px at 85% 10%, rgba(34, 211, 238, 0.22), transparent 65%),
+        radial-gradient(600px 320px at 12% 90%, rgba(52, 211, 153, 0.16), transparent 65%),
+        #111622;
+      color: #ecf1f9;
+      border: 1.5px solid #2b364d;
+      border-radius: 16px;
+      padding: 40px 36px;
+      margin-bottom: 30px;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .cover-logo {
+      width: 240px;
+      height: auto;
+      display: block;
+      margin-bottom: 20px;
+    }
+    .cover-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: rgba(52, 211, 153, 0.16);
+      color: #34d399;
+      border: 1px solid rgba(52, 211, 153, 0.42);
+      margin-bottom: 12px;
+    }
+    .cover-page h1 {
+      margin: 0 0 10px;
+      font-size: 2.2rem;
+      line-height: 1.15;
+      color: #ffffff;
+    }
+    .cover-page .cover-sub {
+      margin: 0 0 24px;
+      font-size: 1.03rem;
+      color: #b4c0d4;
+      max-width: 720px;
+    }
+    .cover-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .cover-mode-card {
+      background: rgba(24, 30, 44, 0.92);
+      border: 1px solid #303b54;
+      border-radius: 10px;
+      padding: 14px;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .cover-mode-card h3 {
+      margin: 0 0 6px;
+      font-size: 0.98rem;
+      color: #22d3ee;
+    }
+    .cover-mode-card.dj h3 { color: #34d399; }
+    .cover-mode-card.packs h3 { color: #a78bfa; }
+    .cover-mode-card p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    /* Chapters */
+    .chapter {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px 28px;
+      margin-bottom: 24px;
+    }
+    .chapter-tag {
+      display: inline-block;
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin-bottom: 4px;
+    }
+    .chapter h2 {
+      margin: 0 0 14px;
+      font-size: 1.55rem;
+      line-height: 1.25;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .chapter h3 {
+      margin: 20px 0 8px;
+      font-size: 1.12rem;
+      color: var(--ink);
+    }
+    .chapter p { margin: 0 0 10px; color: var(--ink); }
+    .chapter ul, .chapter ol { margin: 8px 0 14px; padding-left: 22px; }
+    .chapter li { margin-bottom: 6px; }
+
+    .callout {
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin: 14px 0;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      font-size: 0.94rem;
+    }
+    .callout.emerald {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.08);
+    }
+    .callout.amber {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.08);
+    }
+    .callout.cyan {
+      border-color: rgba(34, 211, 238, 0.45);
+      background: rgba(34, 211, 238, 0.08);
+    }
+    .callout strong.title { display: block; margin-bottom: 4px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0 16px;
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-soft);
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    figure.screenshot {
+      margin: 16px 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--bg-deep);
+    }
+    figure.screenshot img {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    figure.screenshot figcaption {
+      padding: 8px 12px;
+      font-size: 0.84rem;
+      color: var(--muted);
+      background: var(--bg-soft);
+      border-top: 1px solid var(--border);
+    }
+
+    .screenshot-placeholder {
+      margin: 16px 0;
+      border: 1.5px dashed rgba(34, 211, 238, 0.5);
+      border-radius: 10px;
+      padding: 20px 18px;
+      text-align: center;
+      background: rgba(32, 39, 53, 0.45);
+    }
+    .screenshot-placeholder .ph-title {
+      font-weight: 700;
+      font-size: 0.96rem;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+    .screenshot-placeholder .ph-desc {
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .cover-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Clean Print-Friendly Light Interior with Dark Branded Cover Page */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 14mm 14mm 15mm 14mm;
+      }
+      body {
+        background: #ffffff !important;
+        color: #0f172a !important;
+        font-size: 10.2pt;
+        line-height: 1.48;
+      }
+      .no-print, .topbar, .sidebar { display: none !important; }
+      .layout {
+        display: block;
+        max-width: 100%;
+        padding: 0;
+        margin: 0;
+      }
+      .cover-page {
+        page-break-after: always;
+        break-after: page;
+        min-height: 255mm;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        border-radius: 12px;
+        margin: 0;
+      }
+      .chapter {
+        background: #ffffff !important;
+        color: #0f172a !important;
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 8px;
+        padding: 16px 18px;
+        margin-bottom: 14px;
+      }
+      .chapter h2 {
+        color: #0f172a !important;
+        border-bottom: 2px solid #0891b2 !important;
+        padding-bottom: 6px;
+      }
+      .chapter h3 { color: #0f172a !important; }
+      .chapter-tag { color: #0e7490 !important; }
+      .chapter p, .chapter li, td { color: #1e293b !important; }
+      th {
+        background: #f1f5f9 !important;
+        color: #0f172a !important;
+        border-color: #cbd5e1 !important;
+      }
+      td { border-color: #cbd5e1 !important; }
+      code {
+        background: #f1f5f9 !important;
+        color: #0f172a !important;
+        border: 1px solid #cbd5e1;
+      }
+      kbd {
+        background: #f8fafc !important;
+        color: #0f172a !important;
+        border-color: #94a3b8 !important;
+      }
+      .callout {
+        background: #f8fafc !important;
+        border-color: #cbd5e1 !important;
+        color: #0f172a !important;
+        break-inside: avoid;
+      }
+      .callout.emerald {
+        background: #ecfdf5 !important;
+        border-color: #10b981 !important;
+      }
+      .callout.amber {
+        background: #fffbeb !important;
+        border-color: #f59e0b !important;
+      }
+      .callout.cyan {
+        background: #ecfeff !important;
+        border-color: #06b6d4 !important;
+      }
+      figure.screenshot {
+        background: #ffffff !important;
+        border-color: #cbd5e1 !important;
+        break-inside: avoid;
+      }
+      figure.screenshot figcaption {
+        background: #f8fafc !important;
+        color: #475569 !important;
+        border-top-color: #cbd5e1 !important;
+      }
+      .screenshot-placeholder {
+        background: #f8fafc !important;
+        border-color: #94a3b8 !important;
+        break-inside: avoid;
+      }
+      .screenshot-placeholder .ph-title { color: #0f172a !important; }
+      .screenshot-placeholder .ph-desc { color: #475569 !important; }
+      table { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar no-print">
+    <a class="topbar-brand" href="index.html" style="text-decoration:none;">
+      <img src="logo.png" alt="MuzJetter" />
+      <span>MuzJetter User Manual</span>
+    </a>
+    <div class="topbar-actions">
+      <a class="btn" href="index.html">← Back to Website</a>
+      <a class="btn btn-emerald" href="MuzJetter-User-Manual.pdf" download>⬇ Download PDF Manual</a>
+      <button class="btn btn-cyan" onclick="window.print()">🖨 Print / Save PDF</button>
+    </div>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar no-print">
+      <h4>Manual Contents</h4>
+      <a href="#cover">Cover &amp; Overview</a>
+      <a href="#ch1">1. Quick Start &amp; Workflows</a>
+      <a href="#ch2">2. DJ Tag-Only Mode (Zero Moves)</a>
+      <a href="#ch3">3. Downloads Organizer &amp; MUSIC\</a>
+      <a href="#ch4">4. Smart ZIPs &amp; ERRORED Salvage</a>
+      <a href="#ch5">5. LIBRARY, Edit Tags &amp; Set Builder</a>
+      <a href="#ch6">6. Re-genre Lab (Local ONNX AI)</a>
+      <a href="#ch7">7. AI-Generated Track Detector</a>
+      <a href="#ch8">8. Multi-Library, Tours &amp; Settings</a>
+      <a href="#ch9">9. Shortcuts &amp; Troubleshooting</a>
+    </aside>
+
+    <main class="doc-body">
+      <!-- COVER PAGE -->
+      <section id="cover" class="cover-page">
+        <div>
+          <img class="cover-logo" src="logo.png" alt="MuzJetter Logo" />
+          <span class="cover-badge">Official Field Manual • Version 1.0.7 • Pure-Rust Windows Desktop</span>
+          <h1>MuzJetter Complete User Manual</h1>
+          <p class="cover-sub">
+            Everything DJs and producers need to automatically organize chaotic music downloads, verify ZIP archives, eliminate duplicate promos, edit ID3/audio tags safely inside existing Rekordbox/Serato/Traktor libraries, fix mislabeled genres offline, and build numbered DJ sets.
+          </p>
+        </div>
+
+        <div>
+          <div class="cover-grid">
+            <div class="cover-mode-card">
+              <h3>🎵 Sort Downloads</h3>
+              <p>Watches your Downloads inbox, extracts &amp; verifies ZIPs, deduplicates via BLAKE3, and sorts tracks into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code> while keeping utility buckets separated at the root.</p>
+            </div>
+            <div class="cover-mode-card dj">
+              <h3>🎧 DJ Tag-Only Mode</h3>
+              <p>Scans existing Rekordbox, Serato, Traktor, Engine DJ &amp; VirtualDJ folders read-only and updates embedded audio tags IN PLACE. Files never move and DJ cue frames stay untouched.</p>
+            </div>
+            <div class="cover-mode-card packs">
+              <h3>📦 Packs &amp; Apps Mode</h3>
+              <p>Dedicated producer inbox mode: ignores loose single tracks and routes sample/loop pack ZIPs to <code>SAMPLEPACKS\</code> and VST/installer ZIPs to <code>APPS\</code>.</p>
+            </div>
+          </div>
+
+          <p style="margin:18px 0 0; font-size:0.86rem; color:#94a3b8;">
+            <strong>Supported Audio Formats:</strong> MP3 • WAV • FLAC • AIFF (.aiff/.aif) • M4A &nbsp;|&nbsp;
+            <strong>In-App Quick Help:</strong> Press <kbd>F1</kbd> anytime &nbsp;|&nbsp;
+            <strong>Web:</strong> https://mlabsnz2022.github.io/muzjetter/
+          </p>
+        </div>
+      </section>
+
+      <!-- CHAPTER 1 -->
+      <section id="ch1" class="chapter">
+        <span class="chapter-tag">Chapter 1</span>
+        <h2>Quick Start &amp; Choosing Your Workflow</h2>
+        <p>
+          MuzJetter runs as a single standalone native Windows x64 executable (<code>muzjetter.exe</code>) built 100% in pure Rust. There is zero Python setup, zero external codec DLL hunting, and zero cloud uploading of your music.
+        </p>
+
+        <h3>Three Modes in the Top Bar</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Mode</th>
+              <th>Best For</th>
+              <th>Moves / Extracts Files?</th>
+              <th>Writes Embedded Audio Tags?</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>🎵 Sort Downloads</strong></td>
+              <td>Cleaning up incoming Promo / Beatport / Bandcamp downloads and ZIPs before importing to your DJ software.</td>
+              <td>Yes (moves into <code>MUSIC\&lt;Genre&gt;\</code>, or copies in <strong>Copy Mode</strong>).</td>
+              <td>Yes, when reassigning or applying Re-genre AI tags.</td>
+            </tr>
+            <tr>
+              <td><strong>📦 Packs &amp; Apps</strong></td>
+              <td>Producer downloads containing sample packs, drum kits, VST installers, and preset archives.</td>
+              <td>ZIPs only (extracts to <code>SAMPLEPACKS\</code> and <code>APPS\</code>; ignores loose MP3/WAV).</td>
+              <td>Not applicable.</td>
+            </tr>
+            <tr>
+              <td><strong>🎧 DJ Tag-Only</strong></td>
+              <td>Existing <strong>Rekordbox, Serato, Traktor, Engine DJ, or VirtualDJ</strong> collections where paths must NEVER change.</td>
+              <td><strong>NEVER.</strong> File moves, renames, and ZIP extractions are blocked at the engine level.</td>
+              <td>Yes: updates tags directly inside existing audio files in place.</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>Supported Audio Formats</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Format</th>
+              <th>Scan &amp; Index</th>
+              <th>Inline Audio Play / AI Analysis</th>
+              <th>Embedded Tag Formats Read &amp; Written</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>MP3</strong> (<code>.mp3</code>)</td>
+              <td>Yes</td>
+              <td>Yes</td>
+              <td>ID3v2 (primary), ID3v1, APEv2 (preserves Serato <code>GEOB</code> &amp; Traktor <code>PRIV</code> frames)</td>
+            </tr>
+            <tr>
+              <td><strong>WAV</strong> (<code>.wav</code>)</td>
+              <td>Yes</td>
+              <td>Yes</td>
+              <td>Writes both <strong>ID3v2</strong> (read by Rekordbox/Serato/Traktor) AND <strong>RIFF INFO</strong> (Windows Explorer)</td>
+            </tr>
+            <tr>
+              <td><strong>FLAC</strong> (<code>.flac</code>)</td>
+              <td>Yes</td>
+              <td>Yes</td>
+              <td>Vorbis Comments (genre, artist, title, album, BPM, Key, comment)</td>
+            </tr>
+            <tr>
+              <td><strong>AIFF</strong> (<code>.aiff</code>, <code>.aif</code>)</td>
+              <td>Yes</td>
+              <td>Yes</td>
+              <td>ID3v2 chunk inside AIFF container</td>
+            </tr>
+            <tr>
+              <td><strong>M4A</strong> (<code>.m4a</code>)</td>
+              <td>Yes</td>
+              <td>Yes (AAC &amp; ALAC)</td>
+              <td>MP4 iTunes atoms (writes both <code>tmpo</code> integer atom and iTunes custom BPM)</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>First-Run Interactive Guided Tours &amp; F1 Help</h3>
+        <p>
+          On your first launch, MuzJetter lets you launch a <strong>60-second live Spotlight Tour</strong> tailored to whichever workflow you pick:
+          <strong>Downloads Organizer Tour</strong> (7 steps) or <strong>DJ Tag-Only Tour</strong> (6 steps). Each step highlights the exact button or table on your live screen with plain-English guidance. You can also press <kbd>F1</kbd> or click <strong>❓ Help</strong> in the top bar anytime to open the Context-Aware Help Drawer.
+        </p>
+
+        <div class="callout amber">
+          <strong class="title">4-Layer DJ Library Safety Guard</strong>
+          If you are in Downloads Organizer mode and select a Watch Folder containing Rekordbox, Serato (<code>_Serato_</code>), Traktor, Engine DJ, VirtualDJ, Mixxx, or Apple Music markers, MuzJetter halts before scanning and offers a 1-click rescue button: <strong>🎧 Open in DJ Tag-Only Mode (Recommended - Never Moves Files)</strong>.
+        </div>
+      </section>
+
+      <!-- CHAPTER 2 -->
+      <section id="ch2" class="chapter">
+        <span class="chapter-tag">Chapter 2</span>
+        <h2>DJ Tag-Only Mode: Edit Existing Libraries Without Moving Files</h2>
+        <p>
+          DJs with carefully built Rekordbox, Serato, Traktor, Engine DJ, or VirtualDJ libraries cannot afford broken file links. <strong>DJ Tag-Only Mode</strong> treats your folder structure as read-only and edits only the embedded audio metadata tags inside your files.
+        </p>
+
+        <h3>Step-by-Step DJ Workflow</h3>
+        <ol>
+          <li>Click <strong>🎧 DJ Tag-Only</strong> in the top mode bar (or launch it directly from the first-run modal or the DJ Library Safety Guard warning).</li>
+          <li>Select your existing music folder in <strong>DJ Library Folder (In-Place)</strong>. Confirm the green <strong>🔒 Files Never Moved</strong> shield badge is visible.</li>
+          <li>Click <strong>↻ Scan Library</strong>. MuzJetter walks your folder read-only (automatically skipping system folders like <code>_Serato_</code>, <code>_Serato_Backup</code>, <code>PIONEER</code>, and <code>Engine Library</code>) and indexes every track by its <em>true embedded genre tag</em> rather than guessing from folder names.</li>
+          <li>Tracks without an embedded Genre tag are listed under <strong>Untagged</strong> in <code>LIBRARY</code> so you can fix them rapidly.</li>
+          <li>Audition tracks with <kbd>Space</kbd> / <kbd>0</kbd>-<kbd>9</kbd>, press <kbd>G</kbd> to write a Genre tag or <kbd>E</kbd> to edit Genre, Artist, Title, Album, BPM, Key, and Comment, or run <strong>Re-genre Lab</strong> / <strong>AI Detector</strong> in place.</li>
+        </ol>
+
+        <div class="screenshot-placeholder">
+          <div class="ph-title">Planned Screenshot: DJ Tag-Only Mode &amp; Zero-Move Shield</div>
+          <div class="ph-desc">Capture Top Bar in DJ Tag-Only mode showing "🔒 Files Never Moved" + LIBRARY with Untagged filter + Key &amp; Folder columns.</div>
+          <code>docs/screenshot-dj-tag-only.jpg</code>
+        </div>
+
+        <h3>Refreshing Updated Tags Inside Your DJ Software</h3>
+        <p>
+          DJ applications cache metadata inside their own database until told to re-read ID3/audio tags from disk. After saving tag edits in MuzJetter, run the quick refresh step for your software:
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>DJ Software</th>
+              <th>How to Refresh Updated Tags</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Pioneer Rekordbox</strong></td>
+              <td>Select the edited tracks -&gt; Right-click -&gt; <strong>Reload Tags</strong>.</td>
+            </tr>
+            <tr>
+              <td><strong>Serato DJ Pro / Lite</strong></td>
+              <td>Open the <strong>Files</strong> panel -&gt; click <strong>Rescan ID3 Tags</strong>. Existing Serato cue points, loops &amp; beatgrids (<code>GEOB</code> frames) remain intact.</td>
+            </tr>
+            <tr>
+              <td><strong>Native Instruments Traktor</strong></td>
+              <td>Select tracks -&gt; Right-click -&gt; <strong>Read ID3 Tag</strong> (or <strong>Check Consistency</strong>). Existing <code>PRIV</code> metadata stays intact.</td>
+            </tr>
+            <tr>
+              <td><strong>VirtualDJ</strong></td>
+              <td>Select tracks -&gt; Right-click -&gt; <strong>File Info</strong> -&gt; <strong>Reload Tags</strong>.</td>
+            </tr>
+            <tr>
+              <td><strong>Denon Engine DJ</strong></td>
+              <td>Select tracks -&gt; Right-click -&gt; <strong>Re-import Track Info</strong>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- CHAPTER 3 -->
+      <section id="ch3" class="chapter">
+        <span class="chapter-tag">Chapter 3</span>
+        <h2>Downloads Organizer &amp; Clean <code>MUSIC\</code> Folder Layout</h2>
+        <p>
+          In <strong>🎵 Sort Downloads</strong> mode, MuzJetter watches an incoming downloads folder and sorts verified music into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code> while keeping non-music or exception buckets cleanly separated at the top level of your Output Folder.
+        </p>
+
+        <h3>Output Folder Structure</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Folder Path</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code></td>
+              <td>Clean genre-sorted tracks ready to import into Rekordbox, Serato, or USB crates.</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\UNKNOWN\</code></td>
+              <td>Tracks with no recognizable genre across ID3/RIFF tags, comments, filename, parent folder, or ZIP name.</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\DUPES\</code></td>
+              <td>Verified duplicates caught by <strong>Size + BLAKE3</strong> cryptographic hash (or optional <strong>Strict Size-Only</strong> in Settings).</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\SETS\</code></td>
+              <td>Ordered DJ sets exported from Set Builder with numbered audio files and UTF-8 <code>.m3u8</code> playlists.</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\ERRORED\</code></td>
+              <td>Damaged, truncated, or unreadable ZIP archives quarantined after salvaging all readable tracks.</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\LOOPS\</code></td>
+              <td>Individual loose short samples/loops detected outside ZIPs (can be hidden in <code>LIBRARY</code> via Settings).</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\AI_GENERATED\</code></td>
+              <td>Suspected Suno/Udio AI tracks manually moved from <strong>AI Detector</strong> or <code>LIBRARY</code>.</td>
+            </tr>
+            <tr>
+              <td><code>&lt;Output&gt;\SAMPLEPACKS\</code> &amp; <code>APPS\</code></td>
+              <td>Extracted sample packs (preserving pack folder tree) and VST/plugin/app installer packages.</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>One-Click Migration: Tidy Into <code>MUSIC\</code></h3>
+        <p>
+          If your Output Folder has older genre folders sitting at the root alongside utility folders, a <strong>📁 Tidy into MUSIC\</strong> button automatically appears on Dashboard and in Settings. Clicking it moves legacy genre folders cleanly into <code>&lt;Output&gt;\MUSIC\</code>, merges overlapping folders safely, preserves utility buckets at root, and updates every SQLite path (including saved playlists).
+        </p>
+
+        <figure class="screenshot">
+          <img src="screenshot-dashboard.jpg" alt="MuzJetter Dashboard showing Output Buckets, Genre Folders, KPIs, and Activity Log" />
+          <figcaption>Dashboard view showing Output Buckets, Genre Folders (MUSIC), Family grouping toggle, Clear Log, and Undo Last Batch.</figcaption>
+        </figure>
+
+        <figure class="screenshot">
+          <img src="screenshot-dupes-unknown.jpg" alt="MuzJetter DUPES and UNKNOWN track management" />
+          <figcaption>DUPES and UNKNOWN triage inside LIBRARY with BLAKE3 verification and bulk genre assignment.</figcaption>
+        </figure>
+      </section>
+
+      <!-- CHAPTER 4 -->
+      <section id="ch4" class="chapter">
+        <span class="chapter-tag">Chapter 4</span>
+        <h2>Smart ZIP Classification, Broken ZIP Salvage &amp; Cleanup</h2>
+        <p>
+          Music producers and working DJs download singles, promo pool bundles, sample packs, and VST plugins in <code>.zip</code> archives. MuzJetter inspects every archive safely before acting:
+        </p>
+        <ul>
+          <li><strong>Zip-Slip &amp; Partial-Download Guard:</strong> Skips partial browser extensions (<code>.crdownload</code>, <code>.part</code>, <code>.tmp</code>, <code>.!ut</code>, <code>.!qB</code>), checks exclusive Windows file locks, waits for the configurable settle delay, and rejects unsafe path traversal entries.</li>
+          <li><strong>Music-Track ZIPs:</strong> Extracts audio entries to a temporary staging folder, verifies extracted byte size and <code>CRC32</code> checksums, detects genres (falling back to the ZIP name or subfolder if needed), deduplicates via BLAKE3, and sorts into <code>MUSIC\&lt;Genre&gt;\</code>.</li>
+          <li><strong>Sample Packs &amp; Apps:</strong> Short sequential drum/loop hits route to <code>SAMPLEPACKS\&lt;PackName&gt;\</code>; installers and audio plugins (<code>.exe</code>, <code>.msi</code>, <code>.vst3</code>, <code>.clap</code>, <code>.dll</code>) route to <code>APPS\&lt;AppName&gt;\</code>.</li>
+          <li><strong>Ambiguous ZIP Review:</strong> Mixed archives pause safely in <strong>ZIP Cleanup</strong> so you choose Music Tracks, Sample Pack, or App Package.</li>
+          <li><strong>Broken ZIP Salvage &amp; <code>ERRORED\</code> Quarantine:</strong> Damaged or truncated ZIP archives never stall your scan queue. Any readable audio tracks inside are extracted, sanitized (stripping Windows-invalid characters such as <code>?</code> common in Beatport filenames), and sorted normally, while the broken archive is moved to <code>&lt;Output&gt;\ERRORED\</code>.</li>
+          <li><strong>Confirmation Cleanup:</strong> Verified ZIPs wait in <strong>ZIP Cleanup</strong> until you confirm sending originals to the Windows Recycle Bin or Keeping them.</li>
+        </ul>
+
+        <figure class="screenshot">
+          <img src="screenshot.jpg" alt="MuzJetter ZIP Cleanup confirmation queue" />
+          <figcaption>ZIP Cleanup queue listing CRC32-verified archives ready for safe Recycle Bin deletion or Keeping.</figcaption>
+        </figure>
+      </section>
+
+      <!-- CHAPTER 5 -->
+      <section id="ch5" class="chapter">
+        <span class="chapter-tag">Chapter 5</span>
+        <h2><code>LIBRARY</code>, Multi-Field Tag Editor (<kbd>E</kbd>) &amp; Set Builder</h2>
+        <p>
+          The <strong>LIBRARY</strong> tab is your high-speed DJ crate preparation workspace.
+        </p>
+
+        <h3>Filtering, Pills &amp; Custom Columns</h3>
+        <ul>
+          <li><strong>Status Subtabs:</strong> Switch between <code>All</code>, <code>Sorted</code> (or <code>Tagged</code>), <code>UNKNOWN</code> (or <code>Untagged</code>), and <code>DUPES</code>.</li>
+          <li><strong>Colored Genre Pills:</strong> Left-click multiple pills to filter together, right-click any pill to <strong>Solo</strong> or <strong>Pin First</strong>, or toggle <strong>Exclude</strong> to invert the filter.</li>
+          <li><strong>Customizable Columns:</strong> Right-click any column header to sort or toggle visibility of <strong>Genre, BPM, Key, Duration, Format, Album, Comment, Folder, Source, Size, Date Added, Status,</strong> and <strong>Actions</strong>.</li>
+        </ul>
+
+        <h3>Inline Audio Player &amp; Needle-Drop Preview</h3>
+        <p>
+          Click any track to play or pause immediately, or use DJ keyboard navigation (<kbd>W</kbd>/<kbd>S</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd> to Play/Pause, <kbd>Enter</kbd> to step and play, <kbd>0</kbd>-<kbd>9</kbd> for instant 0%-90% needle-drop). Enable <strong>Auto-play ↑↓/WS</strong> and <strong>Needle-drop 25%</strong> right above the table to audition promo dumps in seconds.
+        </p>
+
+        <h3>Multi-Field Audio Tag Editor (<kbd>E</kbd>) &amp; Quick Genre (<kbd>G</kbd>)</h3>
+        <ul>
+          <li><strong>Edit Tags (<kbd>E</kbd>):</strong> Edit <strong>Genre, Artist, Title, Album, BPM, Key,</strong> and <strong>Comment</strong> directly inside MP3, WAV, FLAC, AIFF, and M4A files without moving the file.</li>
+          <li><strong>Smart Bulk Mode:</strong> When editing multiple tracks together, identical shared values pre-fill automatically and per-field checkboxes ensure unticked fields stay untouched per track.</li>
+          <li><strong>Assign / Tag Genre (<kbd>G</kbd>):</strong> Fast live type-to-filter genre assignment (also writes the new Genre tag into the audio file in both Organizer and DJ Tag-Only modes!).</li>
+        </ul>
+
+        <figure class="screenshot">
+          <img src="screenshot-library.jpg" alt="MuzJetter LIBRARY view with genre pills, inline audio scrub bar, and bulk controls" />
+          <figcaption>LIBRARY workspace showing colored genre pills, inline transport scrubber, Rescan DB, and bulk actions.</figcaption>
+        </figure>
+
+        <div class="screenshot-placeholder">
+          <div class="ph-title">Planned Screenshot: Edit Audio Tags (In-Place) Modal</div>
+          <div class="ph-desc">Capture the multi-field Tag Editor modal (E) editing Genre, Artist, Title, Album, BPM, Key &amp; Comment with genre suggestions.</div>
+          <code>docs/screenshot-edit-tags.jpg</code>
+        </div>
+
+        <h3>DJ Set / Playlist Builder &amp; <code>SETS\</code> Export</h3>
+        <p>
+          Click <strong>🎧 Set Builder</strong> (or press <kbd>P</kbd> on selected tracks) to open the Set panel on the right. Save multiple sets in SQLite, reorder tracks into mix order, and export either as copies or moves with automatic <code>01 - TrackName</code> numbering and a UTF-8 <code>.m3u8</code> playlist file into <code>&lt;Output&gt;\SETS\</code> or directly onto a Rekordbox/CDJ USB stick.
+        </p>
+
+        <div class="screenshot-placeholder">
+          <div class="ph-title">Planned Screenshot: Set / Playlist Builder Panel</div>
+          <div class="ph-desc">Capture LIBRARY with the Set Builder side panel open showing numbered tracks, total runtime, and Export Set options.</div>
+          <code>docs/screenshot-set-builder.jpg</code>
+        </div>
+      </section>
+
+      <!-- CHAPTER 6 -->
+      <section id="ch6" class="chapter">
+        <span class="chapter-tag">Chapter 6</span>
+        <h2>Re-genre Lab: Offline ONNX Audio Genre Classifier</h2>
+        <p>
+          Promo pools frequently tag tracks generically as "Electronic" or "Dance". <strong>Re-genre Lab</strong> listens to your actual audio locally in pure Rust using MTG Essentia's <strong>Discogs-EffNet400</strong> ONNX model (~18 MB one-time download into <code>%APPDATA%\MuzJetter\config\models\</code>).
+        </p>
+        <ol>
+          <li>Click <strong>Download Discogs-EffNet Model (~18 MB)</strong> once. Zero audio ever leaves your PC.</li>
+          <li>Pick a <strong>Scope</strong> (<code>All Library Tracks</code>, <code>Sorted / Tagged Only</code>, <code>UNKNOWN / Untagged Only</code>, or a specific genre) and adjust the <strong>Min Confidence</strong> slider.</li>
+          <li>Click <strong>▶ Analyze Tracks</strong>. Flagged mismatches appear under <strong>Pending</strong> with top prediction, confidence bar, and runner-ups.</li>
+          <li>Click any row to audition inline, then choose <strong>Approve</strong>, <strong>Override…</strong> (live autocomplete), or <strong>Keep</strong>.</li>
+          <li>Click <strong>✓ Apply Approved Changes</strong> (or <strong>✓ Write Approved Tags In-Place</strong> in DJ Tag-Only mode) to rewrite embedded audio tags and, in Organizer mode, relocate tracks to their corrected <code>MUSIC\&lt;Genre&gt;\</code> folder.</li>
+        </ol>
+
+        <figure class="screenshot">
+          <img src="screenshot-regene.jpg" alt="MuzJetter Re-genre Lab showing confidence bars and Approve/Override workflow" />
+          <figcaption>Re-genre Lab comparing existing file genres against local Discogs-EffNet400 audio predictions.</figcaption>
+        </figure>
+      </section>
+
+      <!-- CHAPTER 7 -->
+      <section id="ch7" class="chapter">
+        <span class="chapter-tag">Chapter 7</span>
+        <h2>AI-Generated Music Detector (Suno &amp; Udio Fakeprints)</h2>
+        <p>
+          Keep AI-generated tracks from slipping unnoticed into paid DJ sets. <strong>AI Detector</strong> uses a pure-Rust implementation of the <strong>ISMIR 2025 spectral deconvolution fakeprint</strong> detector (<code>lofcz/ai-music-detector</code>, ~15 KB ONNX download) combined with word-boundary tag inspection.
+        </p>
+        <ul>
+          <li><strong>How It Works:</strong> Resamples tracks cleanly with a Hann-windowed sinc resampler to 16 kHz, inspects 1-8 kHz neural-vocoder spectral peaks, and checks metadata fields for AI generator hints (<code>Suno</code>, <code>Udio</code>, <code>Riffusion</code>, etc.) without false positives on words like "Studio".</li>
+          <li><strong>Best Accuracy:</strong> Works best on tracks 10 seconds or longer. Filter results by <code>Likely AI</code>, <code>Uncertain</code>, or <code>Likely Human</code>.</li>
+          <li><strong>Compact <code>LIBRARY</code> Badges:</strong> Scanned tracks display compact <code>AI XX%</code> status pills inside <code>LIBRARY</code>.</li>
+          <li><strong>Actions by Mode:</strong> In <strong>Organizer</strong> mode, move flagged tracks into <code>&lt;Output&gt;\AI_GENERATED\</code> or send to Recycle Bin. In <strong>DJ Tag-Only</strong> mode, click <strong>🏷 Tag Comment [AI?]</strong> to append <code>[AI?]</code> to the file's Comment tag in place without moving the track.</li>
+        </ul>
+
+        <figure class="screenshot">
+          <img src="screenshot-ai-detector.jpg" alt="MuzJetter AI-Generated Music Detector verdict list and spectral evidence" />
+          <figcaption>AI Detector displaying verdict probabilities, vocoder frequency peaks, and inline playback review.</figcaption>
+        </figure>
+      </section>
+
+      <!-- CHAPTER 8 -->
+      <section id="ch8" class="chapter">
+        <span class="chapter-tag">Chapter 8</span>
+        <h2>Multi-Library Profiles, Live Tours, Context Help &amp; Settings</h2>
+        <h3>Multiple Isolated Libraries</h3>
+        <p>
+          Each Output Folder or DJ Tag-Only folder gets its own remembered profile and isolated SQLite database under <code>%APPDATA%\MuzJetter\config\libraries\</code>. Use the <strong>Active Library</strong> switcher in the top bar or manage names, modes (<code>Organizer</code> vs <code>DJ Tag-Only</code>), and profiles in <strong>⚙ Settings</strong>.
+        </p>
+
+        <h3>Live Interactive Tours &amp; Context-Aware Help (<kbd>F1</kbd>)</h3>
+        <ul>
+          <li><strong>Context Help Drawer:</strong> Press <kbd>F1</kbd> or click <strong>❓ Help</strong> in the top-right bar to see tips tailored to your exact current tab and mode, plus live topic search across all features.</li>
+          <li><strong>Replay Guided Tours:</strong> Start either the <strong>Downloads Organizer Tour</strong> or the <strong>DJ Tag-Only Tour</strong> anytime from Context Help or the bottom of Settings.</li>
+          <li><strong>Clean Maintenance:</strong> Click <strong>↻ Rescan DB</strong> (or <strong>↻ Scan Library</strong>) to sync external file edits/deletions, or click <strong>Clear Log</strong> on Dashboard to clear activity feed entries without affecting your tracks.</li>
+        </ul>
+
+        <div class="screenshot-placeholder">
+          <div class="ph-title">Planned Screenshot: Interactive Spotlight Onboarding Tour &amp; Context Help Drawer</div>
+          <div class="ph-desc">Capture live Spotlight Tour popover highlighting a button alongside the Context Help (F1) side drawer.</div>
+          <code>docs/screenshot-guided-tour.jpg</code>
+        </div>
+
+        <div class="screenshot-placeholder">
+          <div class="ph-title">Planned Screenshot: Settings, Audio Devices &amp; Multi-Library Profiles</div>
+          <div class="ph-desc">Capture Settings view showing Library Profiles with Organizer / DJ Tag-Only badges, Audio Output device selector, and Genre Aliases.</div>
+          <code>docs/screenshot-settings.jpg</code>
+        </div>
+      </section>
+
+      <!-- CHAPTER 9 -->
+      <section id="ch9" class="chapter">
+        <span class="chapter-tag">Chapter 9</span>
+        <h2>Complete Keyboard Shortcuts &amp; Troubleshooting FAQ</h2>
+
+        <h3>Keyboard Shortcuts Cheat Sheet</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Shortcut</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>F1</kbd></td><td>Toggle Context-Aware Help Drawer (with current-screen guide, topic search &amp; PDF manual)</td></tr>
+            <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> or <kbd>W</kbd> / <kbd>S</kbd></td><td>Move row focus (+ <kbd>Shift</kbd> extends multi-row highlight)</td></tr>
+            <tr><td><kbd>PageUp</kbd> / <kbd>PageDown</kbd> / <kbd>Home</kbd> / <kbd>End</kbd></td><td>Jump fast through long crate lists</td></tr>
+            <tr><td><kbd>Space</kbd></td><td>Play / Pause currently focused track</td></tr>
+            <tr><td><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Play next / previous track immediately</td></tr>
+            <tr><td><kbd>←</kbd>/<kbd>→</kbd> or <kbd>A</kbd>/<kbd>D</kbd></td><td>Seek -10s / +10s (hold <kbd>Shift</kbd> for +/-30s)</td></tr>
+            <tr><td><kbd>0</kbd> .. <kbd>9</kbd></td><td>Needle-drop jump to 0% .. 90% of current track</td></tr>
+            <tr><td><kbd>M</kbd></td><td>Mute / Unmute preview audio</td></tr>
+            <tr><td><kbd>G</kbd></td><td>Assign Genre (moves + tags in Organizer; writes tag in place in DJ Tag-Only)</td></tr>
+            <tr><td><kbd>E</kbd></td><td>Open Edit Audio Tags (In-Place) modal for single or bulk tracks</td></tr>
+            <tr><td><kbd>P</kbd></td><td>Add selected/focused track(s) to active Set in Set Builder</td></tr>
+            <tr><td><kbd>X</kbd> / <kbd>Ctrl</kbd>+<kbd>A</kbd> / <kbd>Esc</kbd></td><td>Tick highlighted / Select all visible / Clear highlight</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd> or <kbd>/</kbd></td><td>Focus search box</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>Move selected tracks to Windows Recycle Bin</td></tr>
+          </tbody>
+        </table>
+
+        <h3>Troubleshooting FAQ</h3>
+        <ul>
+          <li><strong>Why don't my edited genre/BPM/Key tags appear immediately inside Rekordbox or Serato?</strong><br />Rekordbox, Serato, and Traktor cache tags in their own databases. Select the tracks in Rekordbox and click <em>Reload Tags</em> (or in Serato click <em>Files -&gt; Rescan ID3 Tags</em>) to pull the updated metadata from disk.</li>
+          <li><strong>Why didn't newly added loose MP3s move when I clicked Scan Now?</strong><br />Check that you are in <strong>🎵 Sort Downloads</strong> mode (not <em>Packs &amp; Apps</em>, which ignores loose audio, and not <em>DJ Tag-Only</em>, which never moves files), and ensure the Watch Folder doesn't match files already recorded in the persistent scan ledger (resettable per watch folder in Settings).</li>
+          <li><strong>Where did a corrupt or partial ZIP file go?</strong><br />Any readable tracks inside were salvaged and sorted first; the broken archive was moved safely to <code>&lt;Output&gt;\ERRORED\</code> so the rest of your downloads queue keeps moving.</li>
+          <li><strong>Do I need Python or internet to use MuzJetter?</strong><br />No Python or runtime dependencies are needed. Internet is only used once if you choose to download the optional ONNX models for Re-genre Lab (~18 MB) or AI Detector (~15 KB); after that, everything runs 100% offline.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

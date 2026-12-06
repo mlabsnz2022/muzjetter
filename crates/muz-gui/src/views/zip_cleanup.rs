@@ -4,8 +4,8 @@ use egui::{Color32, Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{AmbiguousZipRecord, AppConfig, EngineCommand, EngineHandle, PendingZipRecord, ZipKind};
 
 use crate::theme::{
-    card_frame, format_bytes, status_pill, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
-    ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, format_bytes, responsive_split_bar, status_pill, ACCENT_AMBER, ACCENT_CYAN,
+    ACCENT_EMERALD, ACCENT_PURPLE, ACCENT_RED, BG_SURFACE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -195,57 +195,46 @@ pub fn render_zip_cleanup(
     let any_selected = !selected_vec.is_empty();
 
     card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Select All").clicked() {
-                state.selection.select_all_checked(&valid_ids);
-            }
-            if ui.button("Select None").clicked() {
-                state.selection.clear_checked();
-            }
+        let mut keep_clicked = false;
+        let mut recycle_clicked = false;
+        let mut permanent_clicked = false;
+        let selected_count = selected_vec.len();
+        let highlight_count = state.selection.highlighted_ids.len();
 
-            ui.separator();
+        responsive_split_bar(
+            ui,
+            "zip_cleanup_batch_bar",
+            880.0,
+            |ui| {
+                if ui.button("Select All").clicked() {
+                    state.selection.select_all_checked(&valid_ids);
+                }
+                if ui.button("Select None").clicked() {
+                    state.selection.clear_checked();
+                }
 
-            ui.label(
-                RichText::new(format!(
-                    "{} selected • {} reclaimable",
-                    selected_vec.len(),
-                    format_bytes(selected_bytes)
-                ))
-                .strong()
-                .color(ACCENT_CYAN),
-            );
-            if !state.selection.highlighted_ids.is_empty() {
-                status_pill(
-                    ui,
-                    &format!("{} highlighted", state.selection.highlighted_ids.len()),
-                    TEXT_MUTED,
+                ui.separator();
+
+                ui.label(
+                    RichText::new(format!(
+                        "{selected_count} selected • {} reclaimable",
+                        format_bytes(selected_bytes)
+                    ))
+                    .strong()
+                    .color(ACCENT_CYAN),
                 );
-            }
-            ui.label(
-                RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
-                    .size(11.0)
-                    .color(TEXT_MUTED),
-            );
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if highlight_count > 0 {
+                    status_pill(ui, &format!("{highlight_count} highlighted"), TEXT_MUTED);
+                }
+                ui.label(
+                    RichText::new("Tip: Shift/Ctrl+click rows, then tick one box")
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+            },
+            |ui| {
                 ui.add_enabled_ui(any_selected, |ui| {
-                    if ui.button("Keep Selected").clicked() {
-                        engine.send(EngineCommand::KeepPendingZips {
-                            ids: selected_vec.clone(),
-                        });
-                        state.selection.clear_checked();
-                    }
-
                     if config.delete_to_recycle_bin {
-                        if ui
-                            .button(
-                                RichText::new("Delete Permanently…")
-                                    .color(ACCENT_RED),
-                            )
-                            .clicked()
-                        {
-                            state.confirm_permanent_ids = Some(selected_vec.clone());
-                        }
                         if ui
                             .button(
                                 RichText::new("Move Selected to Recycle Bin")
@@ -254,26 +243,15 @@ pub fn render_zip_cleanup(
                             )
                             .clicked()
                         {
-                            engine.send(EngineCommand::DeletePendingZips {
-                                ids: selected_vec.clone(),
-                                permanent: false,
-                            });
-                            state.selection.clear_checked();
+                            recycle_clicked = true;
                         }
-                    } else {
                         if ui
-                            .button(
-                                RichText::new("Move Selected to Recycle Bin")
-                                    .color(ACCENT_AMBER),
-                            )
+                            .button(RichText::new("Delete Permanently…").color(ACCENT_RED))
                             .clicked()
                         {
-                            engine.send(EngineCommand::DeletePendingZips {
-                                ids: selected_vec.clone(),
-                                permanent: false,
-                            });
-                            state.selection.clear_checked();
+                            permanent_clicked = true;
                         }
+                    } else {
                         if ui
                             .button(
                                 RichText::new("Delete Selected Permanently…")
@@ -282,12 +260,39 @@ pub fn render_zip_cleanup(
                             )
                             .clicked()
                         {
-                            state.confirm_permanent_ids = Some(selected_vec.clone());
+                            permanent_clicked = true;
+                        }
+                        if ui
+                            .button(RichText::new("Move Selected to Recycle Bin").color(ACCENT_AMBER))
+                            .clicked()
+                        {
+                            recycle_clicked = true;
                         }
                     }
+
+                    if ui.button("Keep Selected").clicked() {
+                        keep_clicked = true;
+                    }
                 });
+            },
+        );
+
+        if keep_clicked {
+            engine.send(EngineCommand::KeepPendingZips {
+                ids: selected_vec.clone(),
             });
-        });
+            state.selection.clear_checked();
+        }
+        if recycle_clicked {
+            engine.send(EngineCommand::DeletePendingZips {
+                ids: selected_vec.clone(),
+                permanent: false,
+            });
+            state.selection.clear_checked();
+        }
+        if permanent_clicked {
+            state.confirm_permanent_ids = Some(selected_vec.clone());
+        }
     });
 
     ui.add_space(6.0);

@@ -17,6 +17,8 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    muz_core::cleanup_old_update_artifacts();
+
     let mut config = AppConfig::load().unwrap_or_default();
     config.ensure_default_library_profile();
     let db = CatalogDb::open(&config.active_db_path()).expect("Failed to open SQLite catalog");

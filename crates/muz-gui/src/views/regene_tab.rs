@@ -11,8 +11,8 @@ use muz_core::{
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN, ACCENT_EMERALD,
-    ACCENT_PURPLE, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, responsive_split_bar, status_pill, styled_tab_button, ACCENT_AMBER, ACCENT_CYAN,
+    ACCENT_EMERALD, ACCENT_PURPLE, BG_ELEVATED, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -75,23 +75,34 @@ pub fn render_regene_tab(
     engine: &EngineHandle,
 ) -> bool {
     let mut filter_changed = false;
+    let in_place = config.is_in_place_mode();
 
     // 1. Model & Analysis Control Card
     card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Re-genre Lab")
-                    .size(17.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
-            if model_installed {
-                status_pill(ui, "✓ Discogs-EffNet400 Ready (Local ONNX)", ACCENT_EMERALD);
-            } else {
-                status_pill(ui, "Model Not Downloaded (~18 MB)", ACCENT_AMBER);
-            }
+        let mut download_clicked = false;
+        let mut analyze_clicked = false;
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        responsive_split_bar(
+            ui,
+            "regene_header_bar",
+            840.0,
+            |ui| {
+                ui.label(
+                    RichText::new("Re-genre Lab")
+                        .size(17.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                if in_place {
+                    status_pill(ui, "🔒 In-Place: Files stay in place", ACCENT_EMERALD);
+                }
+                if model_installed {
+                    status_pill(ui, "✓ Discogs-EffNet400 Ready (Local ONNX)", ACCENT_EMERALD);
+                } else {
+                    status_pill(ui, "Model Not Downloaded (~18 MB)", ACCENT_AMBER);
+                }
+            },
+            |ui| {
                 if !model_installed {
                     ui.add_enabled_ui(!is_busy, |ui| {
                         if ui
@@ -102,7 +113,7 @@ pub fn render_regene_tab(
                             )
                             .clicked()
                         {
-                            engine.send(EngineCommand::DownloadReGenreModel);
+                            download_clicked = true;
                         }
                     });
                 } else {
@@ -115,31 +126,52 @@ pub fn render_regene_tab(
                             )
                             .clicked()
                         {
-                            engine.send(EngineCommand::RunReGenreAnalysis {
-                                scope: state.scope.clone(),
-                                min_confidence: state.min_confidence,
-                                force_reanalyze: state.force_reanalyze,
-                            });
+                            analyze_clicked = true;
                         }
                     });
                 }
+            },
+        );
+
+        if download_clicked {
+            engine.send(EngineCommand::DownloadReGenreModel);
+        }
+        if analyze_clicked {
+            engine.send(EngineCommand::RunReGenreAnalysis {
+                scope: state.scope.clone(),
+                min_confidence: state.min_confidence,
+                force_reanalyze: state.force_reanalyze,
             });
-        });
+        }
 
         ui.add_space(4.0);
         if !model_installed {
             ui.label(
                 RichText::new(
-                    "Re-genre Lab analyzes your MP3/WAV audio locally using Essentia's Discogs-EffNet400 neural classifier (400 music styles, pure Rust, zero cloud uploads). Download the model once to enable audio analysis.",
+                    "Re-genre Lab analyzes your MP3/WAV/FLAC/AIFF/M4A audio locally using Essentia's Discogs-EffNet400 neural classifier (400 music styles, pure Rust, zero cloud uploads). Download the model once to enable audio analysis.",
                 )
                 .size(12.0)
                 .color(TEXT_MUTED),
             );
         } else {
             ui.horizontal_wrapped(|ui| {
+                let scope_text = match &state.scope {
+                    ReGenreScope::AllLibrary => "All Library Tracks".to_string(),
+                    ReGenreScope::SortedOnly => if in_place {
+                        "Tagged Tracks Only".to_string()
+                    } else {
+                        "Sorted Tracks Only".to_string()
+                    },
+                    ReGenreScope::UnknownOnly => if in_place {
+                        "Untagged Tracks Only".to_string()
+                    } else {
+                        "UNKNOWN Folder Only".to_string()
+                    },
+                    ReGenreScope::Genre(g) => format!("Genre: {g}"),
+                };
                 ui.label(RichText::new("Scope:").color(TEXT_MUTED));
                 egui::ComboBox::from_id_salt("regene_scope_combo")
-                    .selected_text(state.scope.label())
+                    .selected_text(scope_text)
                     .width(200.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
@@ -150,12 +182,20 @@ pub fn render_regene_tab(
                         ui.selectable_value(
                             &mut state.scope,
                             ReGenreScope::SortedOnly,
-                            "Sorted Tracks Only",
+                            if in_place {
+                                "Tagged Tracks Only"
+                            } else {
+                                "Sorted Tracks Only"
+                            },
                         );
                         ui.selectable_value(
                             &mut state.scope,
                             ReGenreScope::UnknownOnly,
-                            "UNKNOWN Folder Only",
+                            if in_place {
+                                "Untagged Tracks Only"
+                            } else {
+                                "UNKNOWN Folder Only"
+                            },
                         );
                         for g in library_genres {
                             ui.selectable_value(
@@ -189,61 +229,91 @@ pub fn render_regene_tab(
 
     // 2. Review Filter Tabs & Bulk Action Bar
     card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (label, f) in [
-                (format!("Pending ({})", counts.pending), ReGenreFilter::Pending),
-                (format!("Approved ({})", counts.approved), ReGenreFilter::Approved),
-                (format!("Kept ({})", counts.kept), ReGenreFilter::Kept),
-                (format!("Applied ({})", counts.applied), ReGenreFilter::Applied),
-                (format!("Matched ({})", counts.matched), ReGenreFilter::Matched),
-            ] {
-                if styled_tab_button(ui, state.filter == f, &label, TEXT_PRIMARY).clicked() {
-                    state.filter = f;
-                    filter_changed = true;
-                }
-            }
+        let mut apply_clicked = false;
+        let mut keep_all_clicked = false;
+        let mut approve_all_clicked = false;
+        let mut approve_50_clicked = false;
+        let is_pending_tab = state.filter == ReGenreFilter::Pending;
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(counts.approved > 0 && config.output_dir.is_some(), |ui| {
-                    if ui
-                        .button(
-                            RichText::new(format!("✓ Apply Approved Changes ({})", counts.approved))
-                                .strong()
-                                .color(ACCENT_EMERALD),
-                        )
-                        .on_hover_text(
-                            "Rewrites embedded ID3/RIFF genre tags and moves approved tracks to their new genre folders",
-                        )
-                        .clicked()
-                    {
-                        // Stop playback in case any approved file is currently open by AudioPlayer
-                        audio.stop();
-                        engine.send(EngineCommand::ApplyApprovedReGenre);
+        responsive_split_bar(
+            ui,
+            "regene_filter_bar",
+            940.0,
+            |ui| {
+                for (label, f) in [
+                    (format!("Pending ({})", counts.pending), ReGenreFilter::Pending),
+                    (format!("Approved ({})", counts.approved), ReGenreFilter::Approved),
+                    (format!("Kept ({})", counts.kept), ReGenreFilter::Kept),
+                    (format!("Applied ({})", counts.applied), ReGenreFilter::Applied),
+                    (format!("Matched ({})", counts.matched), ReGenreFilter::Matched),
+                ] {
+                    if styled_tab_button(ui, state.filter == f, &label, TEXT_PRIMARY).clicked() {
+                        state.filter = f;
+                        filter_changed = true;
                     }
-                });
-
-                if state.filter == ReGenreFilter::Pending && counts.pending > 0 {
-                    if ui.small_button("Keep All Pending").clicked() {
-                        engine.send(EngineCommand::BulkSetReGenreDecision {
-                            min_confidence: None,
-                            decision: ReGenreDecision::KeptOriginal,
-                        });
+                }
+            },
+            |ui| {
+                if is_pending_tab && counts.pending > 0 {
+                    if ui.small_button("Approve ≥ 50%").clicked() {
+                        approve_50_clicked = true;
                     }
                     if ui.small_button("Approve All Pending").clicked() {
-                        engine.send(EngineCommand::BulkSetReGenreDecision {
-                            min_confidence: None,
-                            decision: ReGenreDecision::Approved,
-                        });
+                        approve_all_clicked = true;
                     }
-                    if ui.small_button("Approve ≥ 50%").clicked() {
-                        engine.send(EngineCommand::BulkSetReGenreDecision {
-                            min_confidence: Some(0.50),
-                            decision: ReGenreDecision::Approved,
-                        });
+                    if ui.small_button("Keep All Pending").clicked() {
+                        keep_all_clicked = true;
                     }
                 }
+
+                ui.add_enabled_ui(
+                    counts.approved > 0 && (in_place || config.output_dir.is_some()),
+                    |ui| {
+                        let apply_lbl = if in_place {
+                            format!("✓ Write Approved Tags In-Place ({})", counts.approved)
+                        } else {
+                            format!("✓ Apply Approved Changes ({})", counts.approved)
+                        };
+                        let apply_tip = if in_place {
+                            "Writes approved genre tags directly into your audio files without moving or renaming any files"
+                        } else {
+                            "Rewrites embedded audio genre tags and moves approved tracks to their new genre folders"
+                        };
+                        if ui
+                            .button(RichText::new(apply_lbl).strong().color(ACCENT_EMERALD))
+                            .on_hover_text(apply_tip)
+                            .clicked()
+                        {
+                            apply_clicked = true;
+                        }
+                    },
+                );
+            },
+        );
+
+        if keep_all_clicked {
+            engine.send(EngineCommand::BulkSetReGenreDecision {
+                min_confidence: None,
+                decision: ReGenreDecision::KeptOriginal,
             });
-        });
+        }
+        if approve_all_clicked {
+            engine.send(EngineCommand::BulkSetReGenreDecision {
+                min_confidence: None,
+                decision: ReGenreDecision::Approved,
+            });
+        }
+        if approve_50_clicked {
+            engine.send(EngineCommand::BulkSetReGenreDecision {
+                min_confidence: Some(0.50),
+                decision: ReGenreDecision::Approved,
+            });
+        }
+        if apply_clicked {
+            // Stop playback in case any approved file is currently open by AudioPlayer
+            audio.stop();
+            engine.send(EngineCommand::ApplyApprovedReGenre);
+        }
     });
 
     ui.add_space(6.0);
@@ -272,36 +342,40 @@ pub fn render_regene_tab(
     }
 
     card_frame().show(ui, |ui| {
-        TableBuilder::new(ui)
-            .striped(true)
-            .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::remainder().at_least(340.0))
-            .column(Column::initial(110.0).at_least(80.0))
-            .column(Column::initial(190.0).at_least(140.0))
-            .column(Column::initial(105.0).at_least(85.0))
-            .column(Column::initial(185.0).at_least(165.0))
-            .header(24.0, |mut header| {
-                header.col(|ui| {
-                    ui.strong("Track (click to play / stop)");
-                });
-                header.col(|ui| {
-                    ui.strong("Current Genre");
-                });
-                header.col(|ui| {
-                    ui.strong("Proposed Genre & Runner-ups");
-                });
-                header.col(|ui| {
-                    ui.strong("Confidence");
-                });
-                header.col(|ui| {
-                    ui.strong("Decision");
-                });
-            })
-            .body(|body| {
-                body.rows(30.0, proposals.len(), |mut row| {
-                    let p = &proposals[row.index()];
-                    let is_playing_row = audio.current_track_id() == Some(p.track_id);
+        ScrollArea::horizontal()
+            .id_salt("regene_table_hscroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::remainder().at_least(340.0))
+                    .column(Column::initial(110.0).at_least(80.0))
+                    .column(Column::initial(190.0).at_least(140.0))
+                    .column(Column::initial(105.0).at_least(85.0))
+                    .column(Column::initial(185.0).at_least(165.0))
+                    .header(24.0, |mut header| {
+                        header.col(|ui| {
+                            ui.strong("Track (click to play / stop)");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Current Genre");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Proposed Genre & Runner-ups");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Confidence");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Decision");
+                        });
+                    })
+                    .body(|body| {
+                        body.rows(30.0, proposals.len(), |mut row| {
+                            let p = &proposals[row.index()];
+                            let is_playing_row = audio.current_track_id() == Some(p.track_id);
 
                     row.col(|ui| {
                         let label = match (&p.artist, &p.title) {
@@ -474,7 +548,8 @@ pub fn render_regene_tab(
                             }
                         }
                     });
-                });
+                        });
+                    });
             });
     });
 
@@ -507,7 +582,11 @@ pub fn render_regene_tab(
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
                 ui.set_min_width(280.0);
-                ui.label("Enter or pick the correct genre folder:");
+                ui.label(if in_place {
+                    "Enter or pick the correct genre tag:"
+                } else {
+                    "Enter or pick the correct genre folder:"
+                });
 
                 let input_resp = ui.add(
                     egui::TextEdit::singleline(&mut state.override_genre_input)
@@ -531,13 +610,21 @@ pub fn render_regene_tab(
                     .show(ui, |ui| {
                         ui.set_min_width(268.0);
                         if filtered.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
+                            let hint_msg = if in_place {
+                                format!(
+                                    "Will write new genre tag '{}'",
+                                    state.override_genre_input.trim()
+                                )
+                            } else {
+                                format!(
                                     "Will create new genre folder '{}'",
                                     state.override_genre_input.trim()
-                                ))
-                                .size(11.5)
-                                .color(ACCENT_AMBER),
+                                )
+                            };
+                            ui.label(
+                                RichText::new(hint_msg)
+                                    .size(11.5)
+                                    .color(ACCENT_AMBER),
                             );
                         } else {
                             ScrollArea::vertical()
