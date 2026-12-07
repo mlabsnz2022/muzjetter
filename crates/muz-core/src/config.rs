@@ -567,12 +567,20 @@ pub struct AppConfig {
     pub continuous_autoplay: bool,
     #[serde(default = "default_true")]
     pub regene_auto_advance_play: bool,
+    #[serde(default = "default_true")]
+    pub auto_play_next_on_delete: bool,
     pub needle_drop_preview: bool,
     #[serde(default = "default_true")]
     pub sonic_map_needle_drop: bool,
     #[serde(default = "default_needle_drop_percent")]
     pub needle_drop_percent: u8,
     pub recent_assigned_genres: Vec<String>,
+    #[serde(default)]
+    pub regene_quick_genre_pills: Vec<String>,
+    #[serde(default)]
+    pub regene_show_all_library_tracks: bool,
+    #[serde(default)]
+    pub last_approved_regene_genre: Option<String>,
     #[serde(default = "default_library_visible_columns")]
     pub library_visible_columns: Vec<LibraryColumn>,
     pub playlist_panel_open: bool,
@@ -644,10 +652,14 @@ impl Default for AppConfig {
             auto_play_on_nav: false,
             continuous_autoplay: false,
             regene_auto_advance_play: true,
+            auto_play_next_on_delete: true,
             needle_drop_preview: false,
             sonic_map_needle_drop: true,
             needle_drop_percent: default_needle_drop_percent(),
             recent_assigned_genres: Vec::new(),
+            regene_quick_genre_pills: Vec::new(),
+            regene_show_all_library_tracks: false,
+            last_approved_regene_genre: None,
             library_visible_columns: default_library_visible_columns(),
             playlist_panel_open: false,
             playlist_export_prefix_numbers: true,
@@ -1310,8 +1322,12 @@ mod tests {
         assert_eq!(def.needle_drop_percent, 25);
         assert!(!def.continuous_autoplay);
         assert!(def.regene_auto_advance_play);
+        assert!(def.auto_play_next_on_delete);
         assert_eq!(def.button_accent_preset, ButtonAccentPreset::ThemeDefault);
         assert_eq!(def.custom_button_accent_rgb, [148, 163, 184]);
+        assert!(def.regene_quick_genre_pills.is_empty());
+        assert!(!def.regene_show_all_library_tracks);
+        assert!(def.last_approved_regene_genre.is_none());
 
         let custom_toml = r#"
             show_tooltips = false
@@ -1321,8 +1337,12 @@ mod tests {
             needle_drop_percent = 40
             continuous_autoplay = true
             regene_auto_advance_play = false
+            auto_play_next_on_delete = false
             button_accent_preset = "AmberGold"
             custom_button_accent_rgb = [210, 140, 60]
+            regene_quick_genre_pills = ["Tech House", "Minimal"]
+            regene_show_all_library_tracks = true
+            last_approved_regene_genre = "Deep Tech"
         "#;
         let parsed: AppConfig = toml::from_str(custom_toml).unwrap();
         assert!(!parsed.show_tooltips);
@@ -1332,13 +1352,32 @@ mod tests {
         assert_eq!(parsed.needle_drop_percent, 40);
         assert!(parsed.continuous_autoplay);
         assert!(!parsed.regene_auto_advance_play);
+        assert!(!parsed.auto_play_next_on_delete);
         assert_eq!(parsed.button_accent_preset, ButtonAccentPreset::AmberGold);
         assert_eq!(parsed.custom_button_accent_rgb, [210, 140, 60]);
+        assert_eq!(
+            parsed.regene_quick_genre_pills,
+            vec!["Tech House".to_string(), "Minimal".to_string()]
+        );
+        assert!(parsed.regene_show_all_library_tracks);
+        assert_eq!(
+            parsed.last_approved_regene_genre.as_deref(),
+            Some("Deep Tech")
+        );
 
         let serialized = toml::to_string(&parsed).unwrap();
         let round_tripped: AppConfig = toml::from_str(&serialized).unwrap();
         assert_eq!(round_tripped.button_accent_preset, ButtonAccentPreset::AmberGold);
         assert_eq!(round_tripped.custom_button_accent_rgb, [210, 140, 60]);
+        assert_eq!(
+            round_tripped.regene_quick_genre_pills,
+            vec!["Tech House".to_string(), "Minimal".to_string()]
+        );
+        assert!(round_tripped.regene_show_all_library_tracks);
+        assert_eq!(
+            round_tripped.last_approved_regene_genre.as_deref(),
+            Some("Deep Tech")
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::ai_detect::AiScanSummary;
 use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
+use crate::history::HistorySnapshot;
 use crate::organizer::{MergeGenreFolderSummary, TidyFoldersSummary};
 use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope, TagEditPatch};
@@ -30,6 +31,7 @@ pub enum TaskKind {
     DownloadingUpdate,
     AnalyzingSonicMap,
     MergingGenreFolders,
+    ApplyingReGenre,
 }
 
 impl TaskKind {
@@ -50,6 +52,7 @@ impl TaskKind {
             Self::DownloadingUpdate => "Downloading App Update",
             Self::AnalyzingSonicMap => "Building Sonic Map",
             Self::MergingGenreFolders => "Merging Genre Folders",
+            Self::ApplyingReGenre => "Applying Re-genre Changes",
         }
     }
 }
@@ -151,6 +154,13 @@ pub enum EngineEvent {
     },
     UpdateInstallFailed(String),
     CatalogChanged,
+    HistoryChanged(HistorySnapshot),
+    HistoryActionFinished {
+        is_redo: bool,
+        label: String,
+        applied: usize,
+        failed: usize,
+    },
     Error(String),
 }
 
@@ -175,6 +185,7 @@ pub enum EngineCommand {
     DeleteTracks { ids: Vec<i64>, permanent: bool },
     ReassignTrackGenre { track_id: i64, new_genre: String },
     ReassignTracksGenre { track_ids: Vec<i64>, new_genre: String },
+    InstantReGenreAssign { track_ids: Vec<i64>, new_genre: String },
     MergeGenreFolder {
         source_genre: String,
         target_genre: String,
@@ -222,6 +233,9 @@ pub enum EngineCommand {
     },
     ExportPlaylist(PlaylistExportOptions),
     ClearActivityLog,
+    UndoSteps(usize),
+    RedoSteps(usize),
+    ClearHistory,
     TidyOutputFolders,
     DownloadAllModels,
     CheckForUpdates { manual: bool },

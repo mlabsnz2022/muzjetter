@@ -9,7 +9,10 @@ use muz_core::{
     SonicMapPoint,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
+use crate::audio::{
+    render_inline_scrubber, shift_digit_seek_fraction, AudioPlayer, PlaybackQueueItem,
+    PlaybackSource,
+};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
     accent_red, bg_elevated, bg_surface, border_subtle, list_text_secondary_size,
@@ -837,22 +840,8 @@ pub fn render_sonic_map(
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
             audio.seek_relative(10.0);
         }
-        let digit_keys = [
-            egui::Key::Num0,
-            egui::Key::Num1,
-            egui::Key::Num2,
-            egui::Key::Num3,
-            egui::Key::Num4,
-            egui::Key::Num5,
-            egui::Key::Num6,
-            egui::Key::Num7,
-            egui::Key::Num8,
-            egui::Key::Num9,
-        ];
-        for (idx, key) in digit_keys.iter().enumerate() {
-            if ui.input(|i| i.key_pressed(*key)) {
-                audio.seek_fraction(idx as f64 * 0.1);
-            }
+        if let Some(frac) = shift_digit_seek_fraction(ui) {
+            audio.seek_fraction(frac);
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if state.lasso_active {

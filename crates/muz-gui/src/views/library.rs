@@ -9,7 +9,10 @@ use muz_core::{
     GenreEngine, LibraryColumn, TagEditPatch, TagFieldEdit, TrackFilter, TrackRecord, TrackStatus,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
+use crate::audio::{
+    next_track_index_after_delete, render_inline_scrubber, shift_digit_seek_fraction, AudioPlayer,
+    PlaybackQueueItem, PlaybackSource,
+};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple, accent_red,
     adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
@@ -141,6 +144,63 @@ pub struct LibraryViewState {
     pub assign_genre_input: String,
     pub assign_just_opened: bool,
     pub tag_editor: Option<TagEditorState>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delete_library_tracks(
+    targets: &[i64],
+    permanent: bool,
+    sorted_tracks: &[&TrackRecord],
+    sorted_ids: &[i64],
+    state: &mut LibraryViewState,
+    config: &AppConfig,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    if config.auto_play_next_on_delete {
+        if let Some(next_idx) = next_track_index_after_delete(sorted_ids, targets) {
+            if let Some(next_track) = sorted_tracks.get(next_idx) {
+                state
+                    .selection
+                    .handle_row_click(sorted_ids, next_track.id, false, false);
+                state.pending_scroll_row = Some(next_idx);
+                audio.play_track(
+                    next_track.id,
+                    Path::new(&next_track.file_path),
+                    next_track.duration_secs,
+                    config.needle_drop_preview,
+                );
+                let q = sorted_tracks
+                    .iter()
+                    .filter(|t| !targets.contains(&t.id))
+                    .map(|t| {
+                        PlaybackQueueItem::new(
+                            t.id,
+                            std::path::PathBuf::from(&t.file_path),
+                            t.duration_secs,
+                        )
+                    })
+                    .collect();
+                audio.set_playback_queue(PlaybackSource::Library, q);
+            }
+        }
+    }
+    if audio
+        .current_track_id()
+        .is_some_and(|playing_id| targets.contains(&playing_id))
+    {
+        audio.stop();
+    }
+    engine.send(EngineCommand::DeleteTracks {
+        ids: targets.to_vec(),
+        permanent,
+    });
+    for id in targets {
+        state.selection.checked_ids.remove(id);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -549,7 +609,7 @@ pub fn render_library(
             }
         }
 
-        // 4. Seek & Transport: Left/A (-10s / -30s), Right/D (+10s / +30s), 0-9 needle drop, M mute
+        // 4. Seek & Transport: Left/A (-10s / -30s), Right/D (+10s / +30s), Shift+0-9 needle drop, M mute
         let big_jump = if shift { 30.0 } else { 10.0 };
         if ui.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::D)) {
             audio.seek_relative(big_jump);
@@ -557,21 +617,8 @@ pub fn render_library(
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::A)) {
             audio.seek_relative(-big_jump);
         }
-        for (key, frac) in [
-            (egui::Key::Num0, 0.0),
-            (egui::Key::Num1, 0.1),
-            (egui::Key::Num2, 0.2),
-            (egui::Key::Num3, 0.3),
-            (egui::Key::Num4, 0.4),
-            (egui::Key::Num5, 0.5),
-            (egui::Key::Num6, 0.6),
-            (egui::Key::Num7, 0.7),
-            (egui::Key::Num8, 0.8),
-            (egui::Key::Num9, 0.9),
-        ] {
-            if ui.input(|i| i.key_pressed(key)) {
-                audio.seek_fraction(frac);
-            }
+        if let Some(frac) = shift_digit_seek_fraction(ui) {
+            audio.seek_fraction(frac);
         }
         if ui.input(|i| i.key_pressed(egui::Key::M)) {
             audio.toggle_mute();
@@ -630,20 +677,16 @@ pub fn render_library(
             } else {
                 Vec::new()
             };
-            if !targets.is_empty() {
-                if let Some(playing_id) = audio.current_track_id() {
-                    if targets.contains(&playing_id) {
-                        audio.stop();
-                    }
-                }
-                engine.send(EngineCommand::DeleteTracks {
-                    ids: targets.clone(),
-                    permanent: false,
-                });
-                for id in &targets {
-                    state.selection.checked_ids.remove(id);
-                }
-            }
+            delete_library_tracks(
+                &targets,
+                false,
+                &sorted_tracks,
+                &sorted_ids,
+                state,
+                config,
+                audio,
+                engine,
+            );
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.selection.clear_highlight();
@@ -831,15 +874,16 @@ pub fn render_library(
                 .collect();
         }
         if delete_recycle {
-            if let Some(playing_id) = audio.current_track_id() {
-                if state.selection.is_checked(playing_id) {
-                    audio.stop();
-                }
-            }
-            engine.send(EngineCommand::DeleteTracks {
-                ids: selected_vec.clone(),
-                permanent: false,
-            });
+            delete_library_tracks(
+                &selected_vec,
+                false,
+                &sorted_tracks,
+                &sorted_ids,
+                state,
+                config,
+                audio,
+                engine,
+            );
             state.selection.clear_checked();
         }
         if confirm_permanent {
@@ -1371,18 +1415,16 @@ pub fn render_library(
                         .button(RichText::new("Yes, Delete Permanently").color(accent_red()))
                         .clicked()
                     {
-                        if let Some(playing_id) = audio.current_track_id() {
-                            if ids.contains(&playing_id) {
-                                audio.stop();
-                            }
-                        }
-                        engine.send(EngineCommand::DeleteTracks {
-                            ids: ids.clone(),
-                            permanent: true,
-                        });
-                        for id in &ids {
-                            state.selection.checked_ids.remove(id);
-                        }
+                        delete_library_tracks(
+                            &ids,
+                            true,
+                            &sorted_tracks,
+                            &sorted_ids,
+                            state,
+                            config,
+                            audio,
+                            engine,
+                        );
                         state.confirm_permanent_ids = None;
                     }
                     if ui.button("Cancel").clicked() {
@@ -1452,15 +1494,22 @@ pub fn render_library(
                     );
                 }
 
-                let input_resp = ui.add(
-                    egui::TextEdit::singleline(&mut state.assign_genre_input)
-                        .hint_text("Type to search genres (e.g. Melodic Techno)…")
-                        .desired_width(280.0),
-                );
+                let mut input_out = egui::TextEdit::singleline(&mut state.assign_genre_input)
+                    .hint_text("Type to search genres (e.g. Melodic Techno)…")
+                    .desired_width(280.0)
+                    .show(ui);
                 if state.assign_just_opened {
-                    input_resp.request_focus();
+                    let char_len = state.assign_genre_input.chars().count();
+                    let range = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(char_len),
+                    );
+                    input_out.state.cursor.set_char_range(Some(range));
+                    input_out.state.store(ui.ctx(), input_out.response.id);
+                    input_out.response.request_focus();
                     state.assign_just_opened = false;
                 }
+                let input_resp = input_out.response;
 
                 let submitted_enter = input_resp.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -1572,6 +1621,8 @@ pub fn render_library(
         ui.ctx(),
         config,
         tracks,
+        &sorted_tracks,
+        &sorted_ids,
         library_genres,
         active_playlist_name,
         state,
@@ -1834,7 +1885,8 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
                 ("Space", "Play / Pause focused track"),
                 ("Enter / Shift+Enter", "Play next / previous track"),
                 ("Left / Right or A / D", "Seek -10s / +10s (+ Shift: 30s)"),
-                ("0 .. 9", "Jump to 0% .. 90% of current track"),
+                ("Shift+0 .. 9", "Jump to 0% .. 90% of current track"),
+                ("1 .. 6", "Switch main tabs (Home, LIBRARY, SONIC, ZIPCLEAN, RE-GENRE, DETECT AI)"),
                 ("M", "Mute / Unmute preview audio"),
                 ("X", "Tick / untick checkboxes for highlighted rows"),
                 ("P", "Add checked / highlighted track(s) to current Set"),
@@ -1842,6 +1894,7 @@ fn render_shortcuts_window(ctx: &egui::Context, state: &mut LibraryViewState) {
                 ("E", "Edit embedded tags in place (Genre, Artist, Title, Album, BPM, Key, Comment)"),
                 ("Delete", "Move selected / focused tracks to Recycle Bin"),
                 ("F3 / Ctrl+F or /", "Focus search box & replace existing text"),
+                ("Ctrl+Z / Ctrl+Y", "Undo / Redo last action (also Ctrl+Shift+Z)"),
                 ("Ctrl+A / Esc", "Tick all visible / Clear row highlight"),
                 ("Right-Click row", "Live type-to-filter genre menu & actions"),
             ];
@@ -1864,6 +1917,8 @@ fn render_track_context_menu(
     ctx: &egui::Context,
     config: &mut AppConfig,
     tracks: &[TrackRecord],
+    sorted_tracks: &[&TrackRecord],
+    sorted_ids: &[i64],
     library_genres: &[GenreCount],
     active_playlist_name: &str,
     state: &mut LibraryViewState,
@@ -2176,18 +2231,16 @@ fn render_track_context_menu(
                         )
                         .clicked()
                     {
-                        if let Some(playing_id) = audio.current_track_id() {
-                            if menu.target_ids.contains(&playing_id) {
-                                audio.stop();
-                            }
-                        }
-                        engine.send(EngineCommand::DeleteTracks {
-                            ids: menu.target_ids.clone(),
-                            permanent: false,
-                        });
-                        for id in &menu.target_ids {
-                            state.selection.checked_ids.remove(id);
-                        }
+                        delete_library_tracks(
+                            &menu.target_ids,
+                            false,
+                            sorted_tracks,
+                            sorted_ids,
+                            state,
+                            config,
+                            audio,
+                            engine,
+                        );
                         close_menu = true;
                     }
                     if ui

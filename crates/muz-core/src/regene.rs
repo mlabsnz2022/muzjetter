@@ -864,18 +864,45 @@ pub fn apply_approved_regene_proposals_with_mode(
     output_dir: Option<&Path>,
     move_files: bool,
 ) -> Result<Vec<ReGenreApplyResult>> {
+    apply_approved_regene_proposals_with_progress(db, output_dir, move_files, None, |_, _, _| {})
+}
+
+/// Applies all `Approved` and `Overridden` Re-genre proposals while streaming progress updates
+/// (`completed`, `total`, `current_file_name`) and checking an optional cancellation flag.
+pub fn apply_approved_regene_proposals_with_progress<F>(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    move_files: bool,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<Vec<ReGenreApplyResult>>
+where
+    F: FnMut(u64, u64, &str),
+{
     if move_files && output_dir.is_none() {
         return Err(anyhow!("Output folder is not configured"));
     }
 
     let approved_rows = db.list_regene_proposals(Some("Approved"))?;
+    let total = approved_rows.len() as u64;
+    if total > 0 {
+        on_progress(0, total, "");
+    }
     let mut results = Vec::with_capacity(approved_rows.len());
 
-    for row in approved_rows {
+    for (idx, row) in approved_rows.into_iter().enumerate() {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            break;
+        }
+        on_progress(idx as u64, total, &row.file_name);
+
         let target_raw = match &row.decision {
             ReGenreDecision::Approved => row.proposed_genre.clone(),
             ReGenreDecision::Overridden(custom) => custom.clone(),
-            _ => continue,
+            _ => {
+                on_progress((idx + 1) as u64, total, &row.file_name);
+                continue;
+            }
         };
         let target_genre = if move_files {
             sanitize_windows_folder_name(&target_raw)
@@ -891,6 +918,7 @@ pub fn apply_approved_regene_proposals_with_mode(
                 new_genre: target_raw,
                 error: Some("Target genre name cannot be empty".to_string()),
             });
+            on_progress((idx + 1) as u64, total, &row.file_name);
             continue;
         }
 
@@ -904,6 +932,7 @@ pub fn apply_approved_regene_proposals_with_mode(
                 new_genre: target_genre,
                 error: Some(format!("File no longer exists: {}", src_path.display())),
             });
+            on_progress((idx + 1) as u64, total, &row.file_name);
             continue;
         }
 
@@ -982,6 +1011,7 @@ pub fn apply_approved_regene_proposals_with_mode(
                 });
             }
         }
+        on_progress((idx + 1) as u64, total, &row.file_name);
     }
 
     Ok(results)

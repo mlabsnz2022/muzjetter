@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use crate::ai_detect::{AiTrackAnalysis, AiVerdict};
+use crate::history::{AiDetectionSnapshot, ProposalSnapshot};
 use crate::regene::{GenrePrediction, ReGenreDecision, ReGenreProposal, ReGenreScope};
 use crate::sonic_map::{SonicFeatures, SonicMapPoint};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -301,12 +302,14 @@ pub struct ReGenreCounts {
     pub kept: usize,
     pub applied: usize,
     pub matched: usize,
+    pub total_library_tracks: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReGenreProposalRow {
     pub id: i64,
     pub track_id: i64,
+    pub has_proposal: bool,
     pub file_path: String,
     pub file_name: String,
     pub artist: Option<String>,
@@ -1713,6 +1716,7 @@ impl CatalogDb {
             Ok(ReGenreProposalRow {
                 id: r.get(0)?,
                 track_id: r.get(1)?,
+                has_proposal: true,
                 file_path: r.get(2)?,
                 file_name: r.get(3)?,
                 artist: r.get(4)?,
@@ -1725,6 +1729,94 @@ impl CatalogDb {
                 runner_ups: serde_json::from_str(&runner_json).unwrap_or_default(),
                 analyzer_model: r.get(12)?,
                 decision: ReGenreDecision::from_db_str(&decision_str),
+                created_at: r.get(14)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists every non-duplicate library track left-joined with any Re-genre Lab proposal,
+    /// optionally filtered by `hide_loops` and exact `t.genre`.
+    pub fn list_all_tracks_with_regene(
+        &self,
+        hide_loops: bool,
+        genre_filter: Option<&str>,
+    ) -> Result<Vec<ReGenreProposalRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from(
+            r#"
+            SELECT
+                r.id,
+                t.id,
+                t.file_path,
+                t.file_name,
+                t.artist,
+                t.title,
+                t.duration_secs,
+                t.file_size,
+                t.genre,
+                COALESCE(r.proposed_genre, ''),
+                COALESCE(r.confidence, -1.0),
+                COALESCE(r.runner_ups_json, '[]'),
+                COALESCE(r.analyzer_model, ''),
+                r.decision,
+                COALESCE(r.created_at, t.processed_at)
+            FROM tracks t
+            LEFT JOIN regene_proposals r ON r.track_id = t.id
+            WHERE t.status != 'Dupe'
+            "#,
+        );
+        if hide_loops {
+            sql.push_str(EXCLUDE_LOOPS_SQL);
+        }
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(g) = genre_filter.map(str::trim).filter(|g| !g.is_empty()) {
+            sql.push_str(" AND t.genre = ?");
+            bind_vals.push(rusqlite::types::Value::Text(g.to_string()));
+        }
+        sql.push_str(
+            r#"
+            ORDER BY
+                CASE WHEN r.id IS NOT NULL THEN 0 ELSE 1 END ASC,
+                CASE WHEN r.decision = 'Pending' THEN 0
+                     WHEN r.decision = 'Approved' OR r.decision LIKE 'Overridden:%' THEN 1
+                     WHEN r.decision = 'KeptOriginal' THEN 2
+                     WHEN r.decision = 'Applied' THEN 3
+                     WHEN r.decision = 'Matched' THEN 4
+                     ELSE 5 END ASC,
+                COALESCE(r.confidence, -1.0) DESC,
+                t.id DESC
+            "#,
+        );
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
+            let prop_id: Option<i64> = r.get(0)?;
+            let runner_json: String = r.get(11)?;
+            let decision_opt: Option<String> = r.get(13)?;
+            Ok(ReGenreProposalRow {
+                id: prop_id.unwrap_or(0),
+                track_id: r.get(1)?,
+                has_proposal: prop_id.is_some(),
+                file_path: r.get(2)?,
+                file_name: r.get(3)?,
+                artist: r.get(4)?,
+                title: r.get(5)?,
+                duration_secs: r.get(6)?,
+                file_size: r.get::<_, i64>(7)? as u64,
+                current_genre: r.get(8)?,
+                proposed_genre: r.get(9)?,
+                confidence: r.get(10)?,
+                runner_ups: serde_json::from_str(&runner_json).unwrap_or_default(),
+                analyzer_model: r.get(12)?,
+                decision: decision_opt
+                    .as_deref()
+                    .map(ReGenreDecision::from_db_str)
+                    .unwrap_or(ReGenreDecision::Pending),
                 created_at: r.get(14)?,
             })
         })?;
@@ -1748,6 +1840,19 @@ impl CatalogDb {
         Ok(())
     }
 
+    pub fn mark_regene_proposal_applied_for_track(
+        &self,
+        track_id: i64,
+        applied_genre: &str,
+    ) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE regene_proposals SET decision = 'Applied', proposed_genre = ?1 WHERE track_id = ?2",
+            params![applied_genre.trim(), track_id],
+        )?;
+        Ok(updated)
+    }
+
     pub fn bulk_set_regene_decision(
         &self,
         min_confidence: Option<f32>,
@@ -1768,6 +1873,10 @@ impl CatalogDb {
     }
 
     pub fn regene_counts(&self) -> Result<ReGenreCounts> {
+        self.regene_counts_filtered(false)
+    }
+
+    pub fn regene_counts_filtered(&self, hide_loops: bool) -> Result<ReGenreCounts> {
         let conn = self.conn.lock().unwrap();
         let mut counts = ReGenreCounts::default();
         let mut stmt = conn
@@ -1789,6 +1898,13 @@ impl CatalogDb {
                 counts.matched += cnt;
             }
         }
+        let loops_clause = if hide_loops { EXCLUDE_LOOPS_SQL } else { "" };
+        let total: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM tracks WHERE status != 'Dupe'{loops_clause}"),
+            [],
+            |r| r.get(0),
+        )?;
+        counts.total_library_tracks = total.max(0) as usize;
         Ok(counts)
     }
 
@@ -1908,6 +2024,351 @@ impl CatalogDb {
                 id
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn get_regene_proposal_snapshot_by_id(
+        &self,
+        proposal_id: i64,
+    ) -> Result<Option<ProposalSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, track_id, current_genre, proposed_genre, confidence, runner_ups_json, analyzer_model, decision, created_at FROM regene_proposals WHERE id = ?1",
+                params![proposal_id],
+                |r| {
+                    let dec_str: String = r.get(7)?;
+                    Ok(ProposalSnapshot {
+                        id: r.get(0)?,
+                        track_id: r.get(1)?,
+                        current_genre: r.get(2)?,
+                        proposed_genre: r.get(3)?,
+                        confidence: r.get(4)?,
+                        runner_ups_json: r.get(5)?,
+                        analyzer_model: r.get(6)?,
+                        decision: ReGenreDecision::from_db_str(&dec_str),
+                        created_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn get_regene_proposal_snapshot_for_track(
+        &self,
+        track_id: i64,
+    ) -> Result<Option<ProposalSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, track_id, current_genre, proposed_genre, confidence, runner_ups_json, analyzer_model, decision, created_at FROM regene_proposals WHERE track_id = ?1 LIMIT 1",
+                params![track_id],
+                |r| {
+                    let dec_str: String = r.get(7)?;
+                    Ok(ProposalSnapshot {
+                        id: r.get(0)?,
+                        track_id: r.get(1)?,
+                        current_genre: r.get(2)?,
+                        proposed_genre: r.get(3)?,
+                        confidence: r.get(4)?,
+                        runner_ups_json: r.get(5)?,
+                        analyzer_model: r.get(6)?,
+                        decision: ReGenreDecision::from_db_str(&dec_str),
+                        created_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_pending_regene_proposal_decisions(
+        &self,
+        min_confidence: Option<f32>,
+    ) -> Result<Vec<(i64, ReGenreDecision)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        match min_confidence {
+            Some(min_c) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, decision FROM regene_proposals WHERE decision = 'Pending' AND confidence >= ?1",
+                )?;
+                let rows = stmt.query_map(params![min_c], |r| {
+                    let dec: String = r.get(1)?;
+                    Ok((r.get(0)?, ReGenreDecision::from_db_str(&dec)))
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, decision FROM regene_proposals WHERE decision = 'Pending'",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    let dec: String = r.get(1)?;
+                    Ok((r.get(0)?, ReGenreDecision::from_db_str(&dec)))
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_approved_regene_proposal_snapshots(
+        &self,
+    ) -> Result<Vec<(i64, i64, ReGenreDecision, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, track_id, decision, proposed_genre FROM regene_proposals WHERE decision = 'Approved' OR decision LIKE 'Overridden:%'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let dec: String = r.get(2)?;
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                ReGenreDecision::from_db_str(&dec),
+                r.get(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn restore_regene_proposal_decision_and_genre(
+        &self,
+        proposal_id: i64,
+        decision: &ReGenreDecision,
+        proposed_genre: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE regene_proposals SET decision = ?1, proposed_genre = ?2 WHERE id = ?3",
+            params![decision.as_db_str(), proposed_genre, proposal_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn restore_regene_proposal_snapshot(&self, snap: &ProposalSnapshot) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM regene_proposals WHERE track_id = ?1",
+            params![snap.track_id],
+        )?;
+        tx.execute(
+            r#"
+            INSERT INTO regene_proposals (
+                id, track_id, current_genre, proposed_genre, confidence,
+                runner_ups_json, analyzer_model, decision, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "#,
+            params![
+                snap.id,
+                snap.track_id,
+                snap.current_genre,
+                snap.proposed_genre,
+                snap.confidence,
+                snap.runner_ups_json,
+                snap.analyzer_model,
+                snap.decision.as_db_str(),
+                snap.created_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restore_track_state(
+        &self,
+        track: &TrackRecord,
+        file_size: u64,
+        file_mtime: Option<i64>,
+        blake3_hash: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET file_path = ?1,
+                file_name = ?2,
+                genre = ?3,
+                raw_tag_genre = ?4,
+                genre_source = ?5,
+                artist = ?6,
+                title = ?7,
+                album = ?8,
+                bpm = ?9,
+                comment = ?10,
+                musical_key = ?11,
+                status = ?12,
+                file_size = ?13,
+                file_mtime = ?14,
+                blake3_hash = COALESCE(?15, blake3_hash)
+            WHERE id = ?16
+            "#,
+            params![
+                track.file_path,
+                track.file_name,
+                track.genre,
+                track.raw_tag_genre,
+                track.genre_source,
+                track.artist,
+                track.title,
+                track.album,
+                track.bpm,
+                track.comment,
+                track.musical_key,
+                track.status.as_str(),
+                file_size as i64,
+                file_mtime,
+                blake3_hash,
+                track.id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn restore_deleted_track(&self, track: &TrackRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT OR REPLACE INTO tracks (
+                id, file_path, original_path, source_zip, file_name, extension,
+                file_size, blake3_hash, genre, genre_source, raw_tag_genre,
+                artist, title, album, bpm, duration_secs,
+                comment, musical_key, file_mtime,
+                status, duplicate_of_path, processed_at, batch_id
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10, ?11,
+                ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19,
+                ?20, ?21, ?22, ?23
+            )
+            "#,
+            params![
+                track.id,
+                track.file_path,
+                track.original_path,
+                track.source_zip,
+                track.file_name,
+                track.extension,
+                track.file_size as i64,
+                track.blake3_hash,
+                track.genre,
+                track.genre_source,
+                track.raw_tag_genre,
+                track.artist,
+                track.title,
+                track.album,
+                track.bpm,
+                track.duration_secs,
+                track.comment,
+                track.musical_key,
+                track.file_mtime,
+                track.status.as_str(),
+                track.duplicate_of_path,
+                track.processed_at,
+                track.batch_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_ai_detection_snapshot_for_track(
+        &self,
+        track_id: i64,
+    ) -> Result<Option<AiDetectionSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT track_id, ai_probability, verdict, tag_hint, evidence, analyzer_model, analyzed_at FROM ai_detections WHERE track_id = ?1 LIMIT 1",
+                params![track_id],
+                |r| {
+                    let v_str: String = r.get(2)?;
+                    Ok(AiDetectionSnapshot {
+                        track_id: r.get(0)?,
+                        ai_probability: r.get(1)?,
+                        verdict: AiVerdict::from_db_str(&v_str),
+                        tag_hint: r.get(3)?,
+                        evidence: r.get(4)?,
+                        analyzer_model: r.get(5)?,
+                        analyzed_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn restore_ai_detection_snapshot(&self, snap: &AiDetectionSnapshot) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO ai_detections (
+                track_id, ai_probability, verdict, tag_hint, evidence, analyzer_model, analyzed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(track_id) DO UPDATE SET
+                ai_probability = excluded.ai_probability,
+                verdict = excluded.verdict,
+                tag_hint = excluded.tag_hint,
+                evidence = excluded.evidence,
+                analyzer_model = excluded.analyzer_model,
+                analyzed_at = excluded.analyzed_at
+            "#,
+            params![
+                snap.track_id,
+                snap.ai_probability,
+                snap.verdict.as_db_str(),
+                snap.tag_hint,
+                snap.evidence,
+                snap.analyzer_model,
+                snap.analyzed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_playlist_memberships_for_track(&self, track_id: i64) -> Result<Vec<(i64, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT playlist_id, position FROM playlist_items WHERE track_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![track_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn restore_playlist_memberships(
+        &self,
+        track_id: i64,
+        memberships: &[(i64, i64)],
+    ) -> Result<()> {
+        if memberships.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for &(playlist_id, position) in memberships {
+                let _ = stmt.execute(params![playlist_id, track_id, position, now]);
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

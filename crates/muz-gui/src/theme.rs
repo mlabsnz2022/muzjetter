@@ -415,9 +415,6 @@ pub fn text_on_primary_accent() -> Color32 {
 pub fn accent_emerald() -> Color32 {
     palette().accent_emerald
 }
-pub fn accent_lime() -> Color32 {
-    palette().accent_lime
-}
 pub fn accent_amber() -> Color32 {
     palette().accent_amber
 }
@@ -815,76 +812,270 @@ fn nav_selected_ring_and_strip(p: &ThemePalette, fill: Color32) -> (Color32, Col
     (ring, bar)
 }
 
-pub fn primary_nav_tab_button_styled(
-    ui: &mut Ui,
-    selected: bool,
-    label: &str,
-    colors: NavTabColors,
-) -> egui::Response {
-    let p = palette();
-    let pad = Vec2::new(15.0, 8.0);
-    if selected {
-        let fg = best_text_on_fill(colors.selected_fill);
-        let (ring, bar_col) = nav_selected_ring_and_strip(p, colors.selected_fill);
-        let text = RichText::new(label).size(15.0).strong().color(fg);
-        let r = ui.add(
-            egui::Button::new(text)
-                .fill(colors.selected_fill)
-                .stroke(Stroke::new(2.0_f32, ring))
-                .rounding(Rounding::same(8.0))
-                .min_size(Vec2::new(0.0, 34.0))
-                .wrap_mode(TextWrapMode::Extend),
-        );
-        // Bottom indicator strip makes the active navigation tab unmistakably clear
-        let bar_rect = egui::Rect::from_min_max(
-            egui::pos2(r.rect.left() + 8.0, r.rect.bottom() - 3.5),
-            egui::pos2(r.rect.right() - 8.0, r.rect.bottom() - 0.5),
-        );
-        ui.painter()
-            .rect_filled(bar_rect, Rounding::same(2.0), bar_col);
-        r
-    } else {
-        let fg = if colors.inactive_fg == p.text_primary {
-            p.text_primary
-        } else {
-            colors.inactive_fg
-        };
-        let text = RichText::new(label).size(14.0).color(fg);
-        ui.scope(|ui| {
-            ui.spacing_mut().button_padding = pad;
-            ui.add(
-                egui::Button::new(text)
-                    .fill(p.bg_elevated)
-                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                    .rounding(Rounding::same(8.0))
-                    .min_size(Vec2::new(0.0, 34.0))
-                    .wrap_mode(TextWrapMode::Extend),
-            )
-        })
-        .inner
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTabIcon {
+    Home,
+    LibraryNote,
+    SonicPlanet,
+    ZipArchive,
+    ReGenreCycle,
+    AiRobot,
+}
+
+#[cfg(test)]
+impl NavTabIcon {
+    pub const ALL: [Self; 6] = [
+        Self::Home,
+        Self::LibraryNote,
+        Self::SonicPlanet,
+        Self::ZipArchive,
+        Self::ReGenreCycle,
+        Self::AiRobot,
+    ];
+}
+
+pub fn nav_tab_colors_for(p: &ThemePalette, icon: NavTabIcon) -> NavTabColors {
+    match icon {
+        NavTabIcon::Home => nav_home_colors_for(p),
+        NavTabIcon::LibraryNote => NavTabColors {
+            selected_fill: p.accent_lime,
+            inactive_fg: p.accent_lime,
+        },
+        NavTabIcon::SonicPlanet => nav_sonic_colors_for(p),
+        NavTabIcon::ZipArchive => NavTabColors {
+            selected_fill: p.accent_orange,
+            inactive_fg: p.accent_orange,
+        },
+        NavTabIcon::ReGenreCycle => NavTabColors {
+            selected_fill: p.accent_purple,
+            inactive_fg: p.accent_purple,
+        },
+        NavTabIcon::AiRobot => NavTabColors {
+            selected_fill: p.accent_pink,
+            inactive_fg: p.accent_pink,
+        },
     }
 }
 
-pub fn primary_nav_tab_button(
-    ui: &mut Ui,
-    selected: bool,
-    label: &str,
-    tab_accent: Color32,
-) -> egui::Response {
-    primary_nav_tab_button_styled(
-        ui,
-        selected,
-        label,
-        NavTabColors {
-            selected_fill: tab_accent,
-            inactive_fg: tab_accent,
-        },
-    )
+fn paint_cycle_arc_arrow(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    start_deg: f32,
+    end_deg: f32,
+    fg: Color32,
+) {
+    let steps = 12usize;
+    let start = start_deg.to_radians();
+    let end = end_deg.to_radians();
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = start + (end - start) * (i as f32 / steps as f32);
+        pts.push(egui::pos2(
+            center.x + radius * t.cos(),
+            center.y + radius * t.sin(),
+        ));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(2.0_f32, fg)));
+
+    let base = egui::pos2(
+        center.x + radius * end.cos(),
+        center.y + radius * end.sin(),
+    );
+    let tangent = egui::vec2(-end.sin(), end.cos());
+    let radial = egui::vec2(end.cos(), end.sin());
+    let tip = base + tangent * 3.8;
+    let w1 = base - tangent * 0.4 + radial * 2.8;
+    let w2 = base - tangent * 0.4 - radial * 2.8;
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, w1, w2],
+        fg,
+        Stroke::NONE,
+    ));
 }
 
-pub fn primary_nav_tab_home_button(ui: &mut Ui, selected: bool) -> egui::Response {
+fn paint_nav_tab_icon(
+    painter: &egui::Painter,
+    icon: NavTabIcon,
+    c: egui::Pos2,
+    fg: Color32,
+    bg_cutout: Color32,
+) {
+    match icon {
+        NavTabIcon::Home => {
+            let roof = [
+                egui::pos2(c.x - 8.0, c.y - 0.5),
+                egui::pos2(c.x, c.y - 7.5),
+                egui::pos2(c.x + 8.0, c.y - 0.5),
+            ];
+            painter.line_segment([roof[0], roof[1]], Stroke::new(2.0_f32, fg));
+            painter.line_segment([roof[1], roof[2]], Stroke::new(2.0_f32, fg));
+            let walls = [
+                egui::pos2(c.x - 5.5, c.y - 1.5),
+                egui::pos2(c.x - 5.5, c.y + 6.5),
+                egui::pos2(c.x + 5.5, c.y + 6.5),
+                egui::pos2(c.x + 5.5, c.y - 1.5),
+            ];
+            painter.line_segment([walls[0], walls[1]], Stroke::new(1.75_f32, fg));
+            painter.line_segment([walls[1], walls[2]], Stroke::new(1.75_f32, fg));
+            painter.line_segment([walls[2], walls[3]], Stroke::new(1.75_f32, fg));
+            let door_rect = egui::Rect::from_min_max(
+                egui::pos2(c.x - 2.0, c.y + 1.5),
+                egui::pos2(c.x + 2.0, c.y + 6.5),
+            );
+            painter.rect_stroke(door_rect, Rounding::same(1.0), Stroke::new(1.4_f32, fg));
+        }
+        NavTabIcon::LibraryNote => {
+            // Bold beamed double eighth note
+            let left_head = egui::pos2(c.x - 4.6, c.y + 4.8);
+            let right_head = egui::pos2(c.x + 4.4, c.y + 3.4);
+            painter.circle_filled(left_head, 2.65, fg);
+            painter.circle_filled(right_head, 2.65, fg);
+
+            let left_stem_x = c.x - 2.55;
+            let right_stem_x = c.x + 6.45;
+            painter.line_segment(
+                [
+                    egui::pos2(left_stem_x, c.y + 4.5),
+                    egui::pos2(left_stem_x, c.y - 5.0),
+                ],
+                Stroke::new(2.1_f32, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(right_stem_x, c.y + 3.1),
+                    egui::pos2(right_stem_x, c.y - 6.5),
+                ],
+                Stroke::new(2.1_f32, fg),
+            );
+            let beam = vec![
+                egui::pos2(left_stem_x - 1.0, c.y - 3.9),
+                egui::pos2(left_stem_x - 1.0, c.y - 6.7),
+                egui::pos2(right_stem_x + 1.0, c.y - 8.2),
+                egui::pos2(right_stem_x + 1.0, c.y - 5.4),
+            ];
+            painter.add(egui::Shape::convex_polygon(beam, fg, Stroke::NONE));
+        }
+        NavTabIcon::SonicPlanet => {
+            // Stylized Saturn planet with tilted ring
+            let rx = 9.6_f32;
+            let ry = 3.0_f32;
+            let angle = -0.384_f32;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let ring_pt = |theta: f32| -> egui::Pos2 {
+                let lx = rx * theta.cos();
+                let ly = ry * theta.sin();
+                egui::pos2(c.x + lx * cos_a - ly * sin_a, c.y + lx * sin_a + ly * cos_a)
+            };
+
+            let steps = 16usize;
+            let back_pts: Vec<egui::Pos2> = (0..=steps)
+                .map(|i| {
+                    let t = std::f32::consts::PI
+                        + std::f32::consts::PI * (i as f32 / steps as f32);
+                    ring_pt(t)
+                })
+                .collect();
+            painter.add(egui::Shape::line(back_pts, Stroke::new(1.7_f32, fg)));
+
+            painter.circle_filled(c, 5.1, fg);
+
+            let cutout_pts: Vec<egui::Pos2> = (0..=steps)
+                .map(|i| {
+                    let t = 0.22 + (std::f32::consts::PI - 0.44) * (i as f32 / steps as f32);
+                    ring_pt(t)
+                })
+                .collect();
+            painter.add(egui::Shape::line(
+                cutout_pts,
+                Stroke::new(3.4_f32, bg_cutout),
+            ));
+
+            let front_pts: Vec<egui::Pos2> = (0..=steps)
+                .map(|i| ring_pt(std::f32::consts::PI * (i as f32 / steps as f32)))
+                .collect();
+            painter.add(egui::Shape::line(front_pts, Stroke::new(1.9_f32, fg)));
+        }
+        NavTabIcon::ZipArchive => {
+            // Archive box with lid and zipper teeth detail
+            let lid_rect = egui::Rect::from_min_max(
+                egui::pos2(c.x - 7.8, c.y - 6.8),
+                egui::pos2(c.x + 7.8, c.y - 3.2),
+            );
+            let body_rect = egui::Rect::from_min_max(
+                egui::pos2(c.x - 6.3, c.y - 3.2),
+                egui::pos2(c.x + 6.3, c.y + 7.2),
+            );
+            painter.rect_stroke(lid_rect, Rounding::same(2.0), Stroke::new(1.75_f32, fg));
+            painter.rect_stroke(body_rect, Rounding::same(2.0), Stroke::new(1.75_f32, fg));
+
+            let pull_rect = egui::Rect::from_min_max(
+                egui::pos2(c.x - 1.7, c.y - 2.0),
+                egui::pos2(c.x + 1.7, c.y + 0.6),
+            );
+            painter.rect_filled(pull_rect, Rounding::same(1.0), fg);
+            painter.line_segment(
+                [egui::pos2(c.x - 2.2, c.y + 2.0), egui::pos2(c.x + 0.3, c.y + 2.0)],
+                Stroke::new(1.6_f32, fg),
+            );
+            painter.line_segment(
+                [egui::pos2(c.x - 0.3, c.y + 3.7), egui::pos2(c.x + 2.2, c.y + 3.7)],
+                Stroke::new(1.6_f32, fg),
+            );
+            painter.line_segment(
+                [egui::pos2(c.x - 2.2, c.y + 5.4), egui::pos2(c.x + 0.3, c.y + 5.4)],
+                Stroke::new(1.6_f32, fg),
+            );
+        }
+        NavTabIcon::ReGenreCycle => {
+            // Twin circular cycling arrows
+            paint_cycle_arc_arrow(painter, c, 6.4, -150.0, -38.0, fg);
+            paint_cycle_arc_arrow(painter, c, 6.4, 30.0, 142.0, fg);
+        }
+        NavTabIcon::AiRobot => {
+            // Stylized robot head with antenna, ear nubs, bold eyes, and visor mouth
+            painter.line_segment(
+                [egui::pos2(c.x, c.y - 4.0), egui::pos2(c.x, c.y - 7.0)],
+                Stroke::new(1.7_f32, fg),
+            );
+            painter.circle_filled(egui::pos2(c.x, c.y - 7.7), 1.65, fg);
+
+            let left_ear = egui::Rect::from_min_max(
+                egui::pos2(c.x - 8.6, c.y - 1.2),
+                egui::pos2(c.x - 6.6, c.y + 2.4),
+            );
+            let right_ear = egui::Rect::from_min_max(
+                egui::pos2(c.x + 6.6, c.y - 1.2),
+                egui::pos2(c.x + 8.6, c.y + 2.4),
+            );
+            painter.rect_filled(left_ear, Rounding::same(1.0), fg);
+            painter.rect_filled(right_ear, Rounding::same(1.0), fg);
+
+            let head_rect = egui::Rect::from_min_max(
+                egui::pos2(c.x - 6.6, c.y - 4.0),
+                egui::pos2(c.x + 6.6, c.y + 6.8),
+            );
+            painter.rect_stroke(head_rect, Rounding::same(3.0), Stroke::new(1.85_f32, fg));
+
+            painter.circle_filled(egui::pos2(c.x - 2.6, c.y - 0.1), 1.65, fg);
+            painter.circle_filled(egui::pos2(c.x + 2.6, c.y - 0.1), 1.65, fg);
+            painter.line_segment(
+                [egui::pos2(c.x - 2.9, c.y + 3.6), egui::pos2(c.x + 2.9, c.y + 3.6)],
+                Stroke::new(1.75_f32, fg),
+            );
+        }
+    }
+}
+
+pub fn primary_nav_tab_icon_button(
+    ui: &mut Ui,
+    icon: NavTabIcon,
+    selected: bool,
+    badge_count: Option<usize>,
+    tooltip: &str,
+) -> egui::Response {
     let p = palette();
-    let colors = nav_home_colors_for(p);
+    let colors = nav_tab_colors_for(p, icon);
     let r = if selected {
         let (ring, bar_col) = nav_selected_ring_and_strip(p, colors.selected_fill);
         let resp = ui.add(
@@ -892,7 +1083,7 @@ pub fn primary_nav_tab_home_button(ui: &mut Ui, selected: bool) -> egui::Respons
                 .fill(colors.selected_fill)
                 .stroke(Stroke::new(2.0_f32, ring))
                 .rounding(Rounding::same(8.0))
-                .min_size(Vec2::new(42.0, 34.0)),
+                .min_size(Vec2::new(46.0, 34.0)),
         );
         let bar_rect = egui::Rect::from_min_max(
             egui::pos2(resp.rect.left() + 8.0, resp.rect.bottom() - 3.5),
@@ -907,43 +1098,66 @@ pub fn primary_nav_tab_home_button(ui: &mut Ui, selected: bool) -> egui::Respons
                 .fill(p.bg_elevated)
                 .stroke(Stroke::new(1.0_f32, p.border_subtle))
                 .rounding(Rounding::same(8.0))
-                .min_size(Vec2::new(42.0, 34.0)),
+                .min_size(Vec2::new(46.0, 34.0)),
         )
     };
 
     if ui.is_rect_visible(r.rect) {
-        let fg = if selected {
-            best_text_on_fill(colors.selected_fill)
+        let (fg, bg_cutout) = if selected {
+            (
+                best_text_on_fill(colors.selected_fill),
+                colors.selected_fill,
+            )
         } else {
-            colors.inactive_fg
+            (colors.inactive_fg, p.bg_elevated)
         };
-        let c = r.rect.center() + if selected { egui::vec2(0.0, -1.0) } else { egui::Vec2::ZERO };
+        let c = r.rect.center()
+            + if selected {
+                egui::vec2(0.0, -1.0)
+            } else {
+                egui::Vec2::ZERO
+            };
         let painter = ui.painter();
-        // Vector home icon: roof chevron + walls + floor + centered doorway
-        let roof = [
-            egui::pos2(c.x - 8.0, c.y - 0.5),
-            egui::pos2(c.x, c.y - 7.5),
-            egui::pos2(c.x + 8.0, c.y - 0.5),
-        ];
-        painter.line_segment([roof[0], roof[1]], Stroke::new(2.0_f32, fg));
-        painter.line_segment([roof[1], roof[2]], Stroke::new(2.0_f32, fg));
-        let walls = [
-            egui::pos2(c.x - 5.5, c.y - 1.5),
-            egui::pos2(c.x - 5.5, c.y + 6.5),
-            egui::pos2(c.x + 5.5, c.y + 6.5),
-            egui::pos2(c.x + 5.5, c.y - 1.5),
-        ];
-        painter.line_segment([walls[0], walls[1]], Stroke::new(1.75_f32, fg));
-        painter.line_segment([walls[1], walls[2]], Stroke::new(1.75_f32, fg));
-        painter.line_segment([walls[2], walls[3]], Stroke::new(1.75_f32, fg));
-        let door_rect = egui::Rect::from_min_max(
-            egui::pos2(c.x - 2.0, c.y + 1.5),
-            egui::pos2(c.x + 2.0, c.y + 6.5),
-        );
-        painter.rect_stroke(door_rect, Rounding::same(1.0), Stroke::new(1.4_f32, fg));
+        paint_nav_tab_icon(painter, icon, c, fg, bg_cutout);
+
+        if let Some(count) = badge_count.filter(|&n| n > 0) {
+            let badge_txt = if count > 99 {
+                "99+".to_string()
+            } else {
+                count.to_string()
+            };
+            let (badge_fill, badge_fg, badge_border) = if selected {
+                (p.bg_primary, p.text_primary, colors.selected_fill)
+            } else {
+                (
+                    colors.selected_fill,
+                    best_text_on_fill(colors.selected_fill),
+                    p.bg_surface,
+                )
+            };
+            let font = egui::FontId::proportional(9.5);
+            let galley = painter.layout_no_wrap(badge_txt, font, badge_fg);
+            let bw = (galley.size().x + 6.5).max(14.0);
+            let bh = 14.0;
+            let badge_rect = egui::Rect::from_min_size(
+                egui::pos2(r.rect.right() + 4.0 - bw, r.rect.top() - 4.0),
+                egui::vec2(bw, bh),
+            );
+            painter.rect(
+                badge_rect,
+                Rounding::same(7.0),
+                badge_fill,
+                Stroke::new(1.0_f32, badge_border),
+            );
+            let text_pos = egui::pos2(
+                badge_rect.center().x - galley.size().x * 0.5,
+                badge_rect.center().y - galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, galley, badge_fg);
+        }
     }
 
-    r.on_hover_text("Dashboard")
+    r.on_hover_text(tooltip)
 }
 
 pub fn styled_tab_button(
@@ -1449,21 +1663,19 @@ mod tests {
                 );
             }
 
-            // Navigation tabs: Home (white/light grey on dark, neutral charcoal on light) and SONIC (pastel yellow)
-            for (name, nav) in [
-                ("Home", nav_home_colors_for(p)),
-                ("SONIC", nav_sonic_colors_for(p)),
-            ] {
+            // Navigation tab icons: verify active fill text contrast and inactive icon graphical contrast across all 8 themes
+            for icon in NavTabIcon::ALL {
+                let nav = nav_tab_colors_for(p, icon);
                 let inactive_c = contrast_ratio(nav.inactive_fg, p.bg_elevated);
                 assert!(
-                    inactive_c >= 4.5,
-                    "Theme {theme:?} nav {name} inactive contrast {inactive_c:.2} < 4.5"
+                    inactive_c >= 3.0,
+                    "Theme {theme:?} nav {icon:?} inactive contrast {inactive_c:.2} < 3.0"
                 );
                 let sel_fg = best_text_on_fill(nav.selected_fill);
                 let sel_c = contrast_ratio(sel_fg, nav.selected_fill);
                 assert!(
                     sel_c >= 4.5,
-                    "Theme {theme:?} nav {name} selected contrast {sel_c:.2} < 4.5"
+                    "Theme {theme:?} nav {icon:?} selected contrast {sel_c:.2} < 4.5"
                 );
             }
 

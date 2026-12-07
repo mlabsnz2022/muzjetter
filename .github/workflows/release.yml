@@ -35,7 +35,7 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.1.0"
+            "v1.1.1"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -68,15 +68,17 @@ jobs:
           Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
 
           ### What's New in $tag
-          - **Interactive Sonic Map (`Sound Map` tab)**: Explore your entire music library visually by how tracks actually sound—offline in pure Rust! Combines Elemental Audio DNA (Sub-Bass, Bass Body, Kick Punch, Energy, Air & Shimmer, Organic vs. Electronic, Major/Minor brightness, onset BPM, and Camelot harmonic key) with optional Discogs-EffNet400 neural subculture fusion:
-            - **2 Interactive Lenses**: `Sonic Galaxy` (2D similarity clusters with floating genre territory labels) and `Sound Axes` (map any sonic characteristic onto X and Y axes).
-            - **4 Perceptual Color Modes**: `Sonic Energy` (indigo/violet for gentle organic tracks through cyan/amber up to hot orange/crimson for loud bassy club tracks), `Genre`, `BPM Heatmap`, and `Key Match`.
-            - **DJ Crate-Digging Tools**: Toggleable Hover Audition (25% needle-drop), Click-to-Focus + Top 10 Sonic Neighbors constellation, BPM Lock (`+/- 4/6/8`), Harmonic Key Match filter, pulsing `F3` search, Shift+Drag Lasso to Set Builder, full DJ right-click actions (Send to Current Set, Searchable Any-Playlist Picker + Create Playlist, Searchable Move/Re-genre, Edit All Tags, Analyze Genre / AI, Filter Lock, Locate in LIBRARY, Recycle / Permanent Delete), and **`P`** hotkey to add playing tracks seamlessly without shifting the map.
-          - **8 Curated Color Themes & Opaque WCAG Status Pills**: Instant live theme switching in Settings (`Studio Midnight`, `Ableton Slate` gray + darker pastels, `Daytime Studio` cool light gray, `Warm Paper`, `Catppuccin Mocha`, `Nord Booth`, `Tokyo Night`, and `Booth Night`), plus crisp opaque status pills that stay legible over selected rows.
-          - **Glitch-Free Audio Scrubbing (`DeclickSource`)**: Micro fade-out/fade-in and post-seek transient muting eliminate MP3 and audio clicks when dragging or jumping the playhead.
-          - **AI Detector & Library UX Upgrades**: Hides 0% non-AI tracks, sortable AI Detector columns, `Ignore` button to clear false positives, Library right-click `Analyze Genre` and `Analyze for AI`, prominent `F3` search bars across tabs, compact top-bar Drive Space indicator, and aligned Set Builder panel with pinned Export footer.
+          - **Colored Vector Icon Navigation Bar**: Replaced text tabs with crisp, custom-drawn vector icons (`Dashboard` Home, `Library` Musical Note, `Sonic Map` Ringed Planet, `ZIP Cleanup` Archive Box, `Re-genre Lab` Cycling Arrows, and `AI Detector` Robot Head) complete with live corner count badges, rich tooltips, and `1`–`6` keyboard tab switching.
+          - **50-Step Undo, Redo & Action History (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`)**: Reversible multi-step history with a jumpable top-bar `History` popover covering genre reclassifications, duplicate folder merges, Re-genre decisions & Quick-Assign moves, multi-field tag edits, AI ignores & quarantine moves, and Windows Recycle Bin soft-delete restoration (including direct NTFS `$Recycle.Bin` fallback).
+          - **Re-genre Lab Power Upgrades**:
+            - **`All Library Tracks` Toggle & Genre Filter Dropdown**: Inspect all library tracks alongside Re-genre proposals, filter by any genre or `UNKNOWN`, and instant-assign or analyze unanalyzed tracks directly.
+            - **Customizable Quick-Assign Genre Pill Bar**: Pin any genre buttons to the bar to retag & move tracks in 1 click (with drag/reorder & inline edit controls), plus right-click **`Use Last Approved -> <Genre>`** and immediate type-to-search select-all in the Override modal.
+            - **Live Apply Progress Bar & Cancellation**: Inline progress bar + global Active Tasks progress with track name, counts, and instant `Cancel` while writing tags & relocating tracks.
+          - **Editable Genre Families & Duplicate Folder Merge**: Customize virtual subgenre families on Dashboard/Settings, detect punctuation twins (`Similar` pill + auto-merge on import), and merge duplicate genre folders in 1 click with live progress & optional tag rewrites.
+          - **Resilient Audio Engine & Crate-Digging Flow**: Seamless virtual-clock recovery when an outboard DAC/USB audio interface disconnects or restarts, glitch-free `DeclickSource` scrubbing, `Auto-Play Next on Delete`, configurable `Needle-drop %` (`Shift+0`–`9`), continuous autoplay, and integrated **Set Builder** inside AI Detector.
+          - **Custom Button/Border Accent & Tabbed Searchable Settings**: Pick your own default button/border accent color across all 8 WCAG-checked themes, toggle Settings open/closed back to your previous tab, adjust global list text size, toggle tooltips, and enjoy compact top-bar Watch/Output folder pickers with `Active Library` aligned underneath Output Folder.
 
-          *Also includes DJ Tag-Only in-place mode, interactive spotlight tours (`F1`) & PDF manual, Set Builder playlist & `SETS\` exporter, one-time ONNX firewall onboarding, and SHA-256-verified in-app self-updater.*
+          *Also includes the Interactive Sonic Map (`Sound Map` Galaxy & Axes lenses), DJ Tag-Only in-place mode, CRC32 ZIP verification & `ERRORED\` salvage, interactive spotlight tours (`F1`) & PDF manual, and SHA-256-verified in-app self-updater.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release

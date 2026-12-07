@@ -6,6 +6,7 @@ pub mod dedupe;
 pub mod disk;
 pub mod events;
 pub mod genre;
+pub mod history;
 pub mod metadata;
 pub mod organizer;
 pub mod playlist;
@@ -45,6 +46,11 @@ pub use genre::{
     sanitize_windows_filename, sanitize_windows_folder_name, GenreEngine, GenreSimilarityKind,
     ImportGenreMatch, SimilarGenrePair, MUSIC_ROOT_FOLDER, UTILITY_BUCKETS,
 };
+pub use history::{
+    apply_undo_entry, AiDetectionSnapshot, DeletedTrackSnapshot, HistoryItemSummary,
+    HistorySnapshot, ProposalSnapshot, TagRestoreScope, UndoEntry, UndoOp, UndoRedoStack,
+    MAX_UNDO_HISTORY,
+};
 pub use metadata::{
     extract_bpm_from_filename, extract_metadata, parse_bpm_tag, GenreSource, MetadataHints,
     TrackMetadata,
@@ -65,10 +71,11 @@ pub use playlist::{
 };
 pub use regene::{
     apply_approved_regene_proposals, apply_approved_regene_proposals_with_mode,
-    download_effnet_model, is_model_installed, map_discogs_label, model_paths,
-    rewrite_audio_genre_tag, rewrite_audio_tags, run_regene_analysis, DiscogsEffNetAnalyzer,
-    GenreAnalyzer, GenrePrediction, ReGenreAnalysisSummary, ReGenreApplyResult, ReGenreDecision,
-    ReGenreProposal, ReGenreScope, TagEditPatch, TagFieldEdit,
+    apply_approved_regene_proposals_with_progress, download_effnet_model, is_model_installed,
+    map_discogs_label, model_paths, rewrite_audio_genre_tag, rewrite_audio_tags,
+    run_regene_analysis, DiscogsEffNetAnalyzer, GenreAnalyzer, GenrePrediction,
+    ReGenreAnalysisSummary, ReGenreApplyResult, ReGenreDecision, ReGenreProposal, ReGenreScope,
+    TagEditPatch, TagFieldEdit,
 };
 pub use safety::{
     inspect_watch_folder_safety, is_watch_dir_acknowledged, RiskLevel, SafetyFinding,

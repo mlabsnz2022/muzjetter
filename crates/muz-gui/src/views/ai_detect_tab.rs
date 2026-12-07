@@ -8,13 +8,16 @@ use muz_core::{
     GenreCount, ReGenreScope, TrackStatus,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
+use crate::audio::{
+    next_track_index_after_delete, render_inline_scrubber, shift_digit_seek_fraction, AudioPlayer,
+    PlaybackQueueItem, PlaybackSource,
+};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_red, adaptive_table_prepare,
     adaptive_table_record_widths, bg_elevated, border_subtle, format_bytes, full_width_card,
     list_header_height, list_row_height, list_text_secondary_size, list_text_size,
     prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
-    text_primary, toolbar_wrapped, TableColumnSpec,
+    text_primary, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -84,6 +87,65 @@ impl Default for AiDetectViewState {
 pub struct AiDetectRenderOutcome {
     pub query_changed: bool,
     pub config_changed: bool,
+    pub toggle_playlist_panel: bool,
+    pub add_to_playlist_ids: Vec<i64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delete_ai_tracks(
+    targets: &[i64],
+    permanent: bool,
+    sorted_rows: &[&AiDetectionRow],
+    visible_track_ids: &[i64],
+    state: &mut AiDetectViewState,
+    config: &AppConfig,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    if config.auto_play_next_on_delete {
+        if let Some(next_idx) = next_track_index_after_delete(visible_track_ids, targets) {
+            if let Some(next_row) = sorted_rows.get(next_idx) {
+                state
+                    .selection
+                    .handle_row_click(visible_track_ids, next_row.track_id, false, false);
+                state.pending_scroll_row = Some(next_idx);
+                audio.play_track(
+                    next_row.track_id,
+                    Path::new(&next_row.file_path),
+                    next_row.duration_secs,
+                    config.needle_drop_preview,
+                );
+                let q = sorted_rows
+                    .iter()
+                    .filter(|r| !targets.contains(&r.track_id))
+                    .map(|r| {
+                        PlaybackQueueItem::new(
+                            r.track_id,
+                            std::path::PathBuf::from(&r.file_path),
+                            r.duration_secs,
+                        )
+                    })
+                    .collect();
+                audio.set_playback_queue(PlaybackSource::AiDetector, q);
+            }
+        }
+    }
+    if audio
+        .current_track_id()
+        .is_some_and(|playing_id| targets.contains(&playing_id))
+    {
+        audio.stop();
+    }
+    engine.send(EngineCommand::DeleteTracks {
+        ids: targets.to_vec(),
+        permanent,
+    });
+    for id in targets {
+        state.selection.checked_ids.remove(id);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -95,6 +157,8 @@ pub fn render_ai_detect_tab(
     counts: &AiDetectionCounts,
     rows: &[AiDetectionRow],
     library_genres: &[GenreCount],
+    active_playlist_name: &str,
+    playlist_panel_visible: bool,
     state: &mut AiDetectViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
@@ -206,24 +270,38 @@ pub fn render_ai_detect_tab(
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::A)) {
             audio.seek_relative(-big_jump);
         }
-        for (key, frac) in [
-            (egui::Key::Num0, 0.0),
-            (egui::Key::Num1, 0.1),
-            (egui::Key::Num2, 0.2),
-            (egui::Key::Num3, 0.3),
-            (egui::Key::Num4, 0.4),
-            (egui::Key::Num5, 0.5),
-            (egui::Key::Num6, 0.6),
-            (egui::Key::Num7, 0.7),
-            (egui::Key::Num8, 0.8),
-            (egui::Key::Num9, 0.9),
-        ] {
-            if ui.input(|i| i.key_pressed(key)) {
-                audio.seek_fraction(frac);
-            }
+        if let Some(frac) = shift_digit_seek_fraction(ui) {
+            audio.seek_fraction(frac);
         }
         if ui.input(|i| i.key_pressed(egui::Key::M)) {
             audio.toggle_mute();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::P)) {
+            let mut targets: Vec<i64> = if !state.selection.checked_ids.is_empty() {
+                visible_track_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| state.selection.is_checked(*id))
+                    .collect()
+            } else if !state.selection.highlighted_ids.is_empty() {
+                visible_track_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| state.selection.is_highlighted(*id))
+                    .collect()
+            } else if let Some(fid) = state.selection.focused_id() {
+                vec![fid]
+            } else {
+                Vec::new()
+            };
+            if targets.is_empty() {
+                if let Some(playing_id) = audio.current_track_id() {
+                    targets.push(playing_id);
+                }
+            }
+            if !targets.is_empty() {
+                outcome.add_to_playlist_ids = targets;
+            }
         }
         if ui.input(|i| i.key_pressed(egui::Key::X)) {
             state.selection.toggle_highlighted_checked();
@@ -241,20 +319,16 @@ pub fn render_ai_detect_tab(
             } else {
                 Vec::new()
             };
-            if !targets.is_empty() {
-                if let Some(playing_id) = audio.current_track_id() {
-                    if targets.contains(&playing_id) {
-                        audio.stop();
-                    }
-                }
-                engine.send(EngineCommand::DeleteTracks {
-                    ids: targets.clone(),
-                    permanent: false,
-                });
-                for id in &targets {
-                    state.selection.checked_ids.remove(id);
-                }
-            }
+            delete_ai_tracks(
+                &targets,
+                false,
+                &sorted_rows,
+                &visible_track_ids,
+                state,
+                config,
+                audio,
+                engine,
+            );
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.selection.clear_highlight();
@@ -418,54 +492,72 @@ pub fn render_ai_detect_tab(
 
     // 2. Verdict Subtabs + Search
     full_width_card(ui, |ui| {
-        toolbar_wrapped(ui, |ui| {
-            let tabs = [
-                (format!("All ({})", counts.total), AiVerdictFilter::All),
-                (
-                    format!("Likely AI ({})", counts.likely_ai),
-                    AiVerdictFilter::LikelyAi,
-                ),
-                (
-                    format!("Uncertain ({})", counts.uncertain),
-                    AiVerdictFilter::Uncertain,
-                ),
-                (
-                    format!("Likely Human ({})", counts.likely_human),
-                    AiVerdictFilter::LikelyHuman,
-                ),
-            ];
-            for (label, f) in tabs {
-                if styled_tab_button(ui, state.filter == f, &label, text_primary()).clicked() {
-                    state.filter = f;
+        responsive_split_bar(
+            ui,
+            "ai_detect_filter_split",
+            960.0,
+            |ui| {
+                let tabs = [
+                    (format!("All ({})", counts.total), AiVerdictFilter::All),
+                    (
+                        format!("Likely AI ({})", counts.likely_ai),
+                        AiVerdictFilter::LikelyAi,
+                    ),
+                    (
+                        format!("Uncertain ({})", counts.uncertain),
+                        AiVerdictFilter::Uncertain,
+                    ),
+                    (
+                        format!("Likely Human ({})", counts.likely_human),
+                        AiVerdictFilter::LikelyHuman,
+                    ),
+                ];
+                for (label, f) in tabs {
+                    if styled_tab_button(ui, state.filter == f, &label, text_primary()).clicked() {
+                        state.filter = f;
+                        outcome.query_changed = true;
+                    }
+                }
+
+                ui.separator();
+                if prominent_search_bar(
+                    ui,
+                    "ai_detect_search",
+                    &mut state.search,
+                    "Search AI results, genre, evidence… (F3)",
+                    &mut state.focus_search_requested,
+                    220.0,
+                    340.0,
+                )
+                .changed
+                {
                     outcome.query_changed = true;
                 }
-            }
-
-            ui.separator();
-            if prominent_search_bar(
-                ui,
-                "ai_detect_search",
-                &mut state.search,
-                "Search AI results, genre, evidence… (F3)",
-                &mut state.focus_search_requested,
-                240.0,
-                360.0,
-            )
-            .changed
-            {
-                outcome.query_changed = true;
-            }
-            ui.separator();
-            if ui
-                .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
-                .on_hover_text(
-                    "Automatically play the next track from 0:00 when the current track finishes",
-                )
-                .changed()
-            {
-                outcome.config_changed = true;
-            }
-        });
+                ui.separator();
+                if ui
+                    .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
+                    .on_hover_text(
+                        "Automatically play the next track from 0:00 when the current track finishes",
+                    )
+                    .changed()
+                {
+                    outcome.config_changed = true;
+                }
+            },
+            |ui| {
+                let set_btn_label = if playlist_panel_visible {
+                    "🎧 Hide Set"
+                } else {
+                    "🎧 Set Builder"
+                };
+                if styled_tab_button(ui, playlist_panel_visible, set_btn_label, accent_cyan())
+                    .on_hover_text("Toggle Set Builder & playlist export panel on the right")
+                    .clicked()
+                {
+                    outcome.toggle_playlist_panel = true;
+                }
+            },
+        );
     });
 
     ui.add_space(6.0);
@@ -500,6 +592,7 @@ pub fn render_ai_detect_tab(
         let mut tag_ai_clicked = false;
         let mut move_ai_clicked = false;
         let mut ignore_clicked = false;
+        let mut add_to_set_clicked = false;
         let mut recycle_clicked = false;
         let mut permanent_clicked = false;
         let selected_count = selected_vec.len();
@@ -571,6 +664,19 @@ pub fn render_ai_detect_tab(
                 ui.add_enabled_ui(any_selected, |ui| {
                     if ui
                         .button(
+                            RichText::new("+ Add to Set")
+                                .strong()
+                                .color(accent_emerald()),
+                        )
+                        .on_hover_text(format!(
+                            "Append selected track(s) to current Set Builder draft \"{active_playlist_name}\" (P)"
+                        ))
+                        .clicked()
+                    {
+                        add_to_set_clicked = true;
+                    }
+                    if ui
+                        .button(
                             RichText::new("✓ Ignore")
                                 .strong()
                                 .color(accent_emerald()),
@@ -620,6 +726,9 @@ pub fn render_ai_detect_tab(
             });
             state.selection.clear_checked();
         }
+        if add_to_set_clicked {
+            outcome.add_to_playlist_ids = selected_vec.clone();
+        }
         if ignore_clicked {
             engine.send(EngineCommand::IgnoreAiDetections {
                 track_ids: selected_vec.clone(),
@@ -627,15 +736,16 @@ pub fn render_ai_detect_tab(
             state.selection.clear_checked();
         }
         if recycle_clicked {
-            if let Some(playing_id) = audio.current_track_id() {
-                if selected_vec.contains(&playing_id) {
-                    audio.stop();
-                }
-            }
-            engine.send(EngineCommand::DeleteTracks {
-                ids: selected_vec.clone(),
-                permanent: false,
-            });
+            delete_ai_tracks(
+                &selected_vec,
+                false,
+                &sorted_rows,
+                &visible_track_ids,
+                state,
+                config,
+                audio,
+                engine,
+            );
             state.selection.clear_checked();
         }
         if permanent_clicked {
@@ -846,11 +956,14 @@ pub fn render_ai_detect_tab(
                                     r,
                                     has_output_dir,
                                     in_place,
-                                    config.needle_drop_preview,
+                                    config,
+                                    active_playlist_name,
+                                    &sorted_rows,
                                     &visible_track_ids,
                                     state,
                                     audio,
                                     engine,
+                                    &mut outcome,
                                 );
                             });
 
@@ -979,11 +1092,14 @@ pub fn render_ai_detect_tab(
                             r,
                             has_output_dir,
                             in_place,
-                            config.needle_drop_preview,
+                            config,
+                            active_playlist_name,
+                            &sorted_rows,
                             &visible_track_ids,
                             state,
                             audio,
                             engine,
+                            &mut outcome,
                         );
                     });
                 });
@@ -1055,18 +1171,16 @@ pub fn render_ai_detect_tab(
                         .button(RichText::new("Yes, Delete Permanently").color(accent_red()))
                         .clicked()
                     {
-                        if let Some(playing_id) = audio.current_track_id() {
-                            if ids.contains(&playing_id) {
-                                audio.stop();
-                            }
-                        }
-                        engine.send(EngineCommand::DeleteTracks {
-                            ids: ids.clone(),
-                            permanent: true,
-                        });
-                        for id in &ids {
-                            state.selection.checked_ids.remove(id);
-                        }
+                        delete_ai_tracks(
+                            &ids,
+                            true,
+                            &sorted_rows,
+                            &visible_track_ids,
+                            state,
+                            config,
+                            audio,
+                            engine,
+                        );
                         state.confirm_permanent_ids = None;
                     }
                     if ui.button("Cancel").clicked() {
@@ -1189,12 +1303,16 @@ fn render_ai_row_context_menu(
     r: &AiDetectionRow,
     has_output_dir: bool,
     in_place: bool,
-    needle_drop_25: bool,
+    config: &AppConfig,
+    active_playlist_name: &str,
+    sorted_rows: &[&AiDetectionRow],
     visible_track_ids: &[i64],
     state: &mut AiDetectViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
+    outcome: &mut AiDetectRenderOutcome,
 ) {
+    let needle_drop_25 = config.needle_drop_preview;
     let target_ids: Vec<i64> =
         if state.selection.is_checked(r.track_id) && state.selection.checked_ids.len() > 1 {
             state.selection.checked_ids.iter().copied().collect()
@@ -1228,6 +1346,17 @@ fn render_ai_row_context_menu(
                 needle_drop_25,
             );
         }
+        ui.close_menu();
+    }
+
+    if ui
+        .button(
+            RichText::new(format!("🎧 Add to Set ({active_playlist_name}) (P)"))
+                .color(accent_emerald()),
+        )
+        .clicked()
+    {
+        outcome.add_to_playlist_ids = target_ids.clone();
         ui.close_menu();
     }
 
@@ -1291,18 +1420,16 @@ fn render_ai_row_context_menu(
         .button(RichText::new("🗑 Move to Recycle Bin").color(accent_amber()))
         .clicked()
     {
-        if let Some(playing_id) = audio.current_track_id() {
-            if target_ids.contains(&playing_id) {
-                audio.stop();
-            }
-        }
-        engine.send(EngineCommand::DeleteTracks {
-            ids: target_ids.clone(),
-            permanent: false,
-        });
-        for id in &target_ids {
-            state.selection.checked_ids.remove(id);
-        }
+        delete_ai_tracks(
+            &target_ids,
+            false,
+            sorted_rows,
+            visible_track_ids,
+            state,
+            config,
+            audio,
+            engine,
+        );
         ui.close_menu();
     }
     if ui

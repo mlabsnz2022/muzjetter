@@ -891,6 +891,75 @@ pub fn render_inline_scrubber(
     interacted
 }
 
+/// Detects `Shift+0` .. `Shift+9` playback percentage jump (`0%` .. `90%`) while bare
+/// `1` .. `6` remain reserved for global main-tab switching.
+pub fn shift_digit_seek_fraction(ui: &egui::Ui) -> Option<f64> {
+    ui.input(|i| {
+        if !i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt {
+            return None;
+        }
+        for (idx, key) in [
+            egui::Key::Num0,
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+            egui::Key::Num8,
+            egui::Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i.key_pressed(key) {
+                return Some(idx as f64 * 0.1);
+            }
+        }
+        for ev in &i.events {
+            if let egui::Event::Text(text) = ev {
+                let frac = match text.as_str() {
+                    ")" => Some(0.0),
+                    "!" => Some(0.1),
+                    "@" => Some(0.2),
+                    "#" => Some(0.3),
+                    "$" => Some(0.4),
+                    "%" => Some(0.5),
+                    "^" => Some(0.6),
+                    "&" => Some(0.7),
+                    "*" => Some(0.8),
+                    "(" => Some(0.9),
+                    _ => None,
+                };
+                if frac.is_some() {
+                    return frac;
+                }
+            }
+        }
+        None
+    })
+}
+
+/// Finds the next remaining visible track index after deleting `deleted_ids`, falling back
+/// to the nearest remaining row above if deleting the bottom row(s).
+pub fn next_track_index_after_delete(visible_track_ids: &[i64], deleted_ids: &[i64]) -> Option<usize> {
+    if visible_track_ids.is_empty() || deleted_ids.is_empty() {
+        return None;
+    }
+    let last_del_idx = visible_track_ids
+        .iter()
+        .rposition(|id| deleted_ids.contains(id))?;
+    if let Some(next_idx) = (last_del_idx + 1..visible_track_ids.len())
+        .find(|&idx| !deleted_ids.contains(&visible_track_ids[idx]))
+    {
+        return Some(next_idx);
+    }
+    (0..last_del_idx)
+        .rev()
+        .find(|&idx| !deleted_ids.contains(&visible_track_ids[idx]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,5 +1205,17 @@ mod tests {
         assert!(player.reconnecting_device_label().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_track_index_after_delete_handles_middle_multi_last_and_all() {
+        let visible = [10, 20, 30, 40, 50];
+        assert_eq!(next_track_index_after_delete(&visible, &[20]), Some(2));
+        assert_eq!(next_track_index_after_delete(&visible, &[20, 30]), Some(3));
+        assert_eq!(next_track_index_after_delete(&visible, &[50]), Some(3));
+        assert_eq!(next_track_index_after_delete(&visible, &[30, 50]), Some(3));
+        assert_eq!(next_track_index_after_delete(&visible, &[40, 50]), Some(2));
+        assert_eq!(next_track_index_after_delete(&visible, &visible), None);
+        assert_eq!(next_track_index_after_delete(&[], &[10]), None);
     }
 }

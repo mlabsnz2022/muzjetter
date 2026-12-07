@@ -8,21 +8,20 @@ use muz_core::{
     is_ai_detector_model_installed, is_model_installed, is_watch_dir_acknowledged,
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AiVerdict,
     AmbiguousZipRecord, AppConfig, AppTheme, ButtonAccentPreset, CatalogDb, DashboardStats,
-    DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, LibraryMode,
-    OutputSwitchBehavior, PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow,
-    ReGenreScope, RiskLevel, SonicMapPoint, TaskKind, TaskProgress, TrackFilter, TrackRecord,
-    UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION,
-    CURRENT_TOUR_VERSION,
+    DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, HistorySnapshot,
+    LibraryMode, OutputSwitchBehavior, PendingZipRecord, PlaylistSummary, ReGenreCounts,
+    ReGenreProposalRow, ReGenreScope, RiskLevel, SonicMapPoint, TaskKind, TaskProgress,
+    TrackFilter, TrackRecord, UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport,
+    CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 
 use crate::audio::{format_mm_ss, AudioPlayer, PlaybackSource};
 use crate::theme::{
-    accent_amber, accent_cyan, accent_emerald, accent_lime, accent_orange, accent_pink,
-    accent_purple, accent_red, apply_theme, apply_ui_preferences, bg_elevated, bg_surface,
-    border_subtle, format_bytes, full_width_card, nav_sonic_colors_for, palette,
-    primary_nav_tab_button, primary_nav_tab_button_styled, primary_nav_tab_home_button,
-    responsive_split_bar, status_pill, text_muted, text_on_accent, text_on_primary_accent,
-    text_primary, tint_surface, toolbar_wrapped,
+    accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, apply_theme,
+    apply_ui_preferences, bg_elevated, bg_surface, border_subtle, format_bytes, full_width_card,
+    palette, primary_nav_tab_icon_button, responsive_split_bar, status_pill, text_muted,
+    text_on_accent, text_on_primary_accent, text_primary, tint_surface, toolbar_wrapped,
+    NavTabIcon,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{
@@ -121,6 +120,8 @@ pub struct MuzJetterApp {
     now_playing_track: Option<TrackRecord>,
     now_playing_playlist_new_name: String,
     now_playing_tag_editor: Option<TagEditorState>,
+    history: HistorySnapshot,
+    history_popover_open: bool,
 
     // First-run onboarding, firewall ONNX setup, auto-updater & DJ library safety guard
     disclaimer_checked: bool,
@@ -230,6 +231,8 @@ impl MuzJetterApp {
             now_playing_track: None,
             now_playing_playlist_new_name: String::new(),
             now_playing_tag_editor: None,
+            history: HistorySnapshot::default(),
+            history_popover_open: false,
             disclaimer_checked: false,
             disclaimer_start_copy_mode,
             disclaimer_start_tour,
@@ -307,11 +310,29 @@ impl MuzJetterApp {
     }
 
     fn refresh_regene_only(&mut self) {
-        self.regene_counts = self.db.regene_counts().unwrap_or_default();
-        self.regene_proposals = self
-            .db
-            .list_regene_proposals(Some(self.regene_state.filter.as_db_filter()))
-            .unwrap_or_default();
+        let hide_loops = self.config.hide_loops_in_library;
+        if hide_loops
+            && self
+                .regene_state
+                .all_tracks_genre_filter
+                .as_deref()
+                .is_some_and(|g| g.eq_ignore_ascii_case("loops"))
+        {
+            self.regene_state.all_tracks_genre_filter = None;
+        }
+        self.regene_counts = self.db.regene_counts_filtered(hide_loops).unwrap_or_default();
+        self.regene_proposals = if self.config.regene_show_all_library_tracks {
+            self.db
+                .list_all_tracks_with_regene(
+                    hide_loops,
+                    self.regene_state.all_tracks_genre_filter.as_deref(),
+                )
+                .unwrap_or_default()
+        } else {
+            self.db
+                .list_regene_proposals(Some(self.regene_state.filter.as_db_filter()))
+                .unwrap_or_default()
+        };
     }
 
     fn refresh_ai_only(&mut self) {
@@ -664,6 +685,26 @@ impl MuzJetterApp {
                 }
                 EngineEvent::Error(err) => {
                     self.last_error = Some(err);
+                    need_refresh = true;
+                }
+                EngineEvent::HistoryChanged(snap) => {
+                    self.history = snap;
+                }
+                EngineEvent::HistoryActionFinished {
+                    is_redo,
+                    label,
+                    applied,
+                    failed,
+                } => {
+                    let verb = if is_redo { "Redid" } else { "Undid" };
+                    let fail_str = if failed > 0 {
+                        format!(" ({failed} failed)")
+                    } else {
+                        String::new()
+                    };
+                    self.last_summary_text = Some(format!(
+                        "{verb}: {label} ({applied} item(s){fail_str})"
+                    ));
                     need_refresh = true;
                 }
             }
@@ -1156,6 +1197,9 @@ impl MuzJetterApp {
                 None
             };
             let mut update_badge_clicked = false;
+            let mut undo_clicked = false;
+            let mut redo_clicked = false;
+            let mut history_clicked = false;
             let mut settings_clicked = false;
             let mut help_clicked = false;
             let mut help_rect: Option<egui::Rect> = None;
@@ -1481,6 +1525,78 @@ impl MuzJetterApp {
                         self.tour_anchors
                             .record(TourAnchor::AutoWatch, watch_area.response.rect);
                     }
+
+                    ui.separator();
+
+                    let can_undo = !self.history.undo_stack.is_empty();
+                    let undo_tip = self
+                        .history
+                        .undo_stack
+                        .last()
+                        .map(|item| format!("Undo: {} (Ctrl+Z)", item.label))
+                        .unwrap_or_else(|| "Nothing to undo (Ctrl+Z)".to_string());
+                    if ui
+                        .add_enabled(can_undo, egui::Button::new("↶").small())
+                        .on_hover_text(undo_tip)
+                        .clicked()
+                    {
+                        undo_clicked = true;
+                    }
+
+                    let can_redo = !self.history.redo_stack.is_empty();
+                    let redo_tip = self
+                        .history
+                        .redo_stack
+                        .last()
+                        .map(|item| format!("Redo: {} (Ctrl+Y / Ctrl+Shift+Z)", item.label))
+                        .unwrap_or_else(|| {
+                            "Nothing to redo (Ctrl+Y / Ctrl+Shift+Z)".to_string()
+                        });
+                    if ui
+                        .add_enabled(can_redo, egui::Button::new("↷").small())
+                        .on_hover_text(redo_tip)
+                        .clicked()
+                    {
+                        redo_clicked = true;
+                    }
+
+                    let total_hist =
+                        self.history.undo_stack.len() + self.history.redo_stack.len();
+                    let hist_lbl = if total_hist > 0 {
+                        format!("History ({total_hist}) ▾")
+                    } else {
+                        "History ▾".to_string()
+                    };
+                    let hist_btn = egui::Button::new(if self.history_popover_open {
+                        RichText::new(&hist_lbl)
+                            .size(11.5)
+                            .strong()
+                            .color(text_on_primary_accent())
+                    } else {
+                        RichText::new(&hist_lbl).size(11.5).color(text_muted())
+                    })
+                    .fill(if self.history_popover_open {
+                        accent_cyan()
+                    } else {
+                        bg_elevated()
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if self.history_popover_open {
+                            accent_cyan()
+                        } else {
+                            border_subtle()
+                        },
+                    ))
+                    .rounding(egui::Rounding::same(6.0))
+                    .wrap_mode(egui::TextWrapMode::Extend);
+                    if ui
+                        .add(hist_btn)
+                        .on_hover_text("View Undo / Redo action history & jump to any step")
+                        .clicked()
+                    {
+                        history_clicked = true;
+                    }
                 },
                 |ui| {
                     let mut rendered_disk = false;
@@ -1563,6 +1679,15 @@ impl MuzJetterApp {
             if update_badge_clicked {
                 self.update_modal_open = true;
             }
+            if undo_clicked {
+                self.trigger_undo_steps(1);
+            }
+            if redo_clicked {
+                self.trigger_redo_steps(1);
+            }
+            if history_clicked {
+                self.history_popover_open = !self.history_popover_open;
+            }
             if help_clicked {
                 self.help_state.open = !self.help_state.open;
             }
@@ -1583,9 +1708,16 @@ impl MuzJetterApp {
             // Row 2: Folder Pickers + Quick Library Switcher
             let folder_row_resp = ui.vertical(|ui| {
             if is_in_place {
+                let avail_w = ui.available_width();
+                let max_path_w = (avail_w - 300.0).clamp(140.0, 520.0);
                 ui.add_enabled_ui(!is_rescanning_db, |ui| {
                     let mut picked_lib = self.config.output_dir.clone();
-                    if folder_picker_row(ui, "DJ Library Folder (In-Place):", &mut picked_lib) {
+                    if folder_picker_row(
+                        ui,
+                        "DJ Library Folder (In-Place):",
+                        &mut picked_lib,
+                        max_path_w,
+                    ) {
                         if let Some(new_dir) = picked_lib {
                             let is_same = self
                                 .config
@@ -1643,123 +1775,170 @@ impl MuzJetterApp {
                     });
                 }
             } else {
-            ui.columns(2, |cols| {
-                let mut picked_watch = self.config.watch_dir.clone();
-                if folder_picker_row(&mut cols[0], "Watch Folder (Downloads):", &mut picked_watch) {
-                    if let Some(new_watch) = picked_watch {
-                        if !self.config.dry_run
-                            && !self.config.copy_instead_of_move
-                            && !is_watch_dir_acknowledged(&self.config, &new_watch)
-                        {
-                            let report = inspect_watch_folder_safety(
-                                &new_watch,
-                                self.config.output_dir.as_deref(),
-                            );
-                            if report.is_risky() {
-                                self.pending_watch_safety = Some(PendingWatchSafety {
-                                    report,
-                                    target_watch_dir: new_watch,
-                                    start_scan_after: false,
-                                    enable_auto_watch_after: false,
-                                    confirmed_risk: false,
-                                });
-                            } else {
-                                self.config.watch_dir = Some(new_watch);
-                                config_changed = true;
-                            }
+                let avail_w = ui.available_width();
+                let side_by_side = avail_w >= 860.0;
+                let max_path_w = if side_by_side {
+                    (avail_w * 0.24).clamp(120.0, 300.0)
+                } else {
+                    (avail_w - 280.0).clamp(120.0, 420.0)
+                };
+
+                let mut new_watch_picked: Option<PathBuf> = None;
+                let mut new_output_picked: Option<PathBuf> = None;
+                let mut switch_profile_id: Option<String> = None;
+
+                let mut render_watch_group = |ui: &mut Ui| {
+                    let mut picked_watch = self.config.watch_dir.clone();
+                    if folder_picker_row(
+                        ui,
+                        "Watch Folder (Downloads):",
+                        &mut picked_watch,
+                        max_path_w,
+                    ) {
+                        new_watch_picked = picked_watch;
+                    }
+                };
+
+                let mut render_output_group = |ui: &mut Ui| {
+                    ui.add_enabled_ui(!self.is_scanning, |ui| {
+                        let mut picked_output = self.config.output_dir.clone();
+                        if folder_picker_row(
+                            ui,
+                            "Output Folder (Sorted Library):",
+                            &mut picked_output,
+                            max_path_w,
+                        ) {
+                            new_output_picked = picked_output;
+                        }
+
+                        if self.config.library_profiles.len() >= 2 {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Active Library:")
+                                        .size(11.5)
+                                        .color(text_muted()),
+                                );
+                                let active_name = self
+                                    .config
+                                    .library_profiles
+                                    .iter()
+                                    .find(|p| p.id == self.config.active_library_id)
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_else(|| "Default Library".to_string());
+                                egui::ComboBox::from_id_salt("quick_library_switcher")
+                                    .selected_text(format!("📚 {active_name}"))
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for p in &self.config.library_profiles {
+                                            let selected = p.id == self.config.active_library_id;
+                                            if ui
+                                                .selectable_label(
+                                                    selected,
+                                                    format!(
+                                                        "{} [{}]  ({})",
+                                                        p.name,
+                                                        p.mode.label(),
+                                                        p.output_dir.display()
+                                                    ),
+                                                )
+                                                .clicked()
+                                                && !selected
+                                            {
+                                                switch_profile_id = Some(p.id.clone());
+                                            }
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                };
+
+                if side_by_side {
+                    ui.horizontal_top(|ui| {
+                        render_watch_group(ui);
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            render_output_group(ui);
+                        });
+                    });
+                } else {
+                    render_watch_group(ui);
+                    ui.add_space(4.0);
+                    render_output_group(ui);
+                }
+
+                if let Some(new_watch) = new_watch_picked {
+                    if !self.config.dry_run
+                        && !self.config.copy_instead_of_move
+                        && !is_watch_dir_acknowledged(&self.config, &new_watch)
+                    {
+                        let report = inspect_watch_folder_safety(
+                            &new_watch,
+                            self.config.output_dir.as_deref(),
+                        );
+                        if report.is_risky() {
+                            self.pending_watch_safety = Some(PendingWatchSafety {
+                                report,
+                                target_watch_dir: new_watch,
+                                start_scan_after: false,
+                                enable_auto_watch_after: false,
+                                confirmed_risk: false,
+                            });
                         } else {
                             self.config.watch_dir = Some(new_watch);
                             config_changed = true;
                         }
+                    } else {
+                        self.config.watch_dir = Some(new_watch);
+                        config_changed = true;
                     }
                 }
 
-                cols[1].add_enabled_ui(!self.is_scanning, |ui| {
-                    let mut picked_output = self.config.output_dir.clone();
-                    if folder_picker_row(ui, "Output Folder (Sorted Library):", &mut picked_output) {
-                        if let Some(new_out) = picked_output {
-                            let is_same = self
-                                .config
-                                .output_dir
-                                .as_deref()
-                                .is_some_and(|cur| normalize_db_path(cur) == normalize_db_path(&new_out));
-                            if !is_same {
-                                if self.config.output_dir.is_none() {
+                if let Some(new_out) = new_output_picked {
+                    let is_same = self
+                        .config
+                        .output_dir
+                        .as_deref()
+                        .is_some_and(|cur| normalize_db_path(cur) == normalize_db_path(&new_out));
+                    if !is_same {
+                        if self.config.output_dir.is_none() {
+                            self.config.output_dir = Some(new_out);
+                            self.config.ensure_default_library_profile();
+                            config_changed = true;
+                        } else {
+                            self.config.ensure_default_library_profile();
+                            match self.config.output_switch_behavior {
+                                OutputSwitchBehavior::KeepCurrentDatabase => {
                                     self.config.output_dir = Some(new_out);
-                                    self.config.ensure_default_library_profile();
                                     config_changed = true;
-                                } else {
-                                    self.config.ensure_default_library_profile();
-                                    match self.config.output_switch_behavior {
-                                        OutputSwitchBehavior::KeepCurrentDatabase => {
-                                            self.config.output_dir = Some(new_out);
-                                            config_changed = true;
-                                        }
-                                        OutputSwitchBehavior::SeparateLibraryPerFolder => {
-                                            self.switch_to_library_for_output(&new_out, false, true);
-                                        }
-                                        OutputSwitchBehavior::AskEveryTime => {
-                                            let existing_profile = self
-                                                .config
-                                                .find_profile_by_output_dir(&new_out)
-                                                .map(|p| {
-                                                    let db_p = AppConfig::db_path_for_profile(p);
-                                                    let cnt = CatalogDb::quick_track_count_for_db_file(&db_p);
-                                                    (p.id.clone(), p.name.clone(), cnt)
-                                                });
-                                            self.pending_output_switch = Some(PendingOutputSwitch {
-                                                target_output_dir: new_out,
-                                                existing_profile,
-                                                rescan_on_create: true,
-                                            });
-                                        }
-                                    }
+                                }
+                                OutputSwitchBehavior::SeparateLibraryPerFolder => {
+                                    self.switch_to_library_for_output(&new_out, false, true);
+                                }
+                                OutputSwitchBehavior::AskEveryTime => {
+                                    let existing_profile = self
+                                        .config
+                                        .find_profile_by_output_dir(&new_out)
+                                        .map(|p| {
+                                            let db_p = AppConfig::db_path_for_profile(p);
+                                            let cnt =
+                                                CatalogDb::quick_track_count_for_db_file(&db_p);
+                                            (p.id.clone(), p.name.clone(), cnt)
+                                        });
+                                    self.pending_output_switch = Some(PendingOutputSwitch {
+                                        target_output_dir: new_out,
+                                        existing_profile,
+                                        rescan_on_create: true,
+                                    });
                                 }
                             }
                         }
                     }
+                }
 
-                    if self.config.library_profiles.len() >= 2 {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Active Library:").size(11.5).color(text_muted()));
-                            let active_name = self
-                                .config
-                                .library_profiles
-                                .iter()
-                                .find(|p| p.id == self.config.active_library_id)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_else(|| "Default Library".to_string());
-                            let mut switch_target: Option<String> = None;
-                            egui::ComboBox::from_id_salt("quick_library_switcher")
-                                .selected_text(format!("📚 {active_name}"))
-                                .width(220.0)
-                                .show_ui(ui, |ui| {
-                                    for p in &self.config.library_profiles {
-                                        let selected = p.id == self.config.active_library_id;
-                                        if ui
-                                            .selectable_label(
-                                                selected,
-                                                format!(
-                                                    "{} [{}]  ({})",
-                                                    p.name,
-                                                    p.mode.label(),
-                                                    p.output_dir.display()
-                                                ),
-                                            )
-                                            .clicked()
-                                            && !selected
-                                        {
-                                            switch_target = Some(p.id.clone());
-                                        }
-                                    }
-                                });
-                            if let Some(pid) = switch_target {
-                                self.switch_to_profile(&pid);
-                            }
-                        });
-                    }
-                });
-            });
+                if let Some(pid) = switch_profile_id {
+                    self.switch_to_profile(&pid);
+                }
             }
             });
             self.tour_anchors
@@ -1903,63 +2082,116 @@ impl MuzJetterApp {
             self.active_tab = ActiveTab::Library;
         }
         let in_place = self.config.is_in_place_mode();
-        let map_lbl = if self.sonic_map_coverage.0 > 0 {
-            format!("SONIC ({})", self.sonic_map_coverage.0)
+        let lib_tip = if self.stats.total_tracks > 0 {
+            format!("Library - {} track(s) (Key 2)", self.stats.total_tracks)
         } else {
-            "SONIC".to_string()
+            "Library (Key 2)".to_string()
+        };
+        let sonic_tip = if self.sonic_map_coverage.0 > 0 {
+            format!("Sonic Sound Map - {} mapped (Key 3)", self.sonic_map_coverage.0)
+        } else {
+            "Sonic Sound Map (Key 3)".to_string()
         };
         let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
-        let zip_label = if zip_badge_count == 0 {
-            "ZIPCLEAN".to_string()
+        let zip_tip = if zip_badge_count > 0 {
+            format!("ZIP Cleanup - {zip_badge_count} pending (Key 4)")
         } else {
-            format!("ZIPCLEAN ({zip_badge_count})")
+            "ZIP Cleanup (Key 4)".to_string()
         };
-        let regene_label = if self.regene_counts.pending > 0 {
-            format!("RE-GENRE ({})", self.regene_counts.pending)
+        let regene_pending = self.regene_counts.pending;
+        let regene_tip = if regene_pending > 0 {
+            format!("Re-genre Lab - {regene_pending} pending (Key 5)")
         } else {
-            "RE-GENRE".to_string()
+            "Re-genre Lab (Key 5)".to_string()
         };
-        let ai_label = if self.ai_counts.likely_ai > 0 {
-            format!("DETECT AI ({})", self.ai_counts.likely_ai)
+        let ai_likely = self.ai_counts.likely_ai;
+        let ai_tip = if ai_likely > 0 {
+            format!("AI Detector - {ai_likely} likely AI (Key 6)")
         } else {
-            "DETECT AI".to_string()
+            "AI Detector (Key 6)".to_string()
         };
 
         let mut next_tab = self.active_tab;
         let center_nav_tabs = self.config.center_nav_tabs;
-        let sonic_colors = nav_sonic_colors_for(palette());
         let render_buttons = |ui: &mut Ui, tab: &mut ActiveTab| {
-            if primary_nav_tab_home_button(ui, *tab == ActiveTab::Dashboard).clicked() {
+            if primary_nav_tab_icon_button(
+                ui,
+                NavTabIcon::Home,
+                *tab == ActiveTab::Dashboard,
+                None,
+                "Dashboard (Key 1)",
+            )
+            .clicked()
+            {
                 *tab = ActiveTab::Dashboard;
             }
-            tab_btn(ui, tab, ActiveTab::Library, "LIBRARY");
-            if primary_nav_tab_button_styled(
+            if primary_nav_tab_icon_button(
                 ui,
-                *tab == ActiveTab::SonicMap,
-                &map_lbl,
-                sonic_colors,
+                NavTabIcon::LibraryNote,
+                *tab == ActiveTab::Library,
+                None,
+                &lib_tip,
             )
-            .on_hover_text("Sonic Sound Map")
+            .clicked()
+            {
+                *tab = ActiveTab::Library;
+            }
+            if primary_nav_tab_icon_button(
+                ui,
+                NavTabIcon::SonicPlanet,
+                *tab == ActiveTab::SonicMap,
+                None,
+                &sonic_tip,
+            )
             .clicked()
             {
                 *tab = ActiveTab::SonicMap;
             }
-            if !in_place {
-                tab_btn(ui, tab, ActiveTab::ZipCleanup, &zip_label);
+            if !in_place
+                && primary_nav_tab_icon_button(
+                    ui,
+                    NavTabIcon::ZipArchive,
+                    *tab == ActiveTab::ZipCleanup,
+                    (zip_badge_count > 0).then_some(zip_badge_count),
+                    &zip_tip,
+                )
+                .clicked()
+            {
+                *tab = ActiveTab::ZipCleanup;
             }
-            tab_btn(ui, tab, ActiveTab::ReGenre, &regene_label);
-            tab_btn(ui, tab, ActiveTab::AiDetector, &ai_label);
+            if primary_nav_tab_icon_button(
+                ui,
+                NavTabIcon::ReGenreCycle,
+                *tab == ActiveTab::ReGenre,
+                (regene_pending > 0).then_some(regene_pending),
+                &regene_tip,
+            )
+            .clicked()
+            {
+                *tab = ActiveTab::ReGenre;
+            }
+            if primary_nav_tab_icon_button(
+                ui,
+                NavTabIcon::AiRobot,
+                *tab == ActiveTab::AiDetector,
+                (ai_likely > 0).then_some(ai_likely),
+                &ai_tip,
+            )
+            .clicked()
+            {
+                *tab = ActiveTab::AiDetector;
+            }
         };
 
         ui.add_space(6.0);
         let nav_resp = egui::Frame::none()
             .fill(bg_surface())
             .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
-            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+            .inner_margin(egui::Margin::symmetric(12.0, 9.0))
             .rounding(egui::Rounding::same(8.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(0.0));
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                ui.spacing_mut().item_spacing = egui::vec2(11.0, 6.0);
 
                 if center_nav_tabs {
                     let avail_w = ui.available_width();
@@ -2957,6 +3189,65 @@ impl eframe::App for MuzJetterApp {
             }
         }
 
+        let any_modal_or_menu_open = self.onnx_setup_modal_open
+            || disclaimer_open
+            || self.update_modal_open
+            || self.pending_watch_safety.is_some()
+            || self.pending_output_switch.is_some()
+            || self.now_playing_tag_editor.is_some()
+            || !self.library_state.assign_target_track_ids.is_empty()
+            || self.library_state.tag_editor.is_some()
+            || self.library_state.confirm_permanent_ids.is_some()
+            || !self.regene_state.override_target_proposal_ids.is_empty()
+            || self.regene_state.add_quick_pill_open
+            || self.regene_state.tag_editor.is_some()
+            || self.regene_state.context_menu.is_some()
+            || self.ai_state.confirm_permanent_ids.is_some();
+
+        if !ctx.wants_keyboard_input() && !any_modal_or_menu_open {
+            let switched_tab = ctx.input(|i| {
+                if i.modifiers.shift
+                    || i.modifiers.ctrl
+                    || i.modifiers.command
+                    || i.modifiers.alt
+                {
+                    return None;
+                }
+                for (num, key) in [
+                    (1u8, egui::Key::Num1),
+                    (2u8, egui::Key::Num2),
+                    (3u8, egui::Key::Num3),
+                    (4u8, egui::Key::Num4),
+                    (5u8, egui::Key::Num5),
+                    (6u8, egui::Key::Num6),
+                ] {
+                    if i.key_pressed(key) {
+                        return tab_for_number_key(num, self.config.is_in_place_mode());
+                    }
+                }
+                None
+            });
+            if let Some(target_tab) = switched_tab {
+                self.active_tab = target_tab;
+            }
+
+            let (undo_shortcut, redo_shortcut) = ctx.input(|i| {
+                let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                if !ctrl || i.modifiers.alt {
+                    return (false, false);
+                }
+                let undo = !i.modifiers.shift && i.key_pressed(egui::Key::Z);
+                let redo = i.key_pressed(egui::Key::Y)
+                    || (i.modifiers.shift && i.key_pressed(egui::Key::Z));
+                (undo, redo)
+            });
+            if undo_shortcut && !self.history.undo_stack.is_empty() {
+                self.trigger_undo_steps(1);
+            } else if redo_shortcut && !self.history.redo_stack.is_empty() {
+                self.trigger_redo_steps(1);
+            }
+        }
+
         // Sync active tab to the current interactive tour step if specified.
         if let Some(tour) = self.help_state.active_tour {
             let steps = tour.track.steps();
@@ -3642,6 +3933,10 @@ impl eframe::App for MuzJetterApp {
                     let is_analyzing_audio = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::AnalyzingAudio));
+                    let apply_progress = self
+                        .tasks
+                        .get(&task_kind_key(TaskKind::ApplyingReGenre))
+                        .cloned();
                     let rg_scope = ui.scope(|ui| {
                         render_regene_tab(
                             ui,
@@ -3649,6 +3944,7 @@ impl eframe::App for MuzJetterApp {
                             self.regene_model_installed,
                             self.is_scanning || !self.tasks.is_empty(),
                             is_analyzing_audio,
+                            apply_progress.as_ref(),
                             &self.regene_counts,
                             &self.regene_proposals,
                             &self.genres,
@@ -3759,28 +4055,129 @@ impl eframe::App for MuzJetterApp {
                     }
                 }
                 ActiveTab::AiDetector => {
-                    let ai_scope = ui.scope(|ui| {
-                        render_ai_detect_tab(
-                            ui,
-                            &mut self.config,
-                            self.ai_model_installed,
-                            self.is_scanning || !self.tasks.is_empty(),
-                            &self.ai_counts,
-                            &self.ai_rows,
-                            &self.genres,
-                            &mut self.ai_state,
-                            &mut self.audio,
-                            &self.engine,
-                        )
-                    });
-                    self.tour_anchors
-                        .record(TourAnchor::AiDetectorControls, ai_scope.response.rect);
-                    if ai_scope.inner.query_changed {
+                    let is_exporting_playlist = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::ExportingPlaylist));
+                    let panel_was_open = self.config.playlist_panel_open;
+                    let mut panel_cfg_changed = false;
+                    let mut reload_playlists = false;
+
+                    let screen_w = ctx.screen_rect().width();
+                    let suspend_playlist_for_help =
+                        self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
+                    let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
+
+                    if show_playlist_panel {
+                        let avail_w = ui.available_width();
+                        let max_w = (avail_w - 500.0).clamp(240.0, 460.0);
+                        let min_w = 240.0_f32.min(max_w);
+                        let default_w = 320.0_f32.min(max_w);
+                        egui::SidePanel::right("ai_detect_playlist_panel")
+                            .resizable(true)
+                            .default_width(default_w)
+                            .min_width(min_w)
+                            .max_width(max_w)
+                            .show_inside(ui, |ui| {
+                                let p_out = render_playlist_panel(
+                                    ui,
+                                    &mut self.config,
+                                    &self.db,
+                                    &self.playlists,
+                                    &self.playlist_draft_tracks,
+                                    is_exporting_playlist,
+                                    &mut self.playlist_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                );
+                                panel_cfg_changed |= p_out.config_changed;
+                                reload_playlists |= p_out.reload_playlists;
+                            });
+                    }
+
+                    let active_set_name = self.playlist_state.active_name.clone();
+                    let is_busy = self.is_scanning || !self.tasks.is_empty();
+                    let ai_outcome = if show_playlist_panel {
+                        let cp_resp = egui::CentralPanel::default()
+                            .frame(egui::Frame::none())
+                            .show_inside(ui, |ui| {
+                                render_ai_detect_tab(
+                                    ui,
+                                    &mut self.config,
+                                    self.ai_model_installed,
+                                    is_busy,
+                                    &self.ai_counts,
+                                    &self.ai_rows,
+                                    &self.genres,
+                                    &active_set_name,
+                                    show_playlist_panel,
+                                    &mut self.ai_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                )
+                            });
+                        self.tour_anchors
+                            .record(TourAnchor::AiDetectorControls, cp_resp.response.rect);
+                        cp_resp.inner
+                    } else {
+                        let ai_scope = ui.scope(|ui| {
+                            render_ai_detect_tab(
+                                ui,
+                                &mut self.config,
+                                self.ai_model_installed,
+                                is_busy,
+                                &self.ai_counts,
+                                &self.ai_rows,
+                                &self.genres,
+                                &active_set_name,
+                                show_playlist_panel,
+                                &mut self.ai_state,
+                                &mut self.audio,
+                                &self.engine,
+                            )
+                        });
+                        self.tour_anchors
+                            .record(TourAnchor::AiDetectorControls, ai_scope.response.rect);
+                        ai_scope.inner
+                    };
+
+                    if ai_outcome.toggle_playlist_panel {
+                        if suspend_playlist_for_help && panel_was_open {
+                            self.help_state.open = false;
+                        } else {
+                            self.config.playlist_panel_open = !self.config.playlist_panel_open;
+                            if self.config.playlist_panel_open
+                                && self.help_state.open
+                                && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH
+                            {
+                                self.help_state.open = false;
+                            }
+                            panel_cfg_changed = true;
+                        }
+                    }
+                    if !ai_outcome.add_to_playlist_ids.is_empty() {
+                        let (added, skipped) =
+                            self.playlist_state.add_tracks(&ai_outcome.add_to_playlist_ids);
+                        let msg = match (added, skipped) {
+                            (0, _) => "Track(s) already in current set".to_string(),
+                            (a, 0) => format!("Added {a} track(s) to set"),
+                            (a, s) => format!("Added {a} track(s) ({s} already in set)"),
+                        };
+                        self.playlist_state.status_banner = Some(msg);
+                        if !self.config.playlist_panel_open {
+                            self.config.playlist_panel_open = true;
+                            panel_cfg_changed = true;
+                        }
+                        reload_playlists = true;
+                    }
+                    if ai_outcome.query_changed {
                         self.refresh_ai_only();
                     }
-                    if ai_scope.inner.config_changed {
+                    if ai_outcome.config_changed || panel_cfg_changed {
                         self.engine
                             .send(EngineCommand::UpdateConfig(self.config.clone()));
+                    }
+                    if reload_playlists {
+                        self.refresh_playlists_only();
                     }
                 }
             }
@@ -3804,6 +4201,7 @@ impl eframe::App for MuzJetterApp {
         }
         self.render_watch_safety_modal(ctx);
         self.render_output_switch_modal(ctx);
+        self.render_history_popover(ctx);
         if !self.onnx_setup_modal_open && !disclaimer_open {
             self.render_update_modal(ctx);
         }
@@ -3830,9 +4228,15 @@ impl eframe::App for MuzJetterApp {
     }
 }
 
-fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bool {
+fn folder_picker_row(
+    ui: &mut Ui,
+    label: &str,
+    slot: &mut Option<PathBuf>,
+    max_path_w: f32,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         let display = slot
             .as_ref()
             .map(|p| p.display().to_string())
@@ -3843,34 +4247,35 @@ fn folder_picker_row(ui: &mut Ui, label: &str, slot: &mut Option<PathBuf>) -> bo
             accent_amber()
         };
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(ref path) = slot {
-                if ui.small_button("📁").on_hover_text("Open in Explorer").clicked() {
-                    open_in_explorer(path);
+        ui.label(RichText::new(label).size(12.0).color(text_muted()));
+        let path_galley = ui.painter().layout_no_wrap(
+            display.clone(),
+            egui::FontId::proportional(12.0),
+            path_color,
+        );
+        let path_w = (path_galley.size().x + 2.0).min(max_path_w);
+        ui.add_sized(
+            egui::vec2(path_w, 20.0),
+            egui::Label::new(RichText::new(&display).size(12.0).color(path_color)).truncate(),
+        )
+        .on_hover_text(&display);
+        if ui.small_button("Browse…").clicked() {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(ref current) = slot {
+                if current.exists() {
+                    dialog = dialog.set_directory(current);
                 }
             }
-            if ui.small_button("Browse…").clicked() {
-                let mut dialog = rfd::FileDialog::new();
-                if let Some(ref current) = slot {
-                    if current.exists() {
-                        dialog = dialog.set_directory(current);
-                    }
-                }
-                if let Some(picked) = dialog.pick_folder() {
-                    *slot = Some(picked);
-                    changed = true;
-                }
+            if let Some(picked) = dialog.pick_folder() {
+                *slot = Some(picked);
+                changed = true;
             }
-
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(RichText::new(label).size(12.0).color(text_muted()));
-                ui.add(
-                    egui::Label::new(RichText::new(&display).size(12.0).color(path_color))
-                        .truncate(),
-                )
-                .on_hover_text(&display);
-            });
-        });
+        }
+        if let Some(ref path) = slot {
+            if ui.small_button("📁").on_hover_text("Open in Explorer").clicked() {
+                open_in_explorer(path);
+            }
+        }
     });
     changed
 }
@@ -3961,6 +4366,197 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
     });
 }
 
+impl MuzJetterApp {
+    fn trigger_undo_steps(&mut self, steps: usize) {
+        if steps == 0 || self.history.undo_stack.is_empty() {
+            return;
+        }
+        if let Some(playing_id) = self.audio.current_track_id() {
+            let touches_playing = self
+                .history
+                .undo_stack
+                .iter()
+                .rev()
+                .take(steps)
+                .any(|e| e.affected_track_ids.contains(&playing_id));
+            if touches_playing {
+                self.audio.stop();
+            }
+        }
+        self.engine.send(EngineCommand::UndoSteps(steps));
+    }
+
+    fn trigger_redo_steps(&mut self, steps: usize) {
+        if steps == 0 || self.history.redo_stack.is_empty() {
+            return;
+        }
+        if let Some(playing_id) = self.audio.current_track_id() {
+            let touches_playing = self
+                .history
+                .redo_stack
+                .iter()
+                .rev()
+                .take(steps)
+                .any(|e| e.affected_track_ids.contains(&playing_id));
+            if touches_playing {
+                self.audio.stop();
+            }
+        }
+        self.engine.send(EngineCommand::RedoSteps(steps));
+    }
+
+    fn render_history_popover(&mut self, ctx: &egui::Context) {
+        if !self.history_popover_open {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.history_popover_open = false;
+            return;
+        }
+        let mut keep_open = true;
+        let mut undo_n: Option<usize> = None;
+        let mut redo_n: Option<usize> = None;
+        let mut clear_hist = false;
+
+        egui::Window::new("Action History (Undo / Redo)")
+            .collapsible(false)
+            .resizable(true)
+            .default_size([420.0, 380.0])
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 56.0])
+            .open(&mut keep_open)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let can_undo = !self.history.undo_stack.is_empty();
+                    let can_redo = !self.history.redo_stack.is_empty();
+                    if ui
+                        .add_enabled(can_undo, egui::Button::new("↶ Undo (Ctrl+Z)"))
+                        .clicked()
+                    {
+                        undo_n = Some(1);
+                    }
+                    if ui
+                        .add_enabled(can_redo, egui::Button::new("↷ Redo (Ctrl+Y)"))
+                        .clicked()
+                    {
+                        redo_n = Some(1);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(can_undo || can_redo, egui::Button::new("Clear History"))
+                            .clicked()
+                        {
+                            clear_hist = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Click any entry to undo or redo multiple steps back/forward to that point.")
+                        .size(11.5)
+                        .color(text_muted()),
+                );
+                ui.separator();
+
+                if self.history.undo_stack.is_empty() && self.history.redo_stack.is_empty() {
+                    ui.label(
+                        RichText::new("No undoable actions recorded in this session yet.")
+                            .color(text_muted()),
+                    );
+                    return;
+                }
+
+                egui::ScrollArea::vertical()
+                    .id_salt("history_popover_scroll")
+                    .show(ui, |ui| {
+                        if !self.history.redo_stack.is_empty() {
+                            ui.label(
+                                RichText::new("Redo Stack (future)")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(accent_amber()),
+                            );
+                            let rlen = self.history.redo_stack.len();
+                            for (idx_from_oldest, item) in self.history.redo_stack.iter().enumerate() {
+                                let steps = rlen - idx_from_oldest;
+                                let txt = format!(
+                                    "[{}]  {}  (Redo {steps} step{})",
+                                    item.timestamp,
+                                    item.label,
+                                    if steps == 1 { "" } else { "s" }
+                                );
+                                if ui
+                                    .selectable_label(false, RichText::new(txt).color(accent_amber()))
+                                    .clicked()
+                                {
+                                    redo_n = Some(steps);
+                                }
+                            }
+                            ui.add_space(4.0);
+                        }
+
+                        ui.horizontal(|ui| {
+                            status_pill(ui, "Current State", accent_cyan());
+                        });
+                        ui.add_space(4.0);
+
+                        if !self.history.undo_stack.is_empty() {
+                            ui.label(
+                                RichText::new("Undo Stack (most recent first)")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(accent_emerald()),
+                            );
+                            for (offset, item) in self.history.undo_stack.iter().rev().enumerate() {
+                                let steps = offset + 1;
+                                let txt = format!(
+                                    "[{}]  {}  (Undo {steps} step{})",
+                                    item.timestamp,
+                                    item.label,
+                                    if steps == 1 { "" } else { "s" }
+                                );
+                                if ui
+                                    .selectable_label(
+                                        offset == 0,
+                                        RichText::new(txt).color(text_primary()),
+                                    )
+                                    .clicked()
+                                {
+                                    undo_n = Some(steps);
+                                }
+                            }
+                        }
+                    });
+            });
+
+        self.history_popover_open = keep_open;
+        if clear_hist {
+            self.engine.send(EngineCommand::ClearHistory);
+        } else if let Some(n) = undo_n {
+            self.trigger_undo_steps(n);
+        } else if let Some(n) = redo_n {
+            self.trigger_redo_steps(n);
+        }
+    }
+}
+
+pub(crate) fn tab_for_number_key(num: u8, is_in_place: bool) -> Option<ActiveTab> {
+    match num {
+        1 => Some(ActiveTab::Dashboard),
+        2 => Some(ActiveTab::Library),
+        3 => Some(ActiveTab::SonicMap),
+        4 => {
+            if is_in_place {
+                None
+            } else {
+                Some(ActiveTab::ZipCleanup)
+            }
+        }
+        5 => Some(ActiveTab::ReGenre),
+        6 => Some(ActiveTab::AiDetector),
+        _ => None,
+    }
+}
+
 pub(crate) fn resolve_settings_return_tab(
     previous: ActiveTab,
     is_in_place: bool,
@@ -3974,25 +4570,22 @@ pub(crate) fn resolve_settings_return_tab(
     }
 }
 
-fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str) {
-    let selected = *current == target;
-    let tab_accent = match target {
-        ActiveTab::Dashboard => accent_cyan(),
-        ActiveTab::Library => accent_lime(),
-        ActiveTab::SonicMap => accent_cyan(),
-        ActiveTab::ZipCleanup => accent_orange(),
-        ActiveTab::ReGenre => accent_purple(),
-        ActiveTab::AiDetector => accent_pink(),
-        ActiveTab::Settings => text_primary(),
-    };
-    if primary_nav_tab_button(ui, selected, label, tab_accent).clicked() {
-        *current = target;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_keys_map_main_tabs_and_skip_zipclean_in_place() {
+        assert_eq!(tab_for_number_key(1, false), Some(ActiveTab::Dashboard));
+        assert_eq!(tab_for_number_key(2, false), Some(ActiveTab::Library));
+        assert_eq!(tab_for_number_key(3, false), Some(ActiveTab::SonicMap));
+        assert_eq!(tab_for_number_key(4, false), Some(ActiveTab::ZipCleanup));
+        assert_eq!(tab_for_number_key(4, true), None);
+        assert_eq!(tab_for_number_key(5, false), Some(ActiveTab::ReGenre));
+        assert_eq!(tab_for_number_key(6, false), Some(ActiveTab::AiDetector));
+        assert_eq!(tab_for_number_key(7, false), None);
+        assert_eq!(tab_for_number_key(0, false), None);
+    }
 
     #[test]
     fn settings_toggle_returns_to_previous_tab_with_safe_fallbacks() {

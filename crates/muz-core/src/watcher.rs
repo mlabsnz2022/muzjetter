@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use notify_debouncer_mini::notify::RecursiveMode;
@@ -13,11 +14,16 @@ use crate::ai_detect::{
     download_ai_detector_model, is_ai_detector_model_installed, move_tracks_to_ai_folder,
     run_ai_detection_scan, tag_tracks_as_ai_in_place, FakeprintOnnxAnalyzer,
 };
-use crate::config::{AppConfig, CURRENT_DISCLAIMER_VERSION};
-use crate::db::CatalogDb;
+use crate::config::{AppConfig, LibraryMode, CURRENT_DISCLAIMER_VERSION};
+use crate::db::{CatalogDb, TrackFilter, TrackRecord};
 use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
 use crate::genre::GenreEngine;
+use crate::history::{
+    apply_undo_entry, AiDetectionSnapshot, DeletedTrackSnapshot, TagRestoreScope, UndoEntry,
+    UndoOp, UndoRedoStack,
+};
+use crate::regene::ReGenreDecision;
 use crate::organizer::{
     cleanup_empty_genre_folders, delete_pending_zips, delete_tracks, dismiss_ambiguous_zip,
     edit_tracks_tags, keep_pending_zips, merge_genre_folder_with_progress,
@@ -27,7 +33,7 @@ use crate::organizer::{
 };
 use crate::playlist::export_playlist;
 use crate::regene::{
-    apply_approved_regene_proposals_with_mode, download_effnet_model, is_model_installed,
+    apply_approved_regene_proposals_with_progress, download_effnet_model, is_model_installed,
     run_regene_analysis, DiscogsEffNetAnalyzer,
 };
 use crate::scanner::AudioFormat;
@@ -277,6 +283,7 @@ async fn run_engine_loop(
     let mut active_watcher: Option<ActiveWatcher> = setup_watcher(&config, fs_tx.clone());
 
     let mut stability = StabilityTracker::new();
+    let history = Arc::new(Mutex::new(UndoRedoStack::default()));
     let mut pending_watch_files: Vec<PathBuf> = Vec::new();
     let rescan_in_progress = Arc::new(AtomicBool::new(false));
     let mut seconds_until_scan = config.scan_interval_secs.max(10);
@@ -394,6 +401,11 @@ async fn run_engine_loop(
                             active_watcher = setup_watcher(&config, fs_tx.clone());
                         }
                         stability = StabilityTracker::new();
+                        {
+                            let mut h = history.lock().unwrap();
+                            h.clear();
+                            emit(EngineEvent::HistoryChanged(h.snapshot()));
+                        }
                         emit(EngineEvent::CatalogChanged);
                         emit_disk_status(&config, &emit);
                         if rescan_after && config.output_dir.is_some() {
@@ -512,15 +524,61 @@ async fn run_engine_loop(
                         emit(EngineEvent::CatalogChanged);
                     }
                     EngineCommand::DeleteTracks { ids, permanent } => {
+                        let deleted_snaps: Vec<DeletedTrackSnapshot> = if !permanent {
+                            let tracks = db.get_tracks_by_ids(&ids).unwrap_or_default();
+                            tracks
+                                .into_iter()
+                                .map(|track| {
+                                    let regene_proposal = db
+                                        .get_regene_proposal_snapshot_for_track(track.id)
+                                        .ok()
+                                        .flatten();
+                                    let ai_detection = db
+                                        .get_ai_detection_snapshot_for_track(track.id)
+                                        .ok()
+                                        .flatten();
+                                    let playlist_memberships = db
+                                        .list_playlist_memberships_for_track(track.id)
+                                        .unwrap_or_default();
+                                    DeletedTrackSnapshot {
+                                        track,
+                                        regene_proposal,
+                                        ai_detection,
+                                        playlist_memberships,
+                                    }
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let results = delete_tracks(&db, &ids, permanent);
+                        let mut succeeded_ids = Vec::new();
                         for r in results {
-                            if !r.success {
-                                if let Some(err) = r.error {
-                                    emit(EngineEvent::Error(format!(
-                                        "Delete track failed ({}): {err}",
-                                        r.file_path
-                                    )));
-                                }
+                            if r.success {
+                                succeeded_ids.push(r.id);
+                            } else if let Some(err) = r.error {
+                                emit(EngineEvent::Error(format!(
+                                    "Delete track failed ({}): {err}",
+                                    r.file_path
+                                )));
+                            }
+                        }
+                        if !permanent && !succeeded_ids.is_empty() {
+                            let kept: Vec<DeletedTrackSnapshot> = deleted_snaps
+                                .into_iter()
+                                .filter(|s| succeeded_ids.contains(&s.track.id))
+                                .collect();
+                            if !kept.is_empty() {
+                                let label = if kept.len() == 1 {
+                                    format!("Recycle Bin: {}", kept[0].track.file_name)
+                                } else {
+                                    format!("Recycle Bin: {} track(s)", kept.len())
+                                };
+                                push_undo_entry(
+                                    &history,
+                                    UndoEntry::new(label, vec![UndoOp::RecycleBinDelete { deleted: kept }]),
+                                    &emit,
+                                );
                             }
                         }
                         emit(EngineEvent::CatalogChanged);
@@ -531,6 +589,7 @@ async fn run_engine_loop(
                         if !in_place && config.output_dir.is_none() {
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         } else {
+                            let before_opt = db.get_track_by_id(track_id).ok().flatten();
                             match reassign_track_genre_with_mode(
                                 &db,
                                 config.output_dir.as_deref(),
@@ -539,6 +598,26 @@ async fn run_engine_loop(
                                 config.library_mode,
                             ) {
                                 Ok(_) => {
+                                    if let Some(before) = before_opt {
+                                        if let Ok(Some(after)) = db.get_track_by_id(track_id) {
+                                            let label =
+                                                format!("Genre -> {new_genre}: {}", before.file_name);
+                                            push_undo_entry(
+                                                &history,
+                                                UndoEntry::new(
+                                                    label,
+                                                    vec![UndoOp::TrackStateChange {
+                                                        before: Box::new(before),
+                                                        after: Box::new(after),
+                                                        tag_scope: TagRestoreScope::GenreOnly,
+                                                        regene_before: None,
+                                                        regene_after: None,
+                                                    }],
+                                                ),
+                                                &emit,
+                                            );
+                                        }
+                                    }
                                     emit(EngineEvent::TagEditFinished {
                                         updated: 1,
                                         failed: 0,
@@ -560,6 +639,7 @@ async fn run_engine_loop(
                         if !in_place && config.output_dir.is_none() {
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         } else {
+                            let before_map = snapshot_tracks_map(&db, &track_ids);
                             let results = reassign_tracks_genre_with_mode(
                                 &db,
                                 config.output_dir.as_deref(),
@@ -569,9 +649,11 @@ async fn run_engine_loop(
                             );
                             let mut updated = 0usize;
                             let mut failed = 0usize;
+                            let mut ok_ids = Vec::new();
                             for r in results {
                                 if r.success {
                                     updated += 1;
+                                    ok_ids.push(r.id);
                                 } else {
                                     failed += 1;
                                     if let Some(err) = r.error {
@@ -582,11 +664,116 @@ async fn run_engine_loop(
                                     }
                                 }
                             }
+                            if !ok_ids.is_empty() {
+                                let label = if ok_ids.len() == 1 {
+                                    let name = before_map
+                                        .get(&ok_ids[0])
+                                        .map(|t| t.file_name.as_str())
+                                        .unwrap_or("track");
+                                    format!("Genre -> {new_genre}: {name}")
+                                } else {
+                                    format!("Genre -> {new_genre} ({} tracks)", ok_ids.len())
+                                };
+                                record_track_state_undo(
+                                    &db,
+                                    &history,
+                                    &before_map,
+                                    &ok_ids,
+                                    TagRestoreScope::GenreOnly,
+                                    label,
+                                    &emit,
+                                );
+                            }
                             emit(EngineEvent::TagEditFinished {
                                 updated,
                                 failed,
                                 in_place,
                             });
+                            emit(EngineEvent::CatalogChanged);
+                        }
+                    }
+                    EngineCommand::InstantReGenreAssign {
+                        track_ids,
+                        new_genre,
+                    } => {
+                        let in_place = config.is_in_place_mode();
+                        if !in_place && config.output_dir.is_none() {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        } else {
+                            let before_map = snapshot_tracks_map(&db, &track_ids);
+                            let prop_before: HashMap<i64, (i64, ReGenreDecision, String)> = track_ids
+                                .iter()
+                                .filter_map(|&tid| {
+                                    db.get_regene_proposal_snapshot_for_track(tid)
+                                        .ok()
+                                        .flatten()
+                                        .map(|p| (tid, (p.id, p.decision, p.proposed_genre)))
+                                })
+                                .collect();
+                            let results = reassign_tracks_genre_with_mode(
+                                &db,
+                                config.output_dir.as_deref(),
+                                &track_ids,
+                                &new_genre,
+                                config.library_mode,
+                            );
+                            let mut applied = 0usize;
+                            let mut failed = 0usize;
+                            let mut ops = Vec::new();
+                            let mut single_name: Option<String> = None;
+                            for r in results {
+                                if r.success {
+                                    let _ = db.mark_regene_proposal_applied_for_track(
+                                        r.id,
+                                        &new_genre,
+                                    );
+                                    applied += 1;
+                                    if let (Some(before), Ok(Some(after))) = (
+                                        before_map.get(&r.id).cloned(),
+                                        db.get_track_by_id(r.id),
+                                    ) {
+                                        if single_name.is_none() {
+                                            single_name = Some(before.file_name.clone());
+                                        }
+                                        let rb = prop_before.get(&r.id).cloned();
+                                        let ra = rb.as_ref().map(|(pid, _, _)| {
+                                            (
+                                                *pid,
+                                                ReGenreDecision::Applied,
+                                                new_genre.trim().to_string(),
+                                            )
+                                        });
+                                        ops.push(UndoOp::TrackStateChange {
+                                            before: Box::new(before),
+                                            after: Box::new(after),
+                                            tag_scope: TagRestoreScope::GenreOnly,
+                                            regene_before: rb,
+                                            regene_after: ra,
+                                        });
+                                    }
+                                } else {
+                                    failed += 1;
+                                    if let Some(err) = r.error {
+                                        emit(EngineEvent::Error(format!(
+                                            "Instant Re-genre assign failed (track #{}): {err}",
+                                            r.id
+                                        )));
+                                    }
+                                }
+                            }
+                            if !ops.is_empty() {
+                                let label = if ops.len() == 1 {
+                                    format!(
+                                        "Quick Assign -> {new_genre}: {}",
+                                        single_name.as_deref().unwrap_or("track")
+                                    )
+                                } else {
+                                    format!("Quick Assign -> {new_genre} ({} tracks)", ops.len())
+                                };
+                                push_undo_entry(&history, UndoEntry::new(label, ops), &emit);
+                            }
+                            emit(EngineEvent::ReGenreApplyFinished { applied, failed });
+                            emit(EngineEvent::ReGenreProposalUpdated);
                             emit(EngineEvent::CatalogChanged);
                         }
                     }
@@ -599,6 +786,18 @@ async fn run_engine_loop(
                         if !in_place && config.output_dir.is_none() {
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         } else {
+                            let before_list = db
+                                .list_tracks_filtered_multi(
+                                    TrackFilter::All,
+                                    "",
+                                    std::slice::from_ref(&source_genre),
+                                    false,
+                                    false,
+                                    i64::MAX as usize,
+                                )
+                                .unwrap_or_default();
+                            let before_map: HashMap<i64, TrackRecord> =
+                                before_list.into_iter().map(|t| (t.id, t)).collect();
                             cancel_flag.store(false, Ordering::Relaxed);
                             let db_clone = db.clone();
                             let out_clone = config.output_dir.clone();
@@ -633,6 +832,29 @@ async fn run_engine_loop(
                             emit(EngineEvent::TaskCleared(TaskKind::MergingGenreFolders));
                             match res {
                                 Ok(Ok(summary)) => {
+                                    if summary.tracks_moved > 0 && !before_map.is_empty() {
+                                        let ids: Vec<i64> = before_map.keys().copied().collect();
+                                        let scope = if write_tags {
+                                            TagRestoreScope::GenreOnly
+                                        } else {
+                                            TagRestoreScope::None
+                                        };
+                                        let label = format!(
+                                            "Merge \"{}\" -> \"{}\" ({} track(s))",
+                                            summary.source_genre,
+                                            summary.target_genre,
+                                            summary.tracks_moved
+                                        );
+                                        record_track_state_undo(
+                                            &db,
+                                            &history,
+                                            &before_map,
+                                            &ids,
+                                            scope,
+                                            label,
+                                            &emit,
+                                        );
+                                    }
                                     emit(EngineEvent::GenreFolderMerged(summary));
                                     emit(EngineEvent::CatalogChanged);
                                     emit_disk_status(&config, &emit);
@@ -1002,8 +1224,40 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::IgnoreAiDetections { track_ids } => {
+                        let before_snaps: Vec<AiDetectionSnapshot> = track_ids
+                            .iter()
+                            .filter_map(|&tid| {
+                                db.get_ai_detection_snapshot_for_track(tid).ok().flatten()
+                            })
+                            .collect();
                         match db.ignore_ai_detections(&track_ids) {
                             Ok(updated) => {
+                                if !before_snaps.is_empty() && updated > 0 {
+                                    let after_snaps: Vec<AiDetectionSnapshot> = before_snaps
+                                        .iter()
+                                        .filter_map(|s| {
+                                            db.get_ai_detection_snapshot_for_track(s.track_id)
+                                                .ok()
+                                                .flatten()
+                                        })
+                                        .collect();
+                                    let label = if updated == 1 {
+                                        "Ignore AI flag (1 track)".to_string()
+                                    } else {
+                                        format!("Ignore AI flag ({updated} tracks)")
+                                    };
+                                    push_undo_entry(
+                                        &history,
+                                        UndoEntry::new(
+                                            label,
+                                            vec![UndoOp::AiIgnoreChange {
+                                                before: before_snaps,
+                                                after: after_snaps,
+                                            }],
+                                        ),
+                                        &emit,
+                                    );
+                                }
                                 let _ = db.log_activity(
                                     "info",
                                     "ai_ignored",
@@ -1026,16 +1280,30 @@ async fn run_engine_loop(
                                     .to_string(),
                             ));
                         } else if let Some(ref out_dir) = config.output_dir {
+                            let before_map = snapshot_tracks_map(&db, &track_ids);
                             let results = move_tracks_to_ai_folder(&db, out_dir, &track_ids);
+                            let mut ok_ids = Vec::new();
                             for r in results {
-                                if !r.success {
-                                    if let Some(err) = r.error {
-                                        emit(EngineEvent::Error(format!(
-                                            "Move to AI_GENERATED failed (track #{}): {err}",
-                                            r.id
-                                        )));
-                                    }
+                                if r.success {
+                                    ok_ids.push(r.id);
+                                } else if let Some(err) = r.error {
+                                    emit(EngineEvent::Error(format!(
+                                        "Move to AI_GENERATED failed (track #{}): {err}",
+                                        r.id
+                                    )));
                                 }
+                            }
+                            if !ok_ids.is_empty() {
+                                let label = format!("Move to AI_GENERATED ({} track(s))", ok_ids.len());
+                                record_track_state_undo(
+                                    &db,
+                                    &history,
+                                    &before_map,
+                                    &ok_ids,
+                                    TagRestoreScope::GenreOnly,
+                                    label,
+                                    &emit,
+                                );
                             }
                             emit(EngineEvent::CatalogChanged);
                         } else {
@@ -1044,20 +1312,26 @@ async fn run_engine_loop(
                     }
                     EngineCommand::EditTracksTags { track_ids, patch } => {
                         let db_clone = db.clone();
+                        let db_hist = db.clone();
+                        let hist_clone = history.clone();
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         tokio::spawn(async move {
                             let res = tokio::task::spawn_blocking(move || {
-                                edit_tracks_tags(&db_clone, &track_ids, &patch)
+                                let before_map = snapshot_tracks_map(&db_clone, &track_ids);
+                                let results = edit_tracks_tags(&db_clone, &track_ids, &patch);
+                                (before_map, results)
                             })
                             .await;
                             match res {
-                                Ok(results) => {
+                                Ok((before_map, results)) => {
                                     let mut updated = 0usize;
                                     let mut failed = 0usize;
+                                    let mut ok_ids = Vec::new();
                                     for r in results {
                                         if r.success {
                                             updated += 1;
+                                            ok_ids.push(r.id);
                                         } else {
                                             failed += 1;
                                             if let Some(err) = r.error {
@@ -1067,6 +1341,26 @@ async fn run_engine_loop(
                                                 )));
                                             }
                                         }
+                                    }
+                                    if !ok_ids.is_empty() {
+                                        let label = if ok_ids.len() == 1 {
+                                            let name = before_map
+                                                .get(&ok_ids[0])
+                                                .map(|t| t.file_name.as_str())
+                                                .unwrap_or("track");
+                                            format!("Edit Tags: {name}")
+                                        } else {
+                                            format!("Edit Tags ({} tracks)", ok_ids.len())
+                                        };
+                                        record_track_state_undo_tx(
+                                            &db_hist,
+                                            &hist_clone,
+                                            &before_map,
+                                            &ok_ids,
+                                            TagRestoreScope::AllFields,
+                                            label,
+                                            &tx,
+                                        );
                                     }
                                     let _ = tx.send(EngineEvent::TagEditFinished {
                                         updated,
@@ -1087,20 +1381,26 @@ async fn run_engine_loop(
                     }
                     EngineCommand::TagTracksAsAi { track_ids } => {
                         let db_clone = db.clone();
+                        let db_hist = db.clone();
+                        let hist_clone = history.clone();
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         tokio::spawn(async move {
                             let res = tokio::task::spawn_blocking(move || {
-                                tag_tracks_as_ai_in_place(&db_clone, &track_ids)
+                                let before_map = snapshot_tracks_map(&db_clone, &track_ids);
+                                let results = tag_tracks_as_ai_in_place(&db_clone, &track_ids);
+                                (before_map, results)
                             })
                             .await;
                             match res {
-                                Ok(results) => {
+                                Ok((before_map, results)) => {
                                     let mut updated = 0usize;
                                     let mut failed = 0usize;
+                                    let mut ok_ids = Vec::new();
                                     for r in results {
                                         if r.success {
                                             updated += 1;
+                                            ok_ids.push(r.id);
                                         } else {
                                             failed += 1;
                                             if let Some(err) = r.error {
@@ -1110,6 +1410,18 @@ async fn run_engine_loop(
                                                 )));
                                             }
                                         }
+                                    }
+                                    if !ok_ids.is_empty() {
+                                        let label = format!("Tag Comment [AI?] ({} track(s))", ok_ids.len());
+                                        record_track_state_undo_tx(
+                                            &db_hist,
+                                            &hist_clone,
+                                            &before_map,
+                                            &ok_ids,
+                                            TagRestoreScope::CommentOnly,
+                                            label,
+                                            &tx,
+                                        );
                                     }
                                     let _ = tx.send(EngineEvent::TagEditFinished {
                                         updated,
@@ -1132,9 +1444,35 @@ async fn run_engine_loop(
                         proposal_id,
                         decision,
                     } => {
+                        let prev_snap = db
+                            .get_regene_proposal_snapshot_by_id(proposal_id)
+                            .ok()
+                            .flatten();
                         if let Err(err) = db.set_regene_decision(proposal_id, &decision) {
                             emit(EngineEvent::Error(format!("Failed to update decision: {err}")));
                         } else {
+                            if let Some(prev) = prev_snap {
+                                if prev.decision != decision {
+                                    let dec_lbl = match &decision {
+                                        ReGenreDecision::Approved => {
+                                            format!("Approve -> {}", prev.proposed_genre)
+                                        }
+                                        ReGenreDecision::Overridden(g) => format!("Override -> {g}"),
+                                        ReGenreDecision::KeptOriginal => "Keep Original".to_string(),
+                                        _ => decision.as_db_str(),
+                                    };
+                                    push_undo_entry(
+                                        &history,
+                                        UndoEntry::new(
+                                            format!("Re-genre {dec_lbl}"),
+                                            vec![UndoOp::ReGenreDecisionChange {
+                                                changes: vec![(proposal_id, prev.decision, decision)],
+                                            }],
+                                        ),
+                                        &emit,
+                                    );
+                                }
+                            }
                             emit(EngineEvent::CatalogChanged);
                         }
                     }
@@ -1142,11 +1480,38 @@ async fn run_engine_loop(
                         min_confidence,
                         decision,
                     } => {
+                        let pending_before = db
+                            .list_pending_regene_proposal_decisions(min_confidence)
+                            .unwrap_or_default();
                         if let Err(err) = db.bulk_set_regene_decision(min_confidence, &decision) {
                             emit(EngineEvent::Error(format!(
                                 "Failed to bulk update decisions: {err}"
                             )));
                         } else {
+                            if !pending_before.is_empty() {
+                                let changes: Vec<(i64, ReGenreDecision, ReGenreDecision)> =
+                                    pending_before
+                                        .into_iter()
+                                        .filter(|(_, prev)| *prev != decision)
+                                        .map(|(pid, prev)| (pid, prev, decision.clone()))
+                                        .collect();
+                                if !changes.is_empty() {
+                                    let action_lbl = match &decision {
+                                        ReGenreDecision::Approved => "Bulk Approve",
+                                        ReGenreDecision::KeptOriginal => "Bulk Keep",
+                                        _ => "Bulk Decision",
+                                    };
+                                    let label = format!("{action_lbl} ({} proposals)", changes.len());
+                                    push_undo_entry(
+                                        &history,
+                                        UndoEntry::new(
+                                            label,
+                                            vec![UndoOp::ReGenreDecisionChange { changes }],
+                                        ),
+                                        &emit,
+                                    );
+                                }
+                            }
                             emit(EngineEvent::CatalogChanged);
                         }
                     }
@@ -1157,16 +1522,88 @@ async fn run_engine_loop(
                                 "Output folder is not configured".to_string(),
                             ));
                         } else {
-                            match apply_approved_regene_proposals_with_mode(
-                                &db,
-                                config.output_dir.as_deref(),
-                                move_files,
-                            ) {
-                                Ok(results) => {
-                                    let applied = results.iter().filter(|r| r.success).count();
-                                    let failed = results.len() - applied;
+                            let approved_snaps =
+                                db.list_approved_regene_proposal_snapshots().unwrap_or_default();
+                            let track_ids: Vec<i64> =
+                                approved_snaps.iter().map(|(_, tid, _, _)| *tid).collect();
+                            let before_map = snapshot_tracks_map(&db, &track_ids);
+                            let prop_map: HashMap<i64, (ReGenreDecision, String)> = approved_snaps
+                                .into_iter()
+                                .map(|(pid, _, dec, genre)| (pid, (dec, genre)))
+                                .collect();
+                            cancel_flag.store(false, Ordering::Relaxed);
+                            let total_planned = track_ids.len() as u64;
+                            let detail_lbl = if move_files {
+                                "Writing tags & moving tracks...".to_string()
+                            } else {
+                                "Writing genre tags in place...".to_string()
+                            };
+                            if total_planned > 0 {
+                                emit(EngineEvent::TaskUpdated(TaskProgress {
+                                    kind: TaskKind::ApplyingReGenre,
+                                    completed: 0,
+                                    total: total_planned,
+                                    current_item: String::new(),
+                                    detail: detail_lbl.clone(),
+                                }));
+                            }
+                            let db_clone = db.clone();
+                            let out_clone = config.output_dir.clone();
+                            let cancel = cancel_flag.clone();
+                            let tx = event_tx.clone();
+                            let rp = repaint.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                apply_approved_regene_proposals_with_progress(
+                                    &db_clone,
+                                    out_clone.as_deref(),
+                                    move_files,
+                                    Some(&cancel),
+                                    |completed, total, item| {
+                                        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                            kind: TaskKind::ApplyingReGenre,
+                                            completed,
+                                            total,
+                                            current_item: item.to_string(),
+                                            detail: detail_lbl.clone(),
+                                        }));
+                                        (rp)();
+                                    },
+                                )
+                            })
+                            .await;
+                            emit(EngineEvent::TaskCleared(TaskKind::ApplyingReGenre));
+                            match res {
+                                Ok(Ok(results)) => {
+                                    let mut applied = 0usize;
+                                    let mut failed = 0usize;
+                                    let mut ops = Vec::new();
                                     for r in results {
-                                        if !r.success {
+                                        if r.success {
+                                            applied += 1;
+                                            if let (Some(before), Ok(Some(after))) = (
+                                                before_map.get(&r.track_id).cloned(),
+                                                db.get_track_by_id(r.track_id),
+                                            ) {
+                                                let rb = prop_map.get(&r.proposal_id).map(
+                                                    |(d, g)| (r.proposal_id, d.clone(), g.clone()),
+                                                );
+                                                let ra = rb.as_ref().map(|(pid, _, _)| {
+                                                    (
+                                                        *pid,
+                                                        ReGenreDecision::Applied,
+                                                        r.new_genre.clone(),
+                                                    )
+                                                });
+                                                ops.push(UndoOp::TrackStateChange {
+                                                    before: Box::new(before),
+                                                    after: Box::new(after),
+                                                    tag_scope: TagRestoreScope::GenreOnly,
+                                                    regene_before: rb,
+                                                    regene_after: ra,
+                                                });
+                                            }
+                                        } else {
+                                            failed += 1;
                                             if let Some(err) = r.error {
                                                 emit(EngineEvent::Error(format!(
                                                     "Re-genre apply error: {err}"
@@ -1174,9 +1611,21 @@ async fn run_engine_loop(
                                             }
                                         }
                                     }
+                                    if !ops.is_empty() {
+                                        let label = format!("Apply Re-genre ({} track(s))", ops.len());
+                                        push_undo_entry(
+                                            &history,
+                                            UndoEntry::new(label, ops),
+                                            &emit,
+                                        );
+                                    }
                                     emit(EngineEvent::ReGenreApplyFinished { applied, failed });
+                                    emit(EngineEvent::ReGenreProposalUpdated);
                                     emit(EngineEvent::CatalogChanged);
                                 }
+                                Ok(Err(err)) => emit(EngineEvent::Error(format!(
+                                    "Failed applying Re-genre changes: {err}"
+                                ))),
                                 Err(err) => emit(EngineEvent::Error(format!(
                                     "Failed applying Re-genre changes: {err}"
                                 ))),
@@ -1238,6 +1687,114 @@ async fn run_engine_loop(
                                 )));
                             }
                         }
+                    }
+                    EngineCommand::UndoSteps(steps) => {
+                        let db_clone = db.clone();
+                        let hist_clone = history.clone();
+                        let out_dir = config.output_dir.clone();
+                        let mode = config.library_mode;
+                        let cfg_snap = config.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                run_history_steps(
+                                    &db_clone,
+                                    out_dir.as_deref(),
+                                    mode,
+                                    &hist_clone,
+                                    steps,
+                                    false,
+                                )
+                            })
+                            .await;
+                            match res {
+                                Ok((snap, last_label, applied, failed, errs)) => {
+                                    for e in errs {
+                                        let _ = tx.send(EngineEvent::Error(format!("Undo: {e}")));
+                                    }
+                                    let _ = tx.send(EngineEvent::HistoryChanged(snap));
+                                    if !last_label.is_empty() {
+                                        let _ = tx.send(EngineEvent::HistoryActionFinished {
+                                            is_redo: false,
+                                            label: last_label,
+                                            applied,
+                                            failed,
+                                        });
+                                    }
+                                    let _ = tx.send(EngineEvent::ReGenreProposalUpdated);
+                                    let _ = tx.send(EngineEvent::CatalogChanged);
+                                }
+                                Err(join_err) => {
+                                    error!("Undo task panicked: {join_err}");
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Undo task error: {join_err}"
+                                    )));
+                                }
+                            }
+                            emit_disk_status(&cfg_snap, &|evt| {
+                                let _ = tx.send(evt);
+                            });
+                            (rp)();
+                        });
+                    }
+                    EngineCommand::RedoSteps(steps) => {
+                        let db_clone = db.clone();
+                        let hist_clone = history.clone();
+                        let out_dir = config.output_dir.clone();
+                        let mode = config.library_mode;
+                        let cfg_snap = config.clone();
+                        let tx = event_tx.clone();
+                        let rp = repaint.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                run_history_steps(
+                                    &db_clone,
+                                    out_dir.as_deref(),
+                                    mode,
+                                    &hist_clone,
+                                    steps,
+                                    true,
+                                )
+                            })
+                            .await;
+                            match res {
+                                Ok((snap, last_label, applied, failed, errs)) => {
+                                    for e in errs {
+                                        let _ = tx.send(EngineEvent::Error(format!("Redo: {e}")));
+                                    }
+                                    let _ = tx.send(EngineEvent::HistoryChanged(snap));
+                                    if !last_label.is_empty() {
+                                        let _ = tx.send(EngineEvent::HistoryActionFinished {
+                                            is_redo: true,
+                                            label: last_label,
+                                            applied,
+                                            failed,
+                                        });
+                                    }
+                                    let _ = tx.send(EngineEvent::ReGenreProposalUpdated);
+                                    let _ = tx.send(EngineEvent::CatalogChanged);
+                                }
+                                Err(join_err) => {
+                                    error!("Redo task panicked: {join_err}");
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Redo task error: {join_err}"
+                                    )));
+                                }
+                            }
+                            emit_disk_status(&cfg_snap, &|evt| {
+                                let _ = tx.send(evt);
+                            });
+                            (rp)();
+                        });
+                    }
+                    EngineCommand::ClearHistory => {
+                        let snap = {
+                            let mut h = history.lock().unwrap();
+                            h.clear();
+                            h.snapshot()
+                        };
+                        emit(EngineEvent::HistoryChanged(snap));
                     }
                     EngineCommand::TidyOutputFolders => {
                         if config.is_in_place_mode() {
@@ -1679,4 +2236,137 @@ fn is_relevant_or_partial(path: &Path, pack_and_app_mode: bool) -> bool {
         return true;
     }
     StabilityTracker::is_partial_extension(path)
+}
+
+fn snapshot_tracks_map(db: &CatalogDb, track_ids: &[i64]) -> HashMap<i64, TrackRecord> {
+    db.get_tracks_by_ids(track_ids)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| (t.id, t))
+        .collect()
+}
+
+fn push_undo_entry<F>(history: &Arc<Mutex<UndoRedoStack>>, entry: UndoEntry, emit: &F)
+where
+    F: Fn(EngineEvent),
+{
+    if entry.ops.is_empty() {
+        return;
+    }
+    let snap = {
+        let mut h = history.lock().unwrap();
+        h.push(entry);
+        h.snapshot()
+    };
+    emit(EngineEvent::HistoryChanged(snap));
+}
+
+fn build_track_state_undo_entry(
+    db: &CatalogDb,
+    before_map: &HashMap<i64, TrackRecord>,
+    ok_ids: &[i64],
+    tag_scope: TagRestoreScope,
+    label: String,
+) -> Option<UndoEntry> {
+    let mut ops = Vec::new();
+    for &id in ok_ids {
+        if let (Some(before), Ok(Some(after))) = (before_map.get(&id).cloned(), db.get_track_by_id(id)) {
+            ops.push(UndoOp::TrackStateChange {
+                before: Box::new(before),
+                after: Box::new(after),
+                tag_scope,
+                regene_before: None,
+                regene_after: None,
+            });
+        }
+    }
+    if ops.is_empty() {
+        None
+    } else {
+        Some(UndoEntry::new(label, ops))
+    }
+}
+
+fn record_track_state_undo<F>(
+    db: &CatalogDb,
+    history: &Arc<Mutex<UndoRedoStack>>,
+    before_map: &HashMap<i64, TrackRecord>,
+    ok_ids: &[i64],
+    tag_scope: TagRestoreScope,
+    label: String,
+    emit: &F,
+) where
+    F: Fn(EngineEvent),
+{
+    if let Some(entry) = build_track_state_undo_entry(db, before_map, ok_ids, tag_scope, label) {
+        push_undo_entry(history, entry, emit);
+    }
+}
+
+fn record_track_state_undo_tx(
+    db: &CatalogDb,
+    history: &Arc<Mutex<UndoRedoStack>>,
+    before_map: &HashMap<i64, TrackRecord>,
+    ok_ids: &[i64],
+    tag_scope: TagRestoreScope,
+    label: String,
+    tx: &UnboundedSender<EngineEvent>,
+) {
+    if let Some(entry) = build_track_state_undo_entry(db, before_map, ok_ids, tag_scope, label) {
+        let snap = {
+            let mut h = history.lock().unwrap();
+            h.push(entry);
+            h.snapshot()
+        };
+        let _ = tx.send(EngineEvent::HistoryChanged(snap));
+    }
+}
+
+fn run_history_steps(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    mode: LibraryMode,
+    history: &Arc<Mutex<UndoRedoStack>>,
+    steps: usize,
+    is_redo: bool,
+) -> (
+    crate::history::HistorySnapshot,
+    String,
+    usize,
+    usize,
+    Vec<String>,
+) {
+    let mut total_applied = 0usize;
+    let mut total_failed = 0usize;
+    let mut all_errors = Vec::new();
+    let mut last_label = String::new();
+
+    for _ in 0..steps.max(1) {
+        let entry_opt = {
+            let mut h = history.lock().unwrap();
+            if is_redo {
+                h.pop_redo()
+            } else {
+                h.pop_undo()
+            }
+        };
+        let Some(entry) = entry_opt else {
+            break;
+        };
+        last_label = entry.label.clone();
+        let (applied, failed, errs) = apply_undo_entry(db, output_dir, mode, &entry, is_redo);
+        total_applied += applied;
+        total_failed += failed;
+        all_errors.extend(errs);
+
+        let mut h = history.lock().unwrap();
+        if is_redo {
+            h.push_undo_without_clearing_redo(entry);
+        } else {
+            h.push_redo(entry);
+        }
+    }
+
+    let snap = history.lock().unwrap().snapshot();
+    (snap, last_label, total_applied, total_failed, all_errors)
 }

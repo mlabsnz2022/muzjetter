@@ -15,18 +15,21 @@ use muz_core::config::default_genre_aliases;
 use muz_core::db::ZipCleanupStatus;
 use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
-    apply_approved_regene_proposals, classify_genre_similarity, delete_pending_zips, delete_tracks,
-    download_ai_detector_model, download_effnet_model, find_similar_genre_pairs,
-    inspect_ai_tag_hint_from_text, inspect_watch_folder_safety, is_ai_detector_model_installed,
-    is_model_installed, is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label,
+    apply_approved_regene_proposals, apply_approved_regene_proposals_with_progress,
+    apply_undo_entry, classify_genre_similarity, delete_pending_zips, delete_tracks, download_ai_detector_model, download_effnet_model,
+    edit_tracks_tags, find_similar_genre_pairs, inspect_ai_tag_hint_from_text,
+    inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
+    is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label,
     match_existing_genre_on_import, merge_genre_folder, move_tracks_to_ai_folder, normalize_db_path,
     reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
     run_ai_detection_scan, run_processing_pass, run_regene_analysis, run_sonic_map_build,
     sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
-    AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer,
-    DuplicateGenreImportPolicy, FakeprintOnnxAnalyzer, GenreAnalyzer, GenreCount, GenreEngine,
-    GenrePrediction, GenreSimilarityKind, ImportGenreMatch, LibraryMode, ReGenreDecision,
-    ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter, ZipKind, CURRENT_DISCLAIMER_VERSION,
+    AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode, DeletedTrackSnapshot,
+    DiscogsEffNetAnalyzer, DuplicateGenreImportPolicy, FakeprintOnnxAnalyzer, GenreAnalyzer,
+    GenreCount, GenreEngine, GenrePrediction, GenreSimilarityKind, ImportGenreMatch, LibraryMode,
+    ReGenreDecision, ReGenreProposal, ReGenreScope, RiskLevel, TagEditPatch, TagFieldEdit,
+    TagRestoreScope, TrackFilter, UndoEntry, UndoOp, UndoRedoStack, ZipKind,
+    CURRENT_DISCLAIMER_VERSION,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -3459,4 +3462,581 @@ fn import_pass_auto_merges_punctuation_twins_without_creating_duplicate_folder()
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].genre, "Techno (Raw Deep Hypnotic)");
     assert_eq!(counts[0].count, 2);
+}
+
+#[test]
+fn instant_regene_assign_writes_metadata_moves_file_and_marks_proposal_applied() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("quick_pill.mp3"),
+        Some("House"),
+        Some("Pill DJ"),
+        Some("Instant Move"),
+        0xF1,
+    );
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let tracks = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(tracks.len(), 1);
+    let track_id = tracks[0].id;
+
+    let proposal = ReGenreProposal {
+        track_id,
+        current_genre: "House".to_string(),
+        proposed_genre: "Tech House".to_string(),
+        confidence: 0.72,
+        runner_ups: Vec::new(),
+        analyzer_model: "EffNet".to_string(),
+        decision: ReGenreDecision::Pending,
+    };
+    db.upsert_regene_proposal(&proposal).unwrap();
+    assert_eq!(db.regene_counts().unwrap().pending, 1);
+
+    let results = reassign_tracks_genre(&db, &out, &[track_id], "Melodic Techno");
+    assert_eq!(results.len(), 1);
+    assert!(results[0].success);
+    assert_eq!(
+        db.mark_regene_proposal_applied_for_track(track_id, "Melodic Techno")
+            .unwrap(),
+        1
+    );
+
+    let dest = out
+        .join("MUSIC")
+        .join("Melodic Techno")
+        .join("quick_pill.mp3");
+    assert!(dest.is_file());
+    assert!(!out.join("MUSIC").join("House").join("quick_pill.mp3").exists());
+
+    let tagged = Probe::open(&dest).unwrap().read().unwrap();
+    let tag_genre = tagged.primary_tag().and_then(|t| t.genre()).map(|g| g.to_string());
+    assert_eq!(tag_genre.as_deref(), Some("Melodic Techno"));
+
+    let counts = db.regene_counts().unwrap();
+    assert_eq!(counts.pending, 0);
+    assert_eq!(counts.applied, 1);
+    let applied_rows = db.list_regene_proposals(Some("Applied")).unwrap();
+    assert_eq!(applied_rows.len(), 1);
+    assert_eq!(applied_rows[0].proposed_genre, "Melodic Techno");
+}
+
+#[test]
+fn undo_redo_end_to_end_covers_reclassify_tags_regene_ai_and_recycle_bin() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("undo_track.mp3"),
+        Some("House"),
+        Some("Original Artist"),
+        Some("Original Title"),
+        0xE1,
+    );
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let track_before_reclass = db
+        .list_tracks(TrackFilter::All, "", None, 50)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let track_id = track_before_reclass.id;
+    let house_path = out.join("MUSIC").join("House").join("undo_track.mp3");
+    let techno_path = out.join("MUSIC").join("Techno").join("undo_track.mp3");
+    assert!(house_path.is_file());
+
+    let mut stack = UndoRedoStack::default();
+
+    // 1. Genre reassign (House -> Techno)
+    let reclass_res = reassign_track_genre(&db, &out, track_id, "Techno");
+    assert!(reclass_res.is_ok(), "reassign failed: {reclass_res:?}");
+    assert!(techno_path.is_file());
+    assert!(!house_path.exists());
+    let track_after_reclass = db.get_track_by_id(track_id).unwrap().unwrap();
+
+    let reclass_entry = UndoEntry::new(
+        "Reclassify House -> Techno",
+        vec![UndoOp::TrackStateChange {
+            before: Box::new(track_before_reclass.clone()),
+            after: Box::new(track_after_reclass.clone()),
+            tag_scope: TagRestoreScope::GenreOnly,
+            regene_before: None,
+            regene_after: None,
+        }],
+    );
+    stack.push(reclass_entry);
+
+    let undo_reclass = stack.pop_undo().unwrap();
+    let (applied, failed, errs) = apply_undo_entry(
+        &db,
+        Some(&out),
+        LibraryMode::Organizer,
+        &undo_reclass,
+        false,
+    );
+    assert_eq!((applied, failed), (1, 0), "errors: {errs:?}");
+    assert!(house_path.is_file());
+    assert!(!out.join("MUSIC").join("Techno").exists());
+    let tagged = Probe::open(&house_path).unwrap().read().unwrap();
+    let tag_genre = tagged.primary_tag().and_then(|t| t.genre()).map(|g| g.to_string());
+    assert_eq!(tag_genre.as_deref(), Some("House"));
+    assert_eq!(
+        db.get_track_by_id(track_id).unwrap().unwrap().genre,
+        "House"
+    );
+    stack.push_redo(undo_reclass);
+
+    let redo_reclass = stack.pop_redo().unwrap();
+    let (applied, failed, errs) = apply_undo_entry(
+        &db,
+        Some(&out),
+        LibraryMode::Organizer,
+        &redo_reclass,
+        true,
+    );
+    assert_eq!((applied, failed), (1, 0), "errors: {errs:?}");
+    assert!(techno_path.is_file());
+    assert!(!house_path.exists());
+    let tagged = Probe::open(&techno_path).unwrap().read().unwrap();
+    let tag_genre = tagged.primary_tag().and_then(|t| t.genre()).map(|g| g.to_string());
+    assert_eq!(tag_genre.as_deref(), Some("Techno"));
+
+    // Undo back to House for next steps
+    let (applied, failed, _) = apply_undo_entry(
+        &db,
+        Some(&out),
+        LibraryMode::Organizer,
+        &redo_reclass,
+        false,
+    );
+    assert_eq!((applied, failed), (1, 0));
+    assert!(house_path.is_file());
+
+    // 2. Instant Re-genre Assign (Pending -> Applied) + undo/redo proposal transition
+    let pid = db
+        .upsert_regene_proposal(&ReGenreProposal {
+            track_id,
+            current_genre: "House".to_string(),
+            proposed_genre: "Tech House".to_string(),
+            confidence: 0.81,
+            runner_ups: Vec::new(),
+            analyzer_model: "EffNet".to_string(),
+            decision: ReGenreDecision::Pending,
+        })
+        .unwrap();
+    let regene_before_snap = db.get_regene_proposal_snapshot_by_id(pid).unwrap().unwrap();
+    let track_before_instant = db.get_track_by_id(track_id).unwrap().unwrap();
+
+    let inst_res = reassign_tracks_genre(&db, &out, &[track_id], "Melodic Techno");
+    assert_eq!(inst_res.len(), 1);
+    assert!(inst_res[0].success);
+    assert_eq!(
+        db.mark_regene_proposal_applied_for_track(track_id, "Melodic Techno")
+            .unwrap(),
+        1
+    );
+    let track_after_instant = db.get_track_by_id(track_id).unwrap().unwrap();
+    let regene_after_snap = db.get_regene_proposal_snapshot_by_id(pid).unwrap().unwrap();
+
+    let instant_entry = UndoEntry::new(
+        "Quick-Assign Melodic Techno",
+        vec![UndoOp::TrackStateChange {
+            before: Box::new(track_before_instant),
+            after: Box::new(track_after_instant),
+            tag_scope: TagRestoreScope::GenreOnly,
+            regene_before: Some((
+                pid,
+                regene_before_snap.decision.clone(),
+                regene_before_snap.proposed_genre.clone(),
+            )),
+            regene_after: Some((
+                pid,
+                regene_after_snap.decision.clone(),
+                regene_after_snap.proposed_genre.clone(),
+            )),
+        }],
+    );
+    let (applied, failed, errs) = apply_undo_entry(
+        &db,
+        Some(&out),
+        LibraryMode::Organizer,
+        &instant_entry,
+        false,
+    );
+    assert_eq!((applied, failed), (1, 0), "errors: {errs:?}");
+    assert!(house_path.is_file());
+    let restored_prop = db.get_regene_proposal_snapshot_by_id(pid).unwrap().unwrap();
+    assert_eq!(restored_prop.decision, ReGenreDecision::Pending);
+    assert_eq!(restored_prop.proposed_genre, "Tech House");
+
+    let (applied, failed, errs) = apply_undo_entry(
+        &db,
+        Some(&out),
+        LibraryMode::Organizer,
+        &instant_entry,
+        true,
+    );
+    assert_eq!((applied, failed), (1, 0), "errors: {errs:?}");
+    let reapplied_prop = db.get_regene_proposal_snapshot_by_id(pid).unwrap().unwrap();
+    assert_eq!(reapplied_prop.decision, ReGenreDecision::Applied);
+    assert_eq!(reapplied_prop.proposed_genre, "Melodic Techno");
+
+    // 3. Re-genre decision (Pending -> Overridden("Minimal"))
+    let dec_entry = UndoEntry::new(
+        "Override Minimal",
+        vec![UndoOp::ReGenreDecisionChange {
+            changes: vec![(
+                pid,
+                ReGenreDecision::Pending,
+                ReGenreDecision::Overridden("Minimal".to_string()),
+            )],
+        }],
+    );
+    db.set_regene_decision(pid, &ReGenreDecision::Overridden("Minimal".to_string()))
+        .unwrap();
+    let (applied, failed, _) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &dec_entry, false);
+    assert_eq!((applied, failed), (1, 0));
+    assert_eq!(
+        db.get_regene_proposal_snapshot_by_id(pid).unwrap().unwrap().decision,
+        ReGenreDecision::Pending
+    );
+    let (applied, failed, _) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &dec_entry, true);
+    assert_eq!((applied, failed), (1, 0));
+    assert_eq!(
+        db.get_regene_proposal_snapshot_by_id(pid).unwrap().unwrap().decision,
+        ReGenreDecision::Overridden("Minimal".to_string())
+    );
+
+    // 4. Multi-field edit_tracks_tags (Artist/Title/Comment/Genre)
+    let track_before_tag = db.get_track_by_id(track_id).unwrap().unwrap();
+    let patch = TagEditPatch {
+        genre: TagFieldEdit::Set("Deep House".to_string()),
+        artist: TagFieldEdit::Set("Edited Artist".to_string()),
+        title: TagFieldEdit::Set("Edited Title".to_string()),
+        comment: TagFieldEdit::Set("Peak Time".to_string()),
+        ..Default::default()
+    };
+    let tag_res = edit_tracks_tags(&db, &[track_id], &patch);
+    assert_eq!(tag_res.len(), 1);
+    assert!(tag_res[0].success);
+    let track_after_tag = db.get_track_by_id(track_id).unwrap().unwrap();
+    assert_eq!(track_after_tag.artist.as_deref(), Some("Edited Artist"));
+    assert_eq!(track_after_tag.title.as_deref(), Some("Edited Title"));
+    assert_eq!(track_after_tag.comment.as_deref(), Some("Peak Time"));
+
+    let tag_entry = UndoEntry::new(
+        "Edit Tags",
+        vec![UndoOp::TrackStateChange {
+            before: Box::new(track_before_tag.clone()),
+            after: Box::new(track_after_tag.clone()),
+            tag_scope: TagRestoreScope::AllFields,
+            regene_before: None,
+            regene_after: None,
+        }],
+    );
+    let (applied, failed, errs) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &tag_entry, false);
+    assert_eq!((applied, failed), (1, 0), "errors: {errs:?}");
+    let track_after_tag_undo = db.get_track_by_id(track_id).unwrap().unwrap();
+    assert_eq!(track_after_tag_undo.artist.as_deref(), Some("Original Artist"));
+    assert_eq!(track_after_tag_undo.title.as_deref(), Some("Original Title"));
+    assert!(track_after_tag_undo.comment.is_none());
+    let disk_path = Path::new(&track_after_tag_undo.file_path);
+    let tagged = Probe::open(disk_path).unwrap().read().unwrap();
+    let primary = tagged.primary_tag().unwrap();
+    assert_eq!(primary.artist().as_deref(), Some("Original Artist"));
+    assert_eq!(primary.title().as_deref(), Some("Original Title"));
+
+    let (applied, failed, errs) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &tag_entry, true);
+    assert_eq!((applied, failed), (1, 0), "errors: {errs:?}");
+    let track_after_tag_redo = db.get_track_by_id(track_id).unwrap().unwrap();
+    assert_eq!(track_after_tag_redo.artist.as_deref(), Some("Edited Artist"));
+    assert_eq!(track_after_tag_redo.title.as_deref(), Some("Edited Title"));
+    assert_eq!(track_after_tag_redo.comment.as_deref(), Some("Peak Time"));
+
+    // 5. ignore_ai_detections Undo / Redo
+    db.upsert_ai_detection(
+        track_id,
+        &AiTrackAnalysis {
+            ai_probability: 0.92,
+            peak_freqs_hz: vec![12000.0],
+            max_residue_db: -42.0,
+            duration_secs: 180.0,
+            tag_hint: Some("suno".to_string()),
+            evidence: "synthetic peak".to_string(),
+        },
+        AiVerdict::LikelyAi,
+        "FakeprintTest",
+    )
+    .unwrap();
+    let ai_before = db.get_ai_detection_snapshot_for_track(track_id).unwrap().unwrap();
+    assert_eq!(db.ignore_ai_detections(&[track_id]).unwrap(), 1);
+    let ai_after = db.get_ai_detection_snapshot_for_track(track_id).unwrap().unwrap();
+    assert_eq!(ai_after.verdict, AiVerdict::LikelyHuman);
+    assert_eq!(ai_after.ai_probability, 0.0);
+
+    let ai_entry = UndoEntry::new(
+        "Ignore AI Detection",
+        vec![UndoOp::AiIgnoreChange {
+            before: vec![ai_before.clone()],
+            after: vec![ai_after.clone()],
+        }],
+    );
+    let (applied, failed, _) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &ai_entry, false);
+    assert_eq!((applied, failed), (1, 0));
+    let ai_undone = db.get_ai_detection_snapshot_for_track(track_id).unwrap().unwrap();
+    assert_eq!(ai_undone.verdict, AiVerdict::LikelyAi);
+    assert!((ai_undone.ai_probability - 0.92).abs() < 1e-4);
+
+    let (applied, failed, _) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &ai_entry, true);
+    assert_eq!((applied, failed), (1, 0));
+    let ai_redone = db.get_ai_detection_snapshot_for_track(track_id).unwrap().unwrap();
+    assert_eq!(ai_redone.verdict, AiVerdict::LikelyHuman);
+    assert_eq!(ai_redone.ai_probability, 0.0);
+
+    // 6. UndoRedoStack branching clears redo_stack on new push
+    let mut branch_stack = UndoRedoStack::default();
+    branch_stack.push(dec_entry.clone());
+    branch_stack.push(ai_entry.clone());
+    let popped = branch_stack.pop_undo().unwrap();
+    branch_stack.push_redo(popped);
+    assert_eq!(branch_stack.snapshot().redo_stack.len(), 1);
+    branch_stack.push(tag_entry);
+    assert!(branch_stack.snapshot().redo_stack.is_empty());
+
+    // 7. Recycle Bin Delete Undo / Redo (with proposal, AI detection, and playlist membership)
+    let pl_id = db.create_playlist("Warmup Set", &[track_id]).unwrap();
+    let del_snap = DeletedTrackSnapshot {
+        track: db.get_track_by_id(track_id).unwrap().unwrap(),
+        regene_proposal: db.get_regene_proposal_snapshot_for_track(track_id).unwrap(),
+        ai_detection: db.get_ai_detection_snapshot_for_track(track_id).unwrap(),
+        playlist_memberships: db.list_playlist_memberships_for_track(track_id).unwrap(),
+    };
+    let track_disk_path = Path::new(&del_snap.track.file_path).to_path_buf();
+    assert_eq!(del_snap.playlist_memberships.len(), 1);
+    assert_eq!(del_snap.playlist_memberships[0].0, pl_id);
+
+    let del_res = delete_tracks(&db, &[track_id], false);
+    assert_eq!(del_res.len(), 1);
+    assert!(del_res[0].success, "recycle delete failed: {:?}", del_res[0].error);
+    assert!(!track_disk_path.exists());
+    assert!(db.get_track_by_id(track_id).unwrap().is_none());
+
+    let del_entry = UndoEntry::new(
+        "Move to Recycle Bin",
+        vec![UndoOp::RecycleBinDelete {
+            deleted: vec![del_snap],
+        }],
+    );
+    let (applied, failed, errs) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &del_entry, false);
+    assert_eq!((applied, failed), (1, 0), "recycle undo errors: {errs:?}");
+    assert!(track_disk_path.is_file());
+    assert!(db.get_track_by_id(track_id).unwrap().is_some());
+    assert!(db.get_regene_proposal_snapshot_for_track(track_id).unwrap().is_some());
+    assert!(db.get_ai_detection_snapshot_for_track(track_id).unwrap().is_some());
+    assert_eq!(
+        db.list_playlist_memberships_for_track(track_id).unwrap().len(),
+        1
+    );
+
+    let (applied, failed, errs) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &del_entry, true);
+    assert_eq!((applied, failed), (1, 0), "recycle redo errors: {errs:?}");
+    assert!(!track_disk_path.exists());
+    assert!(db.get_track_by_id(track_id).unwrap().is_none());
+
+    // Restore once more so the temp file is cleaned up by TempDir rather than left in the user's Recycle Bin
+    let (applied, failed, errs) =
+        apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &del_entry, false);
+    assert_eq!((applied, failed), (1, 0), "recycle final cleanup errors: {errs:?}");
+    assert!(track_disk_path.is_file());
+}
+
+#[test]
+fn regene_all_library_tracks_lists_analyzed_and_unanalyzed_with_genre_filter_and_hide_loops() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(&watch.join("a_house.mp3"), Some("House"), Some("DJ A"), Some("House Groove"), 0xA1);
+    write_synthetic_mp3(&watch.join("b_techno.mp3"), Some("Techno"), Some("DJ B"), Some("Techno Cut"), 0xA2);
+    write_synthetic_mp3(&watch.join("c_loop.mp3"), Some("Loops"), Some("Sample"), Some("Drum Loop"), 0xA3);
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let all_tracks = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    let house_id = all_tracks.iter().find(|t| t.genre == "House").unwrap().id;
+    let techno_id = all_tracks.iter().find(|t| t.genre == "Techno").unwrap().id;
+
+    db.upsert_regene_proposal(&ReGenreProposal {
+        track_id: house_id,
+        current_genre: "House".to_string(),
+        proposed_genre: "Tech House".to_string(),
+        confidence: 0.84,
+        runner_ups: Vec::new(),
+        analyzer_model: "EffNet".to_string(),
+        decision: ReGenreDecision::Pending,
+    })
+    .unwrap();
+
+    let counts_no_loops = db.regene_counts_filtered(true).unwrap();
+    assert_eq!(counts_no_loops.pending, 1);
+    assert_eq!(counts_no_loops.total_library_tracks, 2);
+
+    let counts_with_loops = db.regene_counts_filtered(false).unwrap();
+    assert_eq!(counts_with_loops.total_library_tracks, 3);
+
+    let rows_all = db.list_all_tracks_with_regene(true, None).unwrap();
+    assert_eq!(rows_all.len(), 2);
+    assert_eq!(rows_all[0].track_id, house_id);
+    assert!(rows_all[0].has_proposal);
+    assert_eq!(rows_all[0].proposed_genre, "Tech House");
+    assert_eq!(rows_all[1].track_id, techno_id);
+    assert!(!rows_all[1].has_proposal);
+    assert_eq!(rows_all[1].id, 0);
+    assert_eq!(rows_all[1].current_genre, "Techno");
+
+    let techno_only = db.list_all_tracks_with_regene(true, Some("Techno")).unwrap();
+    assert_eq!(techno_only.len(), 1);
+    assert_eq!(techno_only[0].track_id, techno_id);
+
+    // Quick-assigning an unanalyzed track updates live current_genre in All Library Tracks mode
+    let res = reassign_tracks_genre(&db, &out, &[techno_id], "Deep House");
+    assert_eq!(res.len(), 1);
+    assert!(res[0].success);
+    assert!(db
+        .list_all_tracks_with_regene(true, Some("Techno"))
+        .unwrap()
+        .is_empty());
+    let deep_house = db.list_all_tracks_with_regene(true, Some("Deep House")).unwrap();
+    assert_eq!(deep_house.len(), 1);
+    assert_eq!(deep_house[0].track_id, techno_id);
+    assert!(!deep_house[0].has_proposal);
+}
+
+#[test]
+fn apply_approved_regene_reports_progress_and_supports_cancel() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(&watch.join("prog_one.mp3"), Some("House"), Some("A1"), Some("T1"), 0xB1);
+    write_synthetic_mp3(&watch.join("prog_two.mp3"), Some("House"), Some("A2"), Some("T2"), 0xB2);
+    write_synthetic_mp3(&watch.join("prog_three.mp3"), Some("House"), Some("A3"), Some("T3"), 0xB3);
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let tracks = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(tracks.len(), 3);
+    for (idx, t) in tracks.iter().enumerate() {
+        db.upsert_regene_proposal(&ReGenreProposal {
+            track_id: t.id,
+            current_genre: "House".to_string(),
+            proposed_genre: "Techno".to_string(),
+            confidence: 0.90 - (idx as f32) * 0.05,
+            runner_ups: Vec::new(),
+            analyzer_model: "EffNet".to_string(),
+            decision: ReGenreDecision::Approved,
+        })
+        .unwrap();
+    }
+
+    // Cancel after processing the first item
+    let cancel_apply = AtomicBool::new(false);
+    let mut events: Vec<(u64, u64, String)> = Vec::new();
+    let cancelled_res = apply_approved_regene_proposals_with_progress(
+        &db,
+        Some(&out),
+        true,
+        Some(&cancel_apply),
+        |completed, total, item| {
+            events.push((completed, total, item.to_string()));
+            if completed == 1 {
+                cancel_apply.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(cancelled_res.len(), 1);
+    assert!(cancelled_res[0].success);
+    assert_eq!(events.first().map(|e| (e.0, e.1)), Some((0, 3)));
+    assert!(events.iter().any(|e| e.0 == 1 && e.1 == 3 && !e.2.is_empty()));
+
+    // Apply remaining 2 approved tracks cleanly without cancellation
+    let mut events_rest: Vec<(u64, u64, String)> = Vec::new();
+    let rest_res = apply_approved_regene_proposals_with_progress(
+        &db,
+        Some(&out),
+        true,
+        None,
+        |completed, total, item| {
+            events_rest.push((completed, total, item.to_string()));
+        },
+    )
+    .unwrap();
+    assert_eq!(rest_res.len(), 2);
+    assert!(rest_res.iter().all(|r| r.success));
+    assert_eq!(events_rest.first().map(|e| (e.0, e.1)), Some((0, 2)));
+    assert_eq!(events_rest.last().map(|e| (e.0, e.1)), Some((2, 2)));
+    assert_eq!(db.regene_counts().unwrap().approved, 0);
+    assert_eq!(db.regene_counts().unwrap().applied, 3);
 }

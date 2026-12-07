@@ -42,11 +42,16 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 ![MuzJetter AI Detector](docs/screenshot-ai-detector.jpg)
 
 ### Planned Screenshots (Drop Files in `docs/` to Auto-Embed in Website & Manual)
+- `docs/screenshot-sonic-map.jpg` - Interactive **Sonic Map** (`Sonic Galaxy`, `Sound Axes`, Top 10 Sonic Neighbors & `BPM Lock`)
+- `docs/screenshot-regene-power.jpg` - Re-genre Lab **Quick-Assign Pills**, `All Library Tracks` toggle + Genre dropdown & live Apply progress bar
+- `docs/screenshot-undo-history.jpg` - **50-Step Undo / Redo** & jumpable `Action History` popover
+- `docs/screenshot-genre-families.jpg` - Dashboard **Editable Genre Families**, `Similar` duplicate detector & folder merge progress
+- `docs/screenshot-themes-icons.jpg` - **Colored Vector Icon Nav Bar**, **8 Color Themes** & custom button accent Settings
 - `docs/screenshot-dj-tag-only.jpg` - DJ Tag-Only mode top bar (`Files Never Moved`) + `Untagged` filter in `LIBRARY`
 - `docs/screenshot-edit-tags.jpg` - Multi-field `Edit Audio Tags (In-Place)` modal (`E`)
 - `docs/screenshot-set-builder.jpg` - `Set / Playlist Builder` side panel & export options
 - `docs/screenshot-guided-tour.jpg` - Live interactive Spotlight Tour & `Context Help (F1)` drawer
-- `docs/screenshot-settings.jpg` - Multi-Library Profiles, Audio Device selector & Genre Aliases
+- `docs/screenshot-settings.jpg` - Tabbed searchable Settings, Multi-Library Profiles, Audio Device selector & Genre Aliases
 
 ## Key Features
 
@@ -56,27 +61,34 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
   - Read-only library indexing by true embedded genre tags (without folder-name bias), automatically skipping `_Serato_`, `_Serato_Backup`, `PIONEER`, and `Engine Library` folders and marking missing tags as **Untagged**.
   - Engine-level block on moving/renaming files or running Organizer/ZIP extraction while in DJ Tag-Only mode.
   - Preserves cover artwork, Serato `GEOB` cue/beatgrid frames, and Traktor `PRIV` frames; writes both `ID3v2` and `RIFF INFO` on WAV files for cross-compatibility across Rekordbox, Serato, Traktor, and Windows Explorer.
+- **Interactive Sonic Map (`Sound Map`, Key `3`):**
+  - Pure-Rust **Elemental Audio DNA** (Sub-Bass, Bass Body, Kick Punch, Energy, Air & Shimmer, Organic vs. Electronic, Major/Minor, BPM, Camelot Key) fused optionally with Discogs-EffNet400 subcultures.
+  - Switch between **Sonic Galaxy** and **Sound Axes** lenses, color by `Sonic Energy`, `Genre`, `BPM Heatmap`, or `Key Match`, enable **Hover Audition**, inspect **Top 10 Sonic Neighbors**, narrow by **BPM Lock** / **Harmonic Key Match**, **Shift+Drag Lasso** to Set Builder, or use full DJ right-click actions.
+- **50-Step Undo, Redo & Action History (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`):**
+  - Top-bar Undo, Redo, and jumpable `History` popover across both Organizer and DJ Tag-Only modes.
+  - Reverses and re-applies genre reclassifications, duplicate folder merges, Quick-Assign moves, multi-field tag edits, Re-genre decisions & applies, AI Detector ignores/quarantine moves, and Windows Recycle Bin soft deletes (with direct NTFS `$Recycle.Bin` fallback).
 - **Multi-Field In-Place Tag Editor (`E`) & Quick Genre Tagging (`G`):**
   - Edit **Genre, Artist, Title, Album, BPM, Key (`InitialKey`), and Comment** on single tracks or in smart Bulk Edit mode (tick only the fields you want to overwrite/clear).
   - Manual genre reassignment writes the updated Genre tag directly into the audio file in both DJ Tag-Only and Downloads Organizer modes.
-- **Clean `MUSIC\` Output Structure + 1-Click `Tidy into MUSIC\`:**
-  - Sorts tracks into `<Output>\MUSIC\<Genre>\` while isolating utility folders (`SETS`, `DUPES`, `UNKNOWN`, `ERRORED`, `LOOPS`, `AI_GENERATED`, `SAMPLEPACKS`, `APPS`) at the root.
-  - Detects legacy root genre folders and migrates/merges them cleanly into `MUSIC\` in 1 click while updating all SQLite catalog and playlist paths.
+- **Clean `MUSIC\` Layout, Editable Genre Families & Duplicate Folder Merge:**
+  - Sorts tracks into `<Output>\MUSIC\<Genre>\` while isolating utility folders (`SETS`, `DUPES`, `UNKNOWN`, `ERRORED`, `LOOPS`, `AI_GENERATED`, `SAMPLEPACKS`, `APPS`) at the root, plus 1-click **Tidy into `MUSIC\`**.
+  - Customize virtual **Genre Families** on Dashboard/Settings, detect near-duplicate folders via the `Similar` alert, auto-merge punctuation twins on import, and merge folders in 1 click with live progress.
 - **Smart ZIP Verification & Broken ZIP Salvage (`ERRORED\`):**
   - Inspects archives for Music Tracks, Sample Packs (`SAMPLEPACKS\`), Apps/VSTs (`APPS\`), or Ambiguous archives.
   - CRC32-verifies extracted tracks, sanitizes Windows-invalid characters such as `?` (common in Beatport downloads), salvages all readable tracks from damaged/partial ZIPs without stalling other files, and quarantines problematic archives into `<Output>\ERRORED\`.
 - **Duplicate Protection & Persistent Scan Ledger:**
   - Routes identical tracks to `<Output>\DUPES\` using **Size + BLAKE3** (or optional **Strict Size-Only**).
   - Tracks processed source files & ZIP entries per watch folder in SQLite, holds active browser downloads (`.crdownload`, `.part`, Windows file locks) until settled, and includes Copy Mode, Dry Run, Undo Last Batch, and **Clear Log**.
-- **Crate Prep `LIBRARY`, Inline Audio Player & DJ Set Builder:**
-  - Sortable, right-click customizable columns (`Genre`, `BPM`, `Key`, `Duration`, `Format`, `Album`, `Comment`, `Folder`, `Source`, `Size`, `Date Added`, `Status`, `Actions`), multi-select colored genre pills (`Solo` / `Exclude` / `Pin`), and instant search across tags, comments, keys, and folder paths.
-  - Full keyboard crate-digging (`W`/`S` or `Up`/`Down`, `Space`, `Enter`, `Left`/`Right`, `0`-`9` needle-drop, optional `Auto-play` and `Needle-drop 25%`, selectable Windows audio device).
-  - Integrated **Set Builder** (`P` / right side panel) storing multiple named playlists in SQLite and exporting numbered audio tracks + `.m3u8` into `<Output>\SETS\` or any USB/CDJ folder.
+- **Crate Prep `LIBRARY`, Resilient Audio Player & DJ Set Builder:**
+  - Sortable, right-click customizable columns (`Genre`, `BPM`, `Key`, `Duration`, `Format`, `Album`, `Comment`, `Folder`, `Source`, `Size`, `Date Added`, `Status`, `Actions`), multi-select colored genre pills (`Solo` / `Exclude` / `Pin`), and prominent `F3` search across tags, comments, keys, and folder paths.
+  - Glitch-free `DeclickSource` scrubbing, seamless silent virtual-clock recovery when an outboard DAC/audio device disconnects temporarily, `W`/`S` or `Up`/`Down`, `Space`, `Enter`, `Shift+0`-`9` configurable needle-drop, continuous autoplay, and **Auto-play Next on Delete**.
+  - Integrated **Set Builder** (`P` / available inside **LIBRARY** and **AI Detector**) storing multiple named playlists in SQLite and exporting numbered audio tracks + `.m3u8` into `<Output>\SETS\` or any USB/CDJ folder.
 - **Offline ONNX Re-genre Lab & AI-Generated Music Detector:**
-  - **Re-genre Lab:** Pure-Rust Discogs-EffNet400 (~18 MB download) analyzes audio locally with human-in-the-loop `Approve` / `Override` / `Keep` (relocates + tags in Organizer mode; writes tags in place in DJ Tag-Only mode).
-  - **AI Detector:** Pure-Rust ISMIR 2025 spectral deconvolution fakeprint ONNX model (~15 KB download) + word-boundary tag hints to spot Suno / Udio tracks (`Likely AI` / `Uncertain` / `Likely Human`), with **Move to `AI_GENERATED`** (Organizer) or **Tag Comment `[AI?]`** (DJ Tag-Only).
-- **Live Interactive Onboarding Tours, Context-Aware Help (`F1`) & Multi-Library Profiles:**
-  - Tailored 60-second **Downloads Organizer Tour** and **DJ Tag-Only Tour** highlighting live controls on screen, searchable **`❓ Context Help (F1)`** drawer, and isolated per-folder SQLite library profiles.
+  - **Re-genre Lab (Key `5`):** Pure-Rust Discogs-EffNet400 (~18 MB download) with live streaming proposals, **`All Library Tracks` toggle + Genre filter dropdown**, customizable **Quick-Assign Genre Pill Bar**, right-click **`Use Last Approved`**, `Y`/`K`/`O`/`G` auto-advance, and live **Apply Approved Changes** progress bar with cancellation.
+  - **AI Detector (Key `6`):** Pure-Rust ISMIR 2025 spectral deconvolution fakeprint ONNX model (~15 KB download) + tag hints to spot Suno / Udio tracks (`Likely AI` / `Uncertain` / `Likely Human`), hides clean 0% tracks, `Ignore` false positives, integrated **Set Builder**, **Move to `AI_GENERATED`**, or **Tag Comment `[AI?]`**.
+- **Colored Vector Icon Tabs, 8 Themes, Live Tours & Context Help (`F1`):**
+  - Clean colored vector icon nav bar (`Dashboard`, `Library`, `Sonic Map`, `ZIP Cleanup`, `Re-genre Lab`, `AI Detector` on keys `1`-`6`) with actionable corner count badges and tooltips.
+  - 8 curated WCAG-checked dark & light themes + customizable default button/border accent color, global list text size, tooltips toggle, tabbed searchable Settings (click gear again to return), compact top folder pickers, interactive spotlight tours (`F1`), and isolated multi-library profiles.
 
 ## Workspace Layout
 

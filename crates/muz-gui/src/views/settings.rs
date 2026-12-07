@@ -92,7 +92,7 @@ pub const SETTINGS_SECTIONS: &[SettingsSectionMeta] = &[
         id: SettingsSectionId::AudioPlayback,
         tab: SettingsTab::AudioPlayback,
         title: "Audio Playback",
-        keywords: "audio device output volume mute needle drop percent jump autoplay auto-play continuous next track re-genre approve override keep advance",
+        keywords: "audio device output volume mute needle drop percent jump autoplay auto-play continuous next track re-genre approve override keep advance delete",
     },
     SettingsSectionMeta {
         id: SettingsSectionId::ScanningSafety,
@@ -740,6 +740,16 @@ pub fn render_settings(
                 )
                 .on_hover_text(
                     "When you press Y/O/K or click Approve/Override/Keep in Re-genre Lab, jump straight to and preview the next track in the list.",
+                )
+                .changed();
+
+            changed |= ui
+                .checkbox(
+                    &mut config.auto_play_next_on_delete,
+                    "Auto-play next track after deleting a track (Library, Re-genre Lab, AI Detector)",
+                )
+                .on_hover_text(
+                    "When you press Delete, use Move to Recycle Bin, or delete selected tracks, immediately start playing the next remaining track in the list.",
                 )
                 .changed();
         });

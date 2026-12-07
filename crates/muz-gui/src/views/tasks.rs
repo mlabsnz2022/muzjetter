@@ -98,5 +98,6 @@ pub fn task_kind_key(kind: TaskKind) -> u8 {
         TaskKind::DownloadingUpdate => 12,
         TaskKind::AnalyzingSonicMap => 13,
         TaskKind::MergingGenreFolders => 14,
+        TaskKind::ApplyingReGenre => 15,
     }
 }
