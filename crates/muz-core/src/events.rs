@@ -119,6 +119,7 @@ pub enum EngineEvent {
     ScanFinished(PassSummary),
     DatabaseRescanFinished(DbRescanSummary),
     ReGenreModelStatusChanged { installed: bool },
+    ReGenreProposalUpdated,
     ReGenreAnalysisFinished(ReGenreAnalysisSummary),
     ReGenreApplyFinished { applied: usize, failed: usize },
     AiDetectorModelStatusChanged { installed: bool },

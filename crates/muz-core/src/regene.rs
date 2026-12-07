@@ -637,6 +637,7 @@ where
                 analyzer_model: analyzer.model_name().to_string(),
                 decision: ReGenreDecision::Matched,
             })?;
+            emit(EngineEvent::ReGenreProposalUpdated);
         } else if top.confidence >= min_confidence {
             summary.flagged_count += 1;
             let runner_ups = preds.into_iter().skip(1).take(3).collect();
@@ -649,6 +650,7 @@ where
                 analyzer_model: analyzer.model_name().to_string(),
                 decision: ReGenreDecision::Pending,
             })?;
+            emit(EngineEvent::ReGenreProposalUpdated);
         } else {
             summary.low_confidence_skipped += 1;
         }
@@ -983,4 +985,92 @@ pub fn apply_approved_regene_proposals_with_mode(
     }
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{NewTrack, TrackStatus};
+    use tempfile::tempdir;
+
+    struct StubAnalyzer;
+
+    impl GenreAnalyzer for StubAnalyzer {
+        fn model_name(&self) -> &str {
+            "StubAnalyzer"
+        }
+
+        fn analyze_audio(&self, _audio_path: &Path) -> Result<Vec<GenrePrediction>> {
+            Ok(vec![GenrePrediction {
+                genre: "Techno".to_string(),
+                confidence: 0.92,
+            }])
+        }
+    }
+
+    #[test]
+    fn run_regene_analysis_streams_proposal_updates_before_completion() {
+        let dir = tempdir().unwrap();
+        let db = CatalogDb::open(&dir.path().join("test.db")).unwrap();
+
+        for i in 1..=2 {
+            let file_path = dir.path().join(format!("track_{i}.mp3"));
+            fs::write(&file_path, b"dummy audio").unwrap();
+            db.insert_track(&NewTrack {
+                file_path: file_path.to_string_lossy().to_string(),
+                original_path: file_path.to_string_lossy().to_string(),
+                source_zip: None,
+                file_name: format!("track_{i}.mp3"),
+                extension: "mp3".to_string(),
+                file_size: 11,
+                blake3_hash: Some(format!("hash_{i}")),
+                genre: "House".to_string(),
+                genre_source: "tag".to_string(),
+                raw_tag_genre: Some("House".to_string()),
+                artist: Some(format!("Artist {i}")),
+                title: Some(format!("Track {i}")),
+                album: None,
+                bpm: Some(130.0),
+                duration_secs: Some(180.0),
+                comment: None,
+                musical_key: None,
+                file_mtime: Some(100),
+                status: TrackStatus::Sorted,
+                duplicate_of_path: None,
+                batch_id: "b1".to_string(),
+            })
+            .unwrap();
+        }
+
+        let engine = GenreEngine::new(&Default::default());
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let summary = run_regene_analysis(
+            &StubAnalyzer,
+            &db,
+            &engine,
+            ReGenreScope::AllLibrary,
+            0.30,
+            true,
+            &cancel,
+            |evt| events.push(evt),
+        )
+        .unwrap();
+
+        assert_eq!(summary.analyzed_count, 2);
+        assert_eq!(summary.flagged_count, 2);
+
+        let update_positions: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| matches!(e, EngineEvent::ReGenreProposalUpdated).then_some(idx))
+            .collect();
+        let finish_pos = events
+            .iter()
+            .position(|e| matches!(e, EngineEvent::ReGenreAnalysisFinished(_)))
+            .unwrap();
+
+        assert_eq!(update_positions.len(), 2);
+        assert!(update_positions.iter().all(|&pos| pos < finish_pos));
+    }
 }

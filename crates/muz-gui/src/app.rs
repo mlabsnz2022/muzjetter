@@ -14,20 +14,25 @@ use muz_core::{
     UpdateInfo, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 
-use crate::audio::AudioPlayer;
+use crate::audio::{format_mm_ss, AudioPlayer};
 use crate::theme::{
-    apply_theme, card_frame, format_bytes, primary_nav_tab_button, responsive_split_bar,
-    status_pill, styled_tab_button, tint_surface, toolbar_wrapped, accent_amber, accent_cyan,
-    accent_emerald, accent_lime, accent_orange, accent_pink, accent_purple, accent_red,
-    bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent, text_primary,
+    accent_amber, accent_cyan, accent_emerald, accent_lime, accent_orange, accent_pink,
+    accent_purple, accent_red, apply_theme, apply_ui_preferences, bg_elevated, bg_surface,
+    border_subtle, card_frame, format_bytes, palette, primary_nav_tab_button,
+    responsive_split_bar, status_pill, styled_tab_button, text_muted, text_on_accent,
+    text_primary, tint_surface, toolbar_wrapped,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{open_in_explorer, render_dashboard, DashboardAction};
+use crate::views::genre_ui::genre_color;
 use crate::views::help::{
     open_uri_or_path, render_help_drawer, render_tour_overlay, ActiveTour, HelpAction,
     HelpViewState, TourAnchor, TourAnchors, TourTrack,
 };
-use crate::views::library::{open_tag_editor, render_library, LibraryViewState};
+use crate::views::library::{
+    open_tag_editor, render_shared_tag_editor_modal, render_library, LibraryViewState,
+    TagEditorState,
+};
 use crate::views::playlist::{render_playlist_panel, PlaylistViewState};
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
@@ -102,6 +107,13 @@ pub struct MuzJetterApp {
     tour_anchors: TourAnchors,
     audio: AudioPlayer,
     applied_theme: Option<AppTheme>,
+    applied_show_tooltips: Option<bool>,
+    applied_list_text_size: Option<f32>,
+    applied_needle_drop_percent: Option<u8>,
+    now_playing_track_id: Option<i64>,
+    now_playing_track: Option<TrackRecord>,
+    now_playing_playlist_new_name: String,
+    now_playing_tag_editor: Option<TagEditorState>,
 
     // First-run onboarding, firewall ONNX setup, auto-updater & DJ library safety guard
     disclaimer_checked: bool,
@@ -144,7 +156,8 @@ impl MuzJetterApp {
         let engine = EngineHandle::spawn(config.clone(), db.clone(), move || {
             ctx.request_repaint();
         });
-        let audio = AudioPlayer::new(config.audio_output_device.clone(), config.audio_volume);
+        let mut audio = AudioPlayer::new(config.audio_output_device.clone(), config.audio_volume);
+        audio.set_needle_drop_percent(config.needle_drop_percent);
         let disclaimer_start_copy_mode = config.copy_instead_of_move;
         let disclaimer_start_tour = config.tour_completed_version < CURRENT_TOUR_VERSION;
         let regene_model_installed = is_model_installed();
@@ -200,6 +213,13 @@ impl MuzJetterApp {
             tour_anchors: TourAnchors::default(),
             audio,
             applied_theme: None,
+            applied_show_tooltips: None,
+            applied_list_text_size: None,
+            applied_needle_drop_percent: None,
+            now_playing_track_id: None,
+            now_playing_track: None,
+            now_playing_playlist_new_name: String::new(),
+            now_playing_tag_editor: None,
             disclaimer_checked: false,
             disclaimer_start_copy_mode,
             disclaimer_start_tour,
@@ -247,6 +267,9 @@ impl MuzJetterApp {
         self.refresh_regene_only();
         self.refresh_ai_only();
         self.refresh_sonic_map_only();
+        self.now_playing_track = self
+            .now_playing_track_id
+            .and_then(|id| self.db.get_track_by_id(id).ok().flatten());
     }
 
     fn refresh_sonic_map_only(&mut self) {
@@ -322,6 +345,7 @@ impl MuzJetterApp {
 
     fn pump_engine_events(&mut self) {
         let mut need_refresh = false;
+        let mut need_regene_refresh = false;
         while let Some(evt) = self.engine.try_recv_event() {
             match evt {
                 EngineEvent::EngineStarted => {}
@@ -452,6 +476,9 @@ impl MuzJetterApp {
                 EngineEvent::ReGenreModelStatusChanged { installed } => {
                     self.regene_model_installed = installed;
                     need_refresh = true;
+                }
+                EngineEvent::ReGenreProposalUpdated => {
+                    need_regene_refresh = true;
                 }
                 EngineEvent::ReGenreAnalysisFinished(summary) => {
                     self.last_summary_text = Some(format!(
@@ -606,6 +633,427 @@ impl MuzJetterApp {
 
         if need_refresh {
             self.refresh_catalog_views();
+        } else if need_regene_refresh {
+            self.refresh_regene_only();
+        }
+    }
+
+    fn sync_now_playing_track(&mut self) {
+        let cur = self.audio.current_track_id();
+        if cur != self.now_playing_track_id {
+            self.now_playing_track_id = cur;
+            self.now_playing_track =
+                cur.and_then(|id| self.db.get_track_by_id(id).ok().flatten());
+        }
+    }
+
+    fn render_now_playing_bottom_panel(&mut self, ctx: &egui::Context) {
+        let Some(track_id) = self.audio.current_track_id() else {
+            return;
+        };
+
+        let track_opt = self.now_playing_track.clone();
+        let display_name = match track_opt.as_ref() {
+            Some(t) => match (&t.artist, &t.title) {
+                (Some(a), Some(title)) if !a.trim().is_empty() && !title.trim().is_empty() => {
+                    format!("{} - {}", a.trim(), title.trim())
+                }
+                (_, Some(title)) if !title.trim().is_empty() => title.trim().to_string(),
+                _ => t.file_name.clone(),
+            },
+            None => self
+                .audio
+                .current_path()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("Playing Track")
+                .to_string(),
+        };
+
+        let is_paused = self.audio.is_paused();
+        let is_muted = self.audio.is_muted();
+        let needle_pct = self.audio.needle_drop_percent();
+        let in_current_set = self.playlist_state.draft_track_ids.contains(&track_id);
+        let active_set_name = self.playlist_state.active_name.clone();
+        let playlists_snapshot = self.playlists.clone();
+        let total_secs = self.audio.total_duration().as_secs_f64().max(0.1);
+        let mut pos_secs = self.audio.display_position_secs().clamp(0.0, total_secs);
+        let mut scrub_preview: Option<f64> = None;
+        let mut scrub_commit: Option<f64> = None;
+
+        let mut toggle_pause = false;
+        let mut stop_clicked = false;
+        let mut toggle_mute = false;
+        let mut seek_back_10 = false;
+        let mut seek_fwd_10 = false;
+        let mut seek_needle = false;
+        let mut add_to_set = false;
+        let mut add_to_playlist: Option<(i64, String)> = None;
+        let mut create_playlist_name: Option<String> = None;
+        let mut locate_in_library = false;
+        let mut edit_tags = false;
+
+        egui::TopBottomPanel::bottom("now_playing_bottom_panel")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(palette().bg_primary)
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0)),
+            )
+            .show(ctx, |ui| {
+                let avail_w = ui.available_width();
+                let max_title_w = (avail_w * 0.24).clamp(120.0, 280.0);
+                let single_w_id = egui::Id::new("now_playing_single_row_w");
+                let prev_single_w: Option<f32> = ui.data_mut(|d| d.get_temp(single_w_id));
+                let use_single_row = prev_single_w.is_none_or(|w| w <= avail_w - 4.0);
+
+                let card_frame_style = egui::Frame::none()
+                    .fill(bg_elevated())
+                    .stroke(egui::Stroke::new(1.0_f32, accent_cyan().gamma_multiply(0.65)))
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 6.0));
+
+                let mut render_card_contents = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+
+                    // 1. Transport controls & compact scrubber
+                    let pause_lbl = if is_paused { "▶" } else { "||" };
+                    if ui
+                        .small_button(RichText::new(pause_lbl).strong().color(accent_cyan()))
+                        .on_hover_text(if is_paused {
+                            "Resume playback"
+                        } else {
+                            "Pause playback"
+                        })
+                        .clicked()
+                    {
+                        toggle_pause = true;
+                    }
+                    if ui
+                        .small_button(RichText::new("■").color(accent_red()))
+                        .on_hover_text("Stop playback")
+                        .clicked()
+                    {
+                        stop_clicked = true;
+                    }
+                    let mute_lbl = if is_muted { "🔇" } else { "🔊" };
+                    if ui
+                        .small_button(mute_lbl)
+                        .on_hover_text("Toggle mute (M)")
+                        .clicked()
+                    {
+                        toggle_mute = true;
+                    }
+                    if ui
+                        .small_button("-10s")
+                        .on_hover_text("Skip back 10 seconds")
+                        .clicked()
+                    {
+                        seek_back_10 = true;
+                    }
+                    if ui
+                        .small_button(format!("{needle_pct}%"))
+                        .on_hover_text(format!("Jump to {needle_pct}% needle drop position"))
+                        .clicked()
+                    {
+                        seek_needle = true;
+                    }
+                    if ui
+                        .small_button("+10s")
+                        .on_hover_text("Skip forward 10 seconds")
+                        .clicked()
+                    {
+                        seek_fwd_10 = true;
+                    }
+
+                    ui.push_id("now_playing_bottom_scrubber", |ui| {
+                        ui.style_mut().spacing.slider_width = 135.0;
+                        let slider = ui.add(
+                            egui::Slider::new(&mut pos_secs, 0.0..=total_secs).show_value(false),
+                        );
+                        if slider.dragged() {
+                            scrub_preview = Some(pos_secs);
+                        } else if slider.drag_stopped() || slider.changed() {
+                            scrub_commit = Some(pos_secs);
+                        }
+                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {}",
+                            format_mm_ss(pos_secs),
+                            format_mm_ss(total_secs)
+                        ))
+                        .monospace()
+                        .size(11.5)
+                        .color(accent_cyan()),
+                    );
+                    if !is_paused {
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+
+                    ui.separator();
+
+                    // 2. Track Metadata Summary
+                    ui.label(
+                        RichText::new("Now Playing:")
+                            .size(11.5)
+                            .strong()
+                            .color(accent_emerald()),
+                    );
+                    let hover_full = track_opt
+                        .as_ref()
+                        .map(|t| format!("{display_name}\n{}", t.file_path))
+                        .unwrap_or_else(|| display_name.clone());
+                    let title_galley = ui.painter().layout_no_wrap(
+                        display_name.clone(),
+                        egui::FontId::proportional(12.5),
+                        text_primary(),
+                    );
+                    let bounded_w = title_galley.size().x.min(max_title_w).max(20.0);
+                    let title_resp = ui.allocate_ui_with_layout(
+                        egui::vec2(bounded_w, 18.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&display_name)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(text_primary()),
+                                )
+                                .truncate(),
+                            )
+                        },
+                    );
+                    let _ = title_resp.inner.on_hover_text(hover_full);
+
+                    if let Some(ref t) = track_opt {
+                        status_pill(ui, &t.genre, genre_color(&t.genre));
+                        if let Some(bpm) = t.bpm.filter(|b| b.is_finite() && *b > 0.0) {
+                            let bpm_str = if (bpm - bpm.round()).abs() < 0.05 {
+                                format!("{:.0} BPM", bpm.round())
+                            } else {
+                                format!("{bpm:.1} BPM")
+                            };
+                            status_pill(ui, &bpm_str, accent_amber());
+                        }
+                        if let Some(key) = t
+                            .musical_key
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            status_pill(ui, key, accent_purple());
+                        }
+                    }
+
+                    ui.separator();
+
+                    // 3. DJ Quick Actions
+                    let set_lbl = if in_current_set {
+                        format!("✓ In Set ({active_set_name})")
+                    } else {
+                        format!("+ Set ({active_set_name})")
+                    };
+                    let set_col = if in_current_set {
+                        accent_emerald()
+                    } else {
+                        accent_cyan()
+                    };
+                    if ui
+                        .small_button(RichText::new(set_lbl).strong().color(set_col))
+                        .on_hover_text("Add playing track to the active Set Builder draft (P)")
+                        .clicked()
+                    {
+                        add_to_set = true;
+                    }
+
+                    ui.menu_button(
+                        RichText::new("+ Playlist ▾").size(12.0).color(text_primary()),
+                        |ui| {
+                            if playlists_snapshot.is_empty() {
+                                ui.label(
+                                    RichText::new("No saved playlists yet")
+                                        .size(11.5)
+                                        .color(text_muted()),
+                                );
+                            } else {
+                                for pl in &playlists_snapshot {
+                                    if ui
+                                        .button(format!("{} ({})", pl.name, pl.track_count))
+                                        .clicked()
+                                    {
+                                        add_to_playlist = Some((pl.id, pl.name.clone()));
+                                        ui.close_menu();
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new("New playlist with this track:")
+                                    .size(11.0)
+                                    .color(text_muted()),
+                            );
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.now_playing_playlist_new_name,
+                                    )
+                                    .hint_text("Playlist name…")
+                                    .desired_width(130.0),
+                                );
+                                let trimmed = self.now_playing_playlist_new_name.trim().to_string();
+                                let enter_create = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    && !trimmed.is_empty();
+                                if (ui.small_button("Create").clicked() || enter_create)
+                                    && !trimmed.is_empty()
+                                {
+                                    create_playlist_name = Some(trimmed);
+                                    self.now_playing_playlist_new_name.clear();
+                                    ui.close_menu();
+                                }
+                            });
+                        },
+                    );
+
+                    if track_opt.is_some() {
+                        if ui
+                            .small_button("🔍")
+                            .on_hover_text("Show playing track in Library")
+                            .clicked()
+                        {
+                            locate_in_library = true;
+                        }
+                        if ui
+                            .small_button("🏷")
+                            .on_hover_text("Edit tags / genre for playing track")
+                            .clicked()
+                        {
+                            edit_tags = true;
+                        }
+                    }
+                };
+
+                if use_single_row {
+                    ui.horizontal(|ui| {
+                        if let Some(w) = prev_single_w {
+                            let pad_left = ((avail_w - w) * 0.5).max(0.0);
+                            if pad_left > 0.0 {
+                                ui.add_space(pad_left);
+                            }
+                        }
+                        let card_resp = card_frame_style.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                render_card_contents(ui);
+                            });
+                        });
+                        let measured_w = card_resp.response.rect.width();
+                        ui.data_mut(|d| d.insert_temp(single_w_id, measured_w));
+                        if prev_single_w.is_none_or(|p| (p - measured_w).abs() > 1.0) {
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                } else {
+                    card_frame_style.show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            render_card_contents(ui);
+                        });
+                    });
+                }
+            });
+
+        if let Some(secs) = scrub_preview {
+            self.audio.set_scrub_preview(secs);
+        }
+        if let Some(secs) = scrub_commit {
+            self.audio.commit_scrub(secs);
+        }
+        if toggle_pause {
+            self.audio.toggle_pause();
+        }
+        if stop_clicked {
+            self.audio.stop();
+        }
+        if toggle_mute {
+            self.audio.toggle_mute();
+        }
+        if seek_back_10 {
+            self.audio.seek_relative(-10.0);
+        }
+        if seek_fwd_10 {
+            self.audio.seek_relative(10.0);
+        }
+        if seek_needle {
+            self.audio.seek_fraction(needle_pct as f64 / 100.0);
+        }
+
+        if add_to_set {
+            let (added, _skipped) = self.playlist_state.add_tracks(&[track_id]);
+            let msg = if added > 0 {
+                format!("Added \"{display_name}\" -> \"{active_set_name}\"")
+            } else {
+                format!("Already in \"{active_set_name}\": {display_name}")
+            };
+            self.playlist_state.status_banner = Some(msg.clone());
+            self.last_summary_text = Some(msg);
+            self.refresh_playlists_only();
+        }
+        if let Some((pl_id, pl_name)) = add_to_playlist {
+            match self.db.append_tracks_to_playlist(pl_id, &[track_id]) {
+                Ok((added, _)) => {
+                    if self.playlist_state.active_playlist_id == Some(pl_id) && added > 0 {
+                        let was_dirty = self.playlist_state.dirty;
+                        self.playlist_state.add_tracks(&[track_id]);
+                        self.playlist_state.dirty = was_dirty;
+                    }
+                    let msg = if added > 0 {
+                        format!("Added \"{display_name}\" -> \"{pl_name}\"")
+                    } else {
+                        format!("Already in \"{pl_name}\": {display_name}")
+                    };
+                    self.last_summary_text = Some(msg);
+                    self.refresh_playlists_only();
+                }
+                Err(err) => {
+                    self.last_error = Some(format!(
+                        "Could not add to playlist \"{pl_name}\": {err}"
+                    ));
+                }
+            }
+        }
+        if let Some(pl_name) = create_playlist_name {
+            match self.db.create_playlist(&pl_name, &[track_id]) {
+                Ok(_) => {
+                    self.last_summary_text = Some(format!(
+                        "Created playlist \"{pl_name}\" with \"{display_name}\""
+                    ));
+                    self.refresh_playlists_only();
+                }
+                Err(err) => {
+                    self.last_error = Some(format!(
+                        "Could not create playlist \"{pl_name}\": {err}"
+                    ));
+                }
+            }
+        }
+        if locate_in_library {
+            if let Some(ref t) = track_opt {
+                self.library_state.search = t.file_name.clone();
+                self.library_state.filter = TrackFilter::All;
+                self.library_state.genre_filters.clear();
+                self.library_state.exclude_genre_filters = false;
+                self.active_tab = ActiveTab::Library;
+                self.refresh_tracks_only();
+            }
+        }
+        if edit_tags {
+            if let Some(t) = track_opt {
+                let ids = vec![t.id];
+                let list = vec![t];
+                open_tag_editor(&mut self.now_playing_tag_editor, &list, &ids);
+            }
         }
     }
 
@@ -2285,6 +2733,19 @@ impl eframe::App for MuzJetterApp {
         if self.applied_theme != Some(self.config.theme) {
             apply_theme(ctx, self.config.theme);
             self.applied_theme = Some(self.config.theme);
+            self.applied_show_tooltips = None;
+        }
+        if self.applied_show_tooltips != Some(self.config.show_tooltips)
+            || self.applied_list_text_size != Some(self.config.list_text_size)
+        {
+            apply_ui_preferences(ctx, self.config.show_tooltips, self.config.list_text_size);
+            self.applied_show_tooltips = Some(self.config.show_tooltips);
+            self.applied_list_text_size = Some(self.config.list_text_size);
+        }
+        if self.applied_needle_drop_percent != Some(self.config.needle_drop_percent) {
+            self.audio
+                .set_needle_drop_percent(self.config.needle_drop_percent);
+            self.applied_needle_drop_percent = Some(self.config.needle_drop_percent);
         }
 
         self.tour_anchors.clear();
@@ -2331,6 +2792,7 @@ impl eframe::App for MuzJetterApp {
             self.last_error = Some(err);
         }
         self.pump_engine_events();
+        self.sync_now_playing_track();
 
         if let Some(exe_path) = self.pending_restart_exe.take() {
             self.audio.stop();
@@ -2348,6 +2810,8 @@ impl eframe::App for MuzJetterApp {
                     .send(EngineCommand::CheckForUpdates { manual: false });
             }
         }
+
+        self.render_now_playing_bottom_panel(ctx);
 
         let help_action =
             render_help_drawer(ctx, self.active_tab, &self.config, &mut self.help_state);
@@ -2927,12 +3391,16 @@ impl eframe::App for MuzJetterApp {
                 }
                 ActiveTab::ReGenre => {
                     let active_set_name = self.playlist_state.active_name.clone();
+                    let is_analyzing_audio = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::AnalyzingAudio));
                     let rg_scope = ui.scope(|ui| {
                         render_regene_tab(
                             ui,
                             &mut self.config,
                             self.regene_model_installed,
                             self.is_scanning || !self.tasks.is_empty(),
+                            is_analyzing_audio,
                             &self.regene_counts,
                             &self.regene_proposals,
                             &self.genres,
@@ -3065,6 +3533,18 @@ impl eframe::App for MuzJetterApp {
                 }
             }
         });
+
+        if render_shared_tag_editor_modal(
+            ctx,
+            &mut self.config,
+            &self.genres,
+            &mut self.now_playing_tag_editor,
+            &mut self.audio,
+            &self.engine,
+        ) {
+            self.engine
+                .send(EngineCommand::UpdateConfig(self.config.clone()));
+        }
 
         self.render_onnx_setup_modal(ctx);
         if !self.onnx_setup_modal_open {

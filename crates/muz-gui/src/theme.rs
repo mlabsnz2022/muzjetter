@@ -1,6 +1,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use egui::{
     Color32, FontId, Margin, RichText, Rounding, Stroke, TextStyle, TextWrapMode, Ui, Vec2,
@@ -310,6 +310,60 @@ pub const THEMES: [ThemePalette; 8] = [
 ];
 
 static ACTIVE_THEME_IDX: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_LIST_TEXT_SIZE_BITS: AtomicU32 = AtomicU32::new(13.0_f32.to_bits());
+
+pub fn set_list_text_size(size: f32) {
+    let clamped = if size.is_finite() {
+        size.clamp(10.0, 20.0)
+    } else {
+        13.0
+    };
+    ACTIVE_LIST_TEXT_SIZE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+pub fn list_text_size() -> f32 {
+    let v = f32::from_bits(ACTIVE_LIST_TEXT_SIZE_BITS.load(Ordering::Relaxed));
+    if v.is_finite() {
+        v.clamp(10.0, 20.0)
+    } else {
+        13.0
+    }
+}
+
+pub fn list_text_secondary_size() -> f32 {
+    (list_text_size() - 1.5).max(9.5)
+}
+
+pub fn list_header_height() -> f32 {
+    (list_text_size() + 11.0).max(24.0)
+}
+
+pub fn list_row_height(base: f32) -> f32 {
+    (list_text_size() * 1.9 + 4.0).max(base)
+}
+
+pub fn list_two_line_row_height(base: f32) -> f32 {
+    (list_text_size() + list_text_secondary_size() + 10.0).max(base)
+}
+
+pub fn apply_ui_preferences(ctx: &egui::Context, show_tooltips: bool, list_text_size: f32) {
+    set_list_text_size(list_text_size);
+    ctx.style_mut(|style| {
+        if show_tooltips {
+            style.interaction.tooltip_delay = 0.5;
+            style.interaction.tooltip_grace_time = 0.2;
+            style.interaction.show_tooltips_only_when_still = true;
+            style.explanation_tooltips = false;
+            style.url_in_tooltip = true;
+        } else {
+            style.interaction.tooltip_delay = 1_000_000.0;
+            style.interaction.tooltip_grace_time = 0.0;
+            style.interaction.show_tooltips_only_when_still = true;
+            style.explanation_tooltips = false;
+            style.url_in_tooltip = false;
+        }
+    });
+}
 
 pub fn palette_for(theme: AppTheme) -> &'static ThemePalette {
     &THEMES[theme.index() % THEMES.len()]
@@ -1130,5 +1184,26 @@ mod tests {
         assert!((cramped[1] - 200.0).abs() < 0.01);
         assert!((cramped[2] - 80.0).abs() < 0.01);
         assert!((cramped[3] - 140.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn list_text_size_clamping_and_row_heights_scale_safely() {
+        set_list_text_size(13.0);
+        assert_eq!(list_text_size(), 13.0);
+        assert_eq!(list_text_secondary_size(), 11.5);
+        assert_eq!(list_header_height(), 24.0);
+        assert!(list_row_height(28.0) >= 28.0);
+        assert!(list_two_line_row_height(30.0) >= 34.5);
+
+        set_list_text_size(25.0);
+        assert_eq!(list_text_size(), 20.0);
+        assert!(list_row_height(28.0) > 40.0);
+
+        set_list_text_size(4.0);
+        assert_eq!(list_text_size(), 10.0);
+        assert_eq!(list_text_secondary_size(), 9.5);
+
+        set_list_text_size(f32::NAN);
+        assert_eq!(list_text_size(), 13.0);
     }
 }

@@ -189,6 +189,7 @@ pub struct AudioPlayer {
     total_duration: Duration,
     is_paused: bool,
     muted: bool,
+    needle_drop_percent: u8,
     last_error: Option<String>,
 }
 
@@ -207,6 +208,7 @@ impl AudioPlayer {
             total_duration: Duration::from_secs(1),
             is_paused: false,
             muted: false,
+            needle_drop_percent: 25,
             last_error: None,
         }
     }
@@ -282,6 +284,14 @@ impl AudioPlayer {
         self.muted
     }
 
+    pub fn set_needle_drop_percent(&mut self, percent: u8) {
+        self.needle_drop_percent = percent.clamp(5, 80);
+    }
+
+    pub fn needle_drop_percent(&self) -> u8 {
+        self.needle_drop_percent
+    }
+
     pub fn toggle_track(&mut self, track_id: i64, path: &Path, fallback_duration_secs: Option<f64>) {
         if self.current_track_id == Some(track_id) {
             self.stop();
@@ -290,20 +300,21 @@ impl AudioPlayer {
         self.start_track(track_id, path, fallback_duration_secs);
     }
 
-    /// Always starts playback of `track_id`, optionally jumping to 25% ("needle-drop") for tracks > 20s.
+    /// Always starts playback of `track_id`, optionally jumping to the configured needle-drop percentage for tracks > 20s.
     pub fn play_track(
         &mut self,
         track_id: i64,
         path: &Path,
         fallback_duration_secs: Option<f64>,
-        needle_drop_25: bool,
+        needle_drop: bool,
     ) {
         self.start_track(track_id, path, fallback_duration_secs);
-        if needle_drop_25
+        if needle_drop
             && self.current_track_id == Some(track_id)
             && self.total_duration > Duration::from_secs(20)
         {
-            self.seek_fraction(0.25);
+            let frac = (self.needle_drop_percent.clamp(5, 80) as f64) / 100.0;
+            self.seek_fraction(frac);
         }
     }
 
@@ -552,7 +563,7 @@ impl AudioPlayer {
     }
 }
 
-fn format_mm_ss(secs: f64) -> String {
+pub fn format_mm_ss(secs: f64) -> String {
     let total = secs.max(0.0).round() as u64;
     let m = total / 60;
     let s = total % 60;
@@ -723,5 +734,17 @@ mod tests {
             src.next().unwrap();
         }
         assert_eq!(src.next().unwrap(), 10_000);
+    }
+
+    #[test]
+    fn audio_player_clamps_needle_drop_percent() {
+        let mut player = AudioPlayer::new(None, 0.85);
+        assert_eq!(player.needle_drop_percent(), 25);
+        player.set_needle_drop_percent(40);
+        assert_eq!(player.needle_drop_percent(), 40);
+        player.set_needle_drop_percent(1);
+        assert_eq!(player.needle_drop_percent(), 5);
+        player.set_needle_drop_percent(99);
+        assert_eq!(player.needle_drop_percent(), 80);
     }
 }

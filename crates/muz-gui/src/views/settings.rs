@@ -162,6 +162,76 @@ pub fn render_settings(
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
+                    RichText::new("Interface & Display")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    status_pill(
+                        ui,
+                        &format!("{:.1} pt", config.list_text_size),
+                        accent_cyan(),
+                    );
+                });
+            });
+            ui.separator();
+
+            if ui
+                .checkbox(&mut config.show_tooltips, "Show hover tooltips")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.label(
+                RichText::new(
+                    "Controls hover tooltips on buttons and controls across all tabs (Sound Map track dot labels remain visible).",
+                )
+                .size(11.5)
+                .color(text_muted()),
+            );
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("List text size (all tabs):");
+                for (lbl, size) in [
+                    ("Compact 11", 11.0_f32),
+                    ("Default 13", 13.0_f32),
+                    ("Large 15", 15.0_f32),
+                    ("XL 17", 17.0_f32),
+                ] {
+                    let selected = (config.list_text_size - size).abs() < 0.25;
+                    if ui.selectable_label(selected, lbl).clicked() {
+                        config.list_text_size = size;
+                        changed = true;
+                    }
+                }
+                if ui
+                    .add(
+                        egui::Slider::new(&mut config.list_text_size, 10.0..=20.0)
+                            .step_by(0.5)
+                            .suffix(" pt"),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "Preview ({:.1} pt):  DJ Artist - Track Title  |  Tech House  |  128.0 BPM  |  06:14",
+                    config.list_text_size
+                ))
+                .size(config.list_text_size)
+                .color(text_primary()),
+            );
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
                     RichText::new("Audio Playback")
                         .size(15.0)
                         .strong()
@@ -219,6 +289,32 @@ pub fn render_settings(
                     changed = true;
                 }
             });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Needle drop jump position:");
+                for pct in [15u8, 25, 33, 50] {
+                    let selected = config.needle_drop_percent == pct;
+                    if ui.selectable_label(selected, format!("{pct}%")).clicked() {
+                        config.needle_drop_percent = pct;
+                        audio.set_needle_drop_percent(pct);
+                        changed = true;
+                    }
+                }
+                if ui
+                    .add(egui::Slider::new(&mut config.needle_drop_percent, 5..=80).suffix("%"))
+                    .changed()
+                {
+                    audio.set_needle_drop_percent(config.needle_drop_percent);
+                    changed = true;
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Sets where needle-drop preview playback jumps on tracks over 20s across Library, Re-genre Lab, Sound Map, AI Detector, and the Now Playing bar.",
+                )
+                .size(11.5)
+                .color(text_muted()),
+            );
         });
 
         ui.add_space(8.0);

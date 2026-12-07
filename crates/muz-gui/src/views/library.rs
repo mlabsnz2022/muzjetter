@@ -11,11 +11,11 @@ use muz_core::{
 
 use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    adaptive_table_prepare, adaptive_table_record_widths, card_frame, format_bytes,
-    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, toolbar_wrapped,
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple, accent_red,
-    bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent, text_primary,
-    TableColumnSpec,
+    adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
+    card_frame, format_bytes, list_header_height, list_row_height, list_text_secondary_size,
+    list_text_size, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
+    text_muted, text_on_accent, text_primary, toolbar_wrapped, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -704,9 +704,15 @@ pub fn render_library(
                 {
                     outcome.config_changed = true;
                 }
+                let nd_pct = config.needle_drop_percent.clamp(5, 80);
                 if ui
-                    .checkbox(&mut config.needle_drop_preview, "Needle-drop 25%")
-                    .on_hover_text("Jump 25% into tracks (>20s) on keyboard playback to preview drops faster")
+                    .checkbox(
+                        &mut config.needle_drop_preview,
+                        format!("Needle-drop {nd_pct}%"),
+                    )
+                    .on_hover_text(format!(
+                        "Jump {nd_pct}% into tracks (>20s) on keyboard playback to preview drops faster"
+                    ))
                     .changed()
                 {
                     outcome.config_changed = true;
@@ -900,8 +906,12 @@ pub fn render_library(
             if let Some(scroll_idx) = state.pending_scroll_row.take() {
                 table = table.scroll_to_row(scroll_idx, None);
             }
+            let row_font = list_text_size();
+            let sub_font = list_text_secondary_size();
+            let header_h = list_header_height();
+            let row_h = list_row_height(28.0);
             table
-                .header(24.0, |mut header| {
+                .header(header_h, |mut header| {
                     header.col(|ui| {
                         let mut hdr_checked = all_selected;
                         let resp = ui.checkbox(&mut hdr_checked, "");
@@ -950,7 +960,7 @@ pub fn render_library(
                 })
                 .body(|body| {
                     actual_widths = body.widths().to_vec();
-                    body.rows(28.0, sorted_tracks.len(), |mut row| {
+                    body.rows(row_h, sorted_tracks.len(), |mut row| {
                         let t = sorted_tracks[row.index()];
                         let is_playing_row = audio.current_track_id() == Some(t.id);
                         row.set_selected(state.selection.is_highlighted(t.id));
@@ -973,10 +983,13 @@ pub fn render_library(
                             ui.horizontal(|ui| {
                                 let track_text = if is_playing_row {
                                     RichText::new(format!("🔊 {label}"))
+                                        .size(row_font)
                                         .strong()
                                         .color(accent_emerald())
                                 } else {
-                                    RichText::new(&label).color(text_primary())
+                                    RichText::new(&label)
+                                        .size(row_font)
+                                        .color(text_primary())
                                 };
 
                                 let resp = ui
@@ -1033,7 +1046,12 @@ pub fn render_library(
                                 LibraryColumn::Genre => {
                                     row.col(|ui| {
                                         let gcol = genre_color(&t.genre);
-                                        ui.label(RichText::new(&t.genre).strong().color(gcol));
+                                        ui.label(
+                                            RichText::new(&t.genre)
+                                                .size(row_font)
+                                                .strong()
+                                                .color(gcol),
+                                        );
                                     });
                                 }
                                 LibraryColumn::Bpm => {
@@ -1044,7 +1062,12 @@ pub fn render_library(
                                         } else {
                                             text_muted()
                                         };
-                                        ui.label(RichText::new(txt).monospace().color(color));
+                                        ui.label(
+                                            RichText::new(txt)
+                                                .size(row_font)
+                                                .monospace()
+                                                .color(color),
+                                        );
                                     });
                                 }
                                 LibraryColumn::Key => {
@@ -1058,7 +1081,12 @@ pub fn render_library(
                                             Some(k) => (k, accent_cyan()),
                                             None => ("-", text_muted()),
                                         };
-                                        ui.label(RichText::new(label).monospace().size(11.5).color(color));
+                                        ui.label(
+                                            RichText::new(label)
+                                                .monospace()
+                                                .size(sub_font)
+                                                .color(color),
+                                        );
                                     });
                                 }
                                 LibraryColumn::Duration => {
@@ -1069,7 +1097,12 @@ pub fn render_library(
                                         } else {
                                             text_muted()
                                         };
-                                        ui.label(RichText::new(txt).monospace().color(color));
+                                        ui.label(
+                                            RichText::new(txt)
+                                                .size(row_font)
+                                                .monospace()
+                                                .color(color),
+                                        );
                                     });
                                 }
                                 LibraryColumn::Format => {
@@ -1087,7 +1120,7 @@ pub fn render_library(
                                         ui.label(
                                             RichText::new(ext_upper)
                                                 .monospace()
-                                                .size(11.5)
+                                                .size(sub_font)
                                                 .color(color),
                                         );
                                     });
@@ -1103,7 +1136,9 @@ pub fn render_library(
                                             Some(a) => (a, text_primary()),
                                             None => ("-", text_muted()),
                                         };
-                                        ui.label(RichText::new(label).size(11.5).color(color));
+                                        ui.label(
+                                            RichText::new(label).size(sub_font).color(color),
+                                        );
                                     });
                                 }
                                 LibraryColumn::Comment => {
@@ -1117,8 +1152,10 @@ pub fn render_library(
                                             Some(c) => (c, text_primary()),
                                             None => ("-", text_muted()),
                                         };
-                                        ui.label(RichText::new(label).size(11.5).color(color))
-                                            .on_hover_text(cmt.unwrap_or(""));
+                                        ui.label(
+                                            RichText::new(label).size(sub_font).color(color),
+                                        )
+                                        .on_hover_text(cmt.unwrap_or(""));
                                     });
                                 }
                                 LibraryColumn::Folder => {
@@ -1129,22 +1166,27 @@ pub fn render_library(
                                         } else {
                                             text_primary()
                                         };
-                                        ui.label(RichText::new(folder_name).size(11.5).color(color))
-                                            .on_hover_text(&t.file_path);
+                                        ui.label(
+                                            RichText::new(folder_name).size(sub_font).color(color),
+                                        )
+                                        .on_hover_text(&t.file_path);
                                     });
                                 }
                                 LibraryColumn::Source => {
                                     row.col(|ui| {
                                         ui.label(
                                             RichText::new(&t.genre_source)
-                                                .size(11.5)
+                                                .size(sub_font)
                                                 .color(text_muted()),
                                         );
                                     });
                                 }
                                 LibraryColumn::Size => {
                                     row.col(|ui| {
-                                        ui.label(format_bytes(t.file_size));
+                                        ui.label(
+                                            RichText::new(format_bytes(t.file_size))
+                                                .size(row_font),
+                                        );
                                     });
                                 }
                                 LibraryColumn::DateAdded => {
@@ -1152,7 +1194,7 @@ pub fn render_library(
                                         ui.label(
                                             RichText::new(format_date_added(&t.processed_at))
                                                 .monospace()
-                                                .size(11.5)
+                                                .size(sub_font)
                                                 .color(text_muted()),
                                         )
                                         .on_hover_text(&t.processed_at);

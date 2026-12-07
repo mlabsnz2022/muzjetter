@@ -4,8 +4,9 @@ use egui::{Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{AmbiguousZipRecord, AppConfig, EngineCommand, EngineHandle, PendingZipRecord, ZipKind};
 
 use crate::theme::{
-    card_frame, format_bytes, responsive_split_bar, status_pill, tint_surface, accent_amber,
-    accent_cyan, accent_emerald, accent_purple, accent_red, bg_surface, text_muted, text_primary,
+    accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_surface, card_frame,
+    format_bytes, list_text_secondary_size, list_text_size, responsive_split_bar, status_pill,
+    text_muted, text_primary, tint_surface,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -73,7 +74,7 @@ pub fn render_zip_cleanup(
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(zip_name).strong().size(13.5));
+                            ui.label(RichText::new(zip_name).strong().size(list_text_size() + 0.5));
                             status_pill(ui, &format_bytes(az.zip_size), accent_cyan());
                             status_pill(
                                 ui,
@@ -86,12 +87,12 @@ pub fn render_zip_cleanup(
                         });
                         ui.label(
                             RichText::new(format!("Why flagged: {}", az.reason))
-                                .size(11.5)
+                                .size(list_text_secondary_size())
                                 .color(text_muted()),
                         );
                         ui.label(
                             RichText::new(format!("Path: {}", az.zip_path))
-                                .size(11.0)
+                                .size(list_text_secondary_size())
                                 .color(text_muted()),
                         );
                         ui.add_space(4.0);
@@ -345,10 +346,14 @@ pub fn render_zip_cleanup(
                             .iter()
                             .any(|d| d.starts_with("APPS\\"));
 
+                        let row_font = list_text_size();
+                        let sub_font = list_text_secondary_size();
                         let info_resp = ui
                             .vertical(|ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(zip_name).strong().size(14.0));
+                                    ui.label(
+                                        RichText::new(zip_name).strong().size(row_font + 1.0),
+                                    );
                                     if is_sample_pack {
                                         status_pill(ui, "Sample Pack", accent_purple());
                                     } else if is_app_pkg {
@@ -377,7 +382,7 @@ pub fn render_zip_cleanup(
 
                                 ui.label(
                                     RichText::new(format!("Source: {}", zip.zip_path))
-                                        .size(11.5)
+                                        .size(sub_font)
                                         .color(text_muted()),
                                 );
 
@@ -392,7 +397,7 @@ pub fn render_zip_cleanup(
                                             "{prefix_label} {}",
                                             zip.extracted_destinations.join(", ")
                                         ))
-                                        .size(11.5)
+                                        .size(sub_font)
                                         .color(accent_cyan()),
                                     );
                                 }
@@ -416,7 +421,7 @@ pub fn render_zip_cleanup(
                                             preview.join(", "),
                                             suffix
                                         ))
-                                        .size(11.5)
+                                        .size(sub_font)
                                         .color(accent_amber()),
                                     );
                                 }

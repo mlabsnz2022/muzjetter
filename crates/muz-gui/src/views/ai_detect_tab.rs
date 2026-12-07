@@ -10,10 +10,11 @@ use muz_core::{
 
 use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
-    adaptive_table_prepare, adaptive_table_record_widths, card_frame, format_bytes,
-    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, toolbar_wrapped,
-    accent_amber, accent_cyan, accent_emerald, accent_red, bg_elevated, border_subtle,
-    text_muted, text_primary, TableColumnSpec,
+    accent_amber, accent_cyan, accent_emerald, accent_red, adaptive_table_prepare,
+    adaptive_table_record_widths, bg_elevated, border_subtle, card_frame, format_bytes,
+    list_header_height, list_row_height, list_text_secondary_size, list_text_size,
+    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
+    text_primary, toolbar_wrapped, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -690,8 +691,12 @@ pub fn render_ai_detect_tab(
                 if let Some(scroll_idx) = state.pending_scroll_row.take() {
                     table = table.scroll_to_row(scroll_idx, None);
                 }
+                let row_font = list_text_size();
+                let sub_font = list_text_secondary_size();
+                let header_h = list_header_height();
+                let row_h = list_row_height(30.0);
                 table
-            .header(24.0, |mut header| {
+            .header(header_h, |mut header| {
                 header.col(|ui| {
                     let mut hdr_checked = all_selected;
                     if ui.checkbox(&mut hdr_checked, "").changed() {
@@ -728,7 +733,7 @@ pub fn render_ai_detect_tab(
             })
             .body(|body| {
                 actual_widths = body.widths().to_vec();
-                body.rows(30.0, sorted_rows.len(), |mut row| {
+                body.rows(row_h, sorted_rows.len(), |mut row| {
                     let r = sorted_rows[row.index()];
                     let is_playing_row = audio.current_track_id() == Some(r.track_id);
                     row.set_selected(state.selection.is_highlighted(r.track_id));
@@ -752,10 +757,11 @@ pub fn render_ai_detect_tab(
                         ui.horizontal(|ui| {
                             let track_text = if is_playing_row {
                                 RichText::new(format!("🔊 {label}"))
+                                    .size(row_font)
                                     .strong()
                                     .color(accent_emerald())
                             } else {
-                                RichText::new(&label).color(text_primary())
+                                RichText::new(&label).size(row_font).color(text_primary())
                             };
                             let resp = ui
                                 .add(egui::Label::new(track_text).sense(egui::Sense::click()))
@@ -827,7 +833,12 @@ pub fn render_ai_detect_tab(
                         } else {
                             accent_cyan()
                         };
-                        ui.label(RichText::new(&r.genre).strong().color(col));
+                        ui.label(
+                            RichText::new(&r.genre)
+                                .size(row_font)
+                                .strong()
+                                .color(col),
+                        );
                     });
 
                     row.col(|ui| {
@@ -854,8 +865,12 @@ pub fn render_ai_detect_tab(
                     });
 
                     row.col(|ui| {
-                        ui.label(RichText::new(&r.evidence).size(11.0).color(text_muted()))
-                            .on_hover_text(&r.evidence);
+                        ui.label(
+                            RichText::new(&r.evidence)
+                                .size(sub_font)
+                                .color(text_muted()),
+                        )
+                        .on_hover_text(&r.evidence);
                     });
 
                     row.col(|ui| {

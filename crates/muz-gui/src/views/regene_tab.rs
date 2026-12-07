@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -12,12 +13,22 @@ use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple,
     adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
-    card_frame, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
-    text_muted, text_primary, toolbar_wrapped, TableColumnSpec,
+    card_frame, list_header_height, list_text_secondary_size, list_text_size,
+    list_two_line_row_height, prominent_search_bar, responsive_split_bar, status_pill,
+    styled_tab_button, text_muted, text_primary, toolbar_wrapped, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::library::{render_shared_tag_editor_modal, TagEditorState};
 use crate::views::selection::MultiSelectState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReGenreSortColumn {
+    Track,
+    CurrentGenre,
+    ProposedGenre,
+    Confidence,
+    Decision,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReGenreFilter {
@@ -62,6 +73,8 @@ pub struct ReGenreViewState {
     pub min_confidence: f32,
     pub force_reanalyze: bool,
     pub filter: ReGenreFilter,
+    pub sort_col: Option<ReGenreSortColumn>,
+    pub sort_asc: bool,
     pub search: String,
     pub focus_search_requested: bool,
     pub selection: MultiSelectState,
@@ -81,6 +94,8 @@ impl Default for ReGenreViewState {
             min_confidence: 0.30,
             force_reanalyze: false,
             filter: ReGenreFilter::Pending,
+            sort_col: None,
+            sort_asc: true,
             search: String::new(),
             focus_search_requested: false,
             selection: MultiSelectState::default(),
@@ -91,6 +106,182 @@ impl Default for ReGenreViewState {
             override_just_opened: false,
             context_menu: None,
             tag_editor: None,
+        }
+    }
+}
+
+fn regene_track_display_label(p: &ReGenreProposalRow) -> String {
+    match (&p.artist, &p.title) {
+        (Some(a), Some(title)) if !a.trim().is_empty() && !title.trim().is_empty() => {
+            format!("{} - {}", a.trim(), title.trim())
+        }
+        _ => p.file_name.clone(),
+    }
+}
+
+fn regene_proposed_sort_key(p: &ReGenreProposalRow) -> &str {
+    match &p.decision {
+        ReGenreDecision::Overridden(c) => c.as_str(),
+        _ => p.proposed_genre.as_str(),
+    }
+}
+
+fn regene_decision_rank(decision: &ReGenreDecision) -> (u8, &str) {
+    match decision {
+        ReGenreDecision::Pending => (0, ""),
+        ReGenreDecision::Approved => (1, ""),
+        ReGenreDecision::Overridden(custom) => (2, custom.as_str()),
+        ReGenreDecision::KeptOriginal => (3, ""),
+        ReGenreDecision::Applied => (4, ""),
+        ReGenreDecision::Matched => (5, ""),
+    }
+}
+
+fn compare_f32_nan_last(a: f32, b: f32, asc: bool) -> Ordering {
+    let valid_a = a.is_finite();
+    let valid_b = b.is_finite();
+    match (valid_a, valid_b) {
+        (true, true) => {
+            let o = a.total_cmp(&b);
+            if asc {
+                o
+            } else {
+                o.reverse()
+            }
+        }
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => Ordering::Equal,
+    }
+}
+
+pub fn compare_regene_proposals(
+    a: &ReGenreProposalRow,
+    b: &ReGenreProposalRow,
+    col: ReGenreSortColumn,
+    asc: bool,
+) -> Ordering {
+    let ord = match col {
+        ReGenreSortColumn::Track => {
+            let o = regene_track_display_label(a)
+                .to_lowercase()
+                .cmp(&regene_track_display_label(b).to_lowercase());
+            if asc {
+                o
+            } else {
+                o.reverse()
+            }
+        }
+        ReGenreSortColumn::CurrentGenre => {
+            let o = a
+                .current_genre
+                .to_lowercase()
+                .cmp(&b.current_genre.to_lowercase());
+            if asc {
+                o
+            } else {
+                o.reverse()
+            }
+        }
+        ReGenreSortColumn::ProposedGenre => {
+            let o = regene_proposed_sort_key(a)
+                .to_lowercase()
+                .cmp(&regene_proposed_sort_key(b).to_lowercase());
+            if asc {
+                o
+            } else {
+                o.reverse()
+            }
+        }
+        ReGenreSortColumn::Confidence => compare_f32_nan_last(a.confidence, b.confidence, asc),
+        ReGenreSortColumn::Decision => {
+            let (ra, ca) = regene_decision_rank(&a.decision);
+            let (rb, cb) = regene_decision_rank(&b.decision);
+            let o = ra.cmp(&rb).then_with(|| ca.to_lowercase().cmp(&cb.to_lowercase()));
+            if asc {
+                o
+            } else {
+                o.reverse()
+            }
+        }
+    };
+    ord.then_with(|| b.confidence.total_cmp(&a.confidence))
+        .then_with(|| b.id.cmp(&a.id))
+}
+
+fn render_regene_sort_header(
+    ui: &mut Ui,
+    state: &mut ReGenreViewState,
+    col: ReGenreSortColumn,
+    label: &str,
+) {
+    let is_active = state.sort_col == Some(col);
+    let text = if is_active {
+        let arrow = if state.sort_asc { " ▲" } else { " ▼" };
+        RichText::new(format!("{label}{arrow}"))
+            .strong()
+            .color(accent_cyan())
+    } else {
+        RichText::new(label).strong().color(text_primary())
+    };
+
+    let hover_tip = "Click to sort ascending/descending • Right-click to clear sort";
+    let lbl_resp = ui
+        .add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover_tip);
+
+    let mut toggle_sort = lbl_resp.clicked();
+    lbl_resp.context_menu(|ui| {
+        if ui.button("Sort Ascending").clicked() {
+            state.sort_col = Some(col);
+            state.sort_asc = true;
+            ui.close_menu();
+        }
+        if ui.button("Sort Descending").clicked() {
+            state.sort_col = Some(col);
+            state.sort_asc = false;
+            ui.close_menu();
+        }
+        if state.sort_col.is_some() && ui.button("Clear Sort").clicked() {
+            state.sort_col = None;
+            ui.close_menu();
+        }
+    });
+
+    let rem = ui.available_size();
+    if rem.x > 1.0 && rem.y > 1.0 {
+        let fill_resp = ui
+            .allocate_response(rem, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(hover_tip);
+        if fill_resp.clicked() {
+            toggle_sort = true;
+        }
+        fill_resp.context_menu(|ui| {
+            if ui.button("Sort Ascending").clicked() {
+                state.sort_col = Some(col);
+                state.sort_asc = true;
+                ui.close_menu();
+            }
+            if ui.button("Sort Descending").clicked() {
+                state.sort_col = Some(col);
+                state.sort_asc = false;
+                ui.close_menu();
+            }
+            if state.sort_col.is_some() && ui.button("Clear Sort").clicked() {
+                state.sort_col = None;
+                ui.close_menu();
+            }
+        });
+    }
+
+    if toggle_sort {
+        if state.sort_col == Some(col) {
+            state.sort_asc = !state.sort_asc;
+        } else {
+            state.sort_col = Some(col);
+            state.sort_asc = true;
         }
     }
 }
@@ -135,6 +326,7 @@ pub fn render_regene_tab(
     config: &mut AppConfig,
     model_installed: bool,
     is_busy: bool,
+    is_analyzing_audio: bool,
     counts: &ReGenreCounts,
     proposals: &[ReGenreProposalRow],
     library_genres: &[GenreCount],
@@ -338,14 +530,18 @@ pub fn render_regene_tab(
                 }
 
                 ui.add_enabled_ui(
-                    counts.approved > 0 && (in_place || config.output_dir.is_some()),
+                    !is_analyzing_audio
+                        && counts.approved > 0
+                        && (in_place || config.output_dir.is_some()),
                     |ui| {
                         let apply_lbl = if in_place {
                             format!("✓ Write Approved Tags In-Place ({})", counts.approved)
                         } else {
                             format!("✓ Apply Approved Changes ({})", counts.approved)
                         };
-                        let apply_tip = if in_place {
+                        let apply_tip = if is_analyzing_audio {
+                            "Wait for audio analysis to finish before applying tag writes/file moves"
+                        } else if in_place {
                             "Writes approved genre tags directly into your audio files without moving or renaming any files"
                         } else {
                             "Rewrites embedded audio genre tags and moves approved tracks to their new genre folders"
@@ -405,9 +601,12 @@ pub fn render_regene_tab(
             {
                 outcome.config_changed = true;
             }
+            let nd_pct = config.needle_drop_percent.clamp(5, 80);
             if ui
-                .checkbox(&mut config.needle_drop_preview, "25% Drop")
-                .on_hover_text("Start previews 25% into tracks > 20s instead of from the intro")
+                .checkbox(&mut config.needle_drop_preview, format!("{nd_pct}% Drop"))
+                .on_hover_text(format!(
+                    "Start previews {nd_pct}% into tracks > 20s instead of from the intro"
+                ))
                 .changed()
             {
                 outcome.config_changed = true;
@@ -425,7 +624,7 @@ pub fn render_regene_tab(
     ui.add_space(6.0);
 
     let search_needle = state.search.trim().to_ascii_lowercase();
-    let filtered_proposals: Vec<&ReGenreProposalRow> = proposals
+    let mut filtered_proposals: Vec<&ReGenreProposalRow> = proposals
         .iter()
         .filter(|p| {
             if search_needle.is_empty() {
@@ -445,6 +644,11 @@ pub fn render_regene_tab(
                     .any(|r| r.genre.to_ascii_lowercase().contains(&search_needle))
         })
         .collect();
+
+    if let Some(sc) = state.sort_col {
+        let asc = state.sort_asc;
+        filtered_proposals.sort_by(|a, b| compare_regene_proposals(a, b, sc, asc));
+    }
 
     let visible_track_ids: Vec<i64> = filtered_proposals.iter().map(|p| p.track_id).collect();
     state.selection.retain_visible(&visible_track_ids);
@@ -752,8 +956,13 @@ pub fn render_regene_tab(
                     if let Some(scroll_idx) = state.pending_scroll_row.take() {
                         table = table.scroll_to_row(scroll_idx, None);
                     }
+                    let row_font = list_text_size();
+                    let sub_font = list_text_secondary_size();
+                    let header_h = list_header_height();
+                    let row_h = list_two_line_row_height(30.0);
+
                     table
-                        .header(24.0, |mut header| {
+                        .header(header_h, |mut header| {
                             header.col(|ui| {
                                 let mut hdr_checked = all_selected;
                                 let resp = ui.checkbox(&mut hdr_checked, "");
@@ -766,24 +975,49 @@ pub fn render_regene_tab(
                                 }
                             });
                             header.col(|ui| {
-                                ui.strong("Track (click to play / stop)");
+                                render_regene_sort_header(
+                                    ui,
+                                    state,
+                                    ReGenreSortColumn::Track,
+                                    "Track (click to play / stop)",
+                                );
                             });
                             header.col(|ui| {
-                                ui.strong("Current Genre");
+                                render_regene_sort_header(
+                                    ui,
+                                    state,
+                                    ReGenreSortColumn::CurrentGenre,
+                                    "Current Genre",
+                                );
                             });
                             header.col(|ui| {
-                                ui.strong("Proposed Genre & Runner-ups");
+                                render_regene_sort_header(
+                                    ui,
+                                    state,
+                                    ReGenreSortColumn::ProposedGenre,
+                                    "Proposed Genre & Runner-ups",
+                                );
                             });
                             header.col(|ui| {
-                                ui.strong("Confidence");
+                                render_regene_sort_header(
+                                    ui,
+                                    state,
+                                    ReGenreSortColumn::Confidence,
+                                    "Confidence",
+                                );
                             });
                             header.col(|ui| {
-                                ui.strong("Decision");
+                                render_regene_sort_header(
+                                    ui,
+                                    state,
+                                    ReGenreSortColumn::Decision,
+                                    "Decision",
+                                );
                             });
                         })
                         .body(|body| {
                             actual_widths = body.widths().to_vec();
-                            body.rows(30.0, filtered_proposals.len(), |mut row| {
+                            body.rows(row_h, filtered_proposals.len(), |mut row| {
                                 let row_idx = row.index();
                                 let p = filtered_proposals[row_idx];
                                 let is_playing_row = audio.current_track_id() == Some(p.track_id);
@@ -803,18 +1037,18 @@ pub fn render_regene_tab(
                                 });
 
                                 row.col(|ui| {
-                                    let label = match (&p.artist, &p.title) {
-                                        (Some(a), Some(title)) => format!("{a} - {title}"),
-                                        _ => p.file_name.clone(),
-                                    };
+                                    let label = regene_track_display_label(p);
 
                                     ui.horizontal(|ui| {
                                         let track_text = if is_playing_row {
                                             RichText::new(format!("🔊 {label}"))
+                                                .size(row_font)
                                                 .strong()
                                                 .color(accent_emerald())
                                         } else {
-                                            RichText::new(&label).color(text_primary())
+                                            RichText::new(&label)
+                                                .size(row_font)
+                                                .color(text_primary())
                                         };
 
                                         let resp = ui
@@ -837,11 +1071,16 @@ pub fn render_regene_tab(
                                                 ctrl_down,
                                             );
                                             if !shift_down && !ctrl_down {
-                                                audio.toggle_track(
-                                                    p.track_id,
-                                                    Path::new(&p.file_path),
-                                                    p.duration_secs,
-                                                );
+                                                if is_playing_row {
+                                                    audio.stop();
+                                                } else {
+                                                    audio.play_track(
+                                                        p.track_id,
+                                                        Path::new(&p.file_path),
+                                                        p.duration_secs,
+                                                        config.needle_drop_preview,
+                                                    );
+                                                }
                                             }
                                         }
                                         if resp.secondary_clicked() {
@@ -868,7 +1107,11 @@ pub fn render_regene_tab(
                                     } else {
                                         text_muted()
                                     };
-                                    ui.label(RichText::new(&p.current_genre).color(color));
+                                    ui.label(
+                                        RichText::new(&p.current_genre)
+                                            .size(row_font)
+                                            .color(color),
+                                    );
                                 });
 
                                 row.col(|ui| {
@@ -894,13 +1137,14 @@ pub fn render_regene_tab(
                                     ui.vertical(|ui| {
                                         ui.label(
                                             RichText::new(target_label)
+                                                .size(row_font)
                                                 .strong()
                                                 .color(accent_purple()),
                                         );
                                         if !runner_text.is_empty() {
                                             ui.label(
                                                 RichText::new(runner_text)
-                                                    .size(10.5)
+                                                    .size(sub_font)
                                                     .color(text_muted()),
                                             );
                                         }
@@ -1046,10 +1290,7 @@ pub fn render_regene_tab(
                     .map(|pr| pr.id)
                     .collect();
 
-                let primary_label = match (&primary.artist, &primary.title) {
-                    (Some(a), Some(title)) => format!("{a} - {title}"),
-                    _ => primary.file_name.clone(),
-                };
+                let primary_label = regene_track_display_label(primary);
                 let primary_proposed_genre = match &primary.decision {
                     ReGenreDecision::Overridden(c) => c.clone(),
                     _ => primary.proposed_genre.clone(),
@@ -1605,4 +1846,96 @@ fn render_regene_shortcuts_window(ctx: &egui::Context, state: &mut ReGenreViewSt
                 });
         });
     state.show_shortcuts_help = keep_open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stub_row(
+        id: i64,
+        artist: &str,
+        title: &str,
+        current: &str,
+        proposed: &str,
+        confidence: f32,
+        decision: ReGenreDecision,
+    ) -> ReGenreProposalRow {
+        ReGenreProposalRow {
+            id,
+            track_id: id,
+            file_path: format!("C:\\music\\track_{id}.mp3"),
+            file_name: format!("track_{id}.mp3"),
+            artist: Some(artist.to_string()),
+            title: Some(title.to_string()),
+            duration_secs: Some(240.0),
+            file_size: 10_000,
+            current_genre: current.to_string(),
+            proposed_genre: proposed.to_string(),
+            confidence,
+            runner_ups: Vec::new(),
+            analyzer_model: "EffNet".to_string(),
+            decision,
+            created_at: "2026-12-07T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn regene_column_sorting_orders_all_columns_asc_and_desc() {
+        let a = stub_row(
+            1,
+            "Zeta",
+            "Alpha",
+            "Techno",
+            "House",
+            0.55,
+            ReGenreDecision::Approved,
+        );
+        let b = stub_row(
+            2,
+            "Alpha",
+            "Beta",
+            "Ambient",
+            "Trance",
+            0.85,
+            ReGenreDecision::Pending,
+        );
+        let c = stub_row(
+            3,
+            "Mid",
+            "Gamma",
+            "House",
+            "Breakbeat",
+            0.70,
+            ReGenreDecision::KeptOriginal,
+        );
+        let mut list = [&a, &b, &c];
+
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Track, true));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 3, 1]);
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Track, false));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 3, 2]);
+
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::CurrentGenre, true));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 3, 1]);
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::CurrentGenre, false));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 3, 2]);
+
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::ProposedGenre, true));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 1, 2]);
+        list.sort_by(|x, y| {
+            compare_regene_proposals(x, y, ReGenreSortColumn::ProposedGenre, false)
+        });
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 1, 3]);
+
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Confidence, true));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 3, 2]);
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Confidence, false));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 3, 1]);
+
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Decision, true));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 1, 3]);
+        list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Decision, false));
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 1, 2]);
+    }
 }

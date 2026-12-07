@@ -12,9 +12,9 @@ use muz_core::{
 use crate::audio::{render_inline_scrubber, AudioPlayer};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
-    accent_red, bg_elevated, bg_surface, border_subtle, palette, prominent_search_bar,
-    responsive_split_bar, status_pill, text_muted, text_on_accent, text_primary, tint_surface,
-    toolbar_wrapped,
+    accent_red, bg_elevated, bg_surface, border_subtle, list_text_secondary_size,
+    list_text_size, palette, prominent_search_bar, responsive_split_bar, status_pill, text_muted,
+    text_on_accent, text_primary, tint_surface, toolbar_wrapped,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -598,8 +598,25 @@ pub fn render_sonic_map(
                 }
 
                 ui.separator();
+                let nd_pct = config.needle_drop_percent.clamp(5, 80);
                 ui.checkbox(&mut state.hover_audition, "Hover Audition")
-                    .on_hover_text("Automatically needle-drop preview tracks as you glide over dots");
+                    .on_hover_text(if config.sonic_map_needle_drop {
+                        format!(
+                            "Automatically preview tracks at {nd_pct}% into the track as you glide over dots"
+                        )
+                    } else {
+                        "Automatically preview tracks from the start as you glide over dots"
+                            .to_string()
+                    });
+                if ui
+                    .checkbox(&mut config.sonic_map_needle_drop, format!("{nd_pct}% Drop"))
+                    .on_hover_text(format!(
+                        "Jump to {nd_pct}% into tracks > 20s when previewing on Sound Map (independent from Library; % set in Settings)"
+                    ))
+                    .changed()
+                {
+                    outcome.config_changed = true;
+                }
                 if state.lens == MapLens::SonicGalaxy {
                     ui.checkbox(&mut state.show_genre_labels, "Genre Labels");
                 }
@@ -787,7 +804,7 @@ pub fn render_sonic_map(
                     pt.track_id,
                     Path::new(&pt.file_path),
                     pt.duration_secs,
-                    true,
+                    config.sonic_map_needle_drop,
                 );
             }
         }
@@ -1044,7 +1061,7 @@ pub fn render_sonic_map(
                         None
                     };
 
-                    // Click dot -> Focus + needle-drop play; Click empty -> clear focus
+                    // Click dot -> Focus + play; Click empty -> clear focus
                     if !modal_open && response.clicked() && !state.lasso_active {
                         if let Some(h_idx) = hovered_idx {
                             let pt = &points[h_idx];
@@ -1053,7 +1070,7 @@ pub fn render_sonic_map(
                                 pt.track_id,
                                 Path::new(&pt.file_path),
                                 pt.duration_secs,
-                                true,
+                                config.sonic_map_needle_drop,
                             );
                         } else {
                             state.focused_track_id = None;
@@ -1087,7 +1104,7 @@ pub fn render_sonic_map(
                                                 pt.track_id,
                                                 Path::new(&pt.file_path),
                                                 pt.duration_secs,
-                                                true,
+                                                config.sonic_map_needle_drop,
                                             );
                                         }
                                     } else {
@@ -1664,13 +1681,18 @@ pub fn render_sonic_map(
                                     }
                                     ui.add_space(6.0);
                                     let mut pending_lasso_menu: Option<(usize, Pos2)> = None;
+                                    let row_font = list_text_size();
                                     for &tid in state.lasso_selected_ids.iter().take(40) {
                                         if let Some(&p_idx) = id_to_idx.get(&tid) {
                                             let pt = &points[p_idx];
                                             ui.horizontal(|ui| {
                                                 let lbl_resp = ui.selectable_label(
                                                     false,
-                                                    truncate_label(&display_title(pt), 26),
+                                                    RichText::new(truncate_label(
+                                                        &display_title(pt),
+                                                        26,
+                                                    ))
+                                                    .size(row_font),
                                                 );
                                                 if lbl_resp.clicked() {
                                                     state.focused_track_id = Some(pt.track_id);
@@ -1678,7 +1700,7 @@ pub fn render_sonic_map(
                                                         pt.track_id,
                                                         Path::new(&pt.file_path),
                                                         pt.duration_secs,
-                                                        true,
+                                                        config.sonic_map_needle_drop,
                                                     );
                                                 }
                                                 if lbl_resp.secondary_clicked() {
@@ -1720,8 +1742,15 @@ pub fn render_sonic_map(
 
                                     let is_cur = audio.current_track_id() == Some(pt.track_id);
                                     let mut open_focus_menu_at: Option<Pos2> = None;
+                                    let nd_pct = config.needle_drop_percent.clamp(5, 80);
                                     ui.horizontal_wrapped(|ui| {
-                                        let play_lbl = if is_cur { "Stop" } else { "Play (25% Drop)" };
+                                        let play_lbl = if is_cur {
+                                            "Stop".to_string()
+                                        } else if config.sonic_map_needle_drop {
+                                            format!("Play ({nd_pct}% Drop)")
+                                        } else {
+                                            "Play".to_string()
+                                        };
                                         if ui.button(play_lbl).clicked() {
                                             if is_cur {
                                                 audio.toggle_track(
@@ -1734,7 +1763,7 @@ pub fn render_sonic_map(
                                                     pt.track_id,
                                                     Path::new(&pt.file_path),
                                                     pt.duration_secs,
-                                                    true,
+                                                    config.sonic_map_needle_drop,
                                                 );
                                             }
                                         }
@@ -1801,19 +1830,25 @@ pub fn render_sonic_map(
                                     ui.add_space(4.0);
 
                                     let mut pending_nb_menu: Option<(usize, Pos2)> = None;
+                                    let row_font = list_text_size();
+                                    let sub_font = list_text_secondary_size();
                                     for &(n_idx, sim) in &state.cached_neighbors {
                                         let nb = &points[n_idx];
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(format!("{:.0}%", sim * 100.0))
-                                                    .size(11.0)
+                                                    .size(sub_font)
                                                     .strong()
                                                     .color(accent_cyan()),
                                             );
                                             let row_resp = ui
                                                 .selectable_label(
                                                     false,
-                                                    truncate_label(&display_title(nb), 22),
+                                                    RichText::new(truncate_label(
+                                                        &display_title(nb),
+                                                        22,
+                                                    ))
+                                                    .size(row_font),
                                                 )
                                                 .on_hover_text(format!(
                                                     "{}\nGenre: {} | BPM: {} | Key: {}\n(Right-click for track actions)",
@@ -1830,7 +1865,7 @@ pub fn render_sonic_map(
                                                     nb.track_id,
                                                     Path::new(&nb.file_path),
                                                     nb.duration_secs,
-                                                    true,
+                                                    config.sonic_map_needle_drop,
                                                 );
                                             }
                                             if row_resp.secondary_clicked() {
@@ -2277,10 +2312,13 @@ fn render_sonic_context_menu(
                     }
 
                     let is_playing = audio.current_track_id() == Some(menu.primary_track_id);
+                    let nd_pct = config.needle_drop_percent.clamp(5, 80);
                     let play_lbl = if is_playing {
-                        "Stop Preview"
+                        "Stop Preview".to_string()
+                    } else if config.sonic_map_needle_drop {
+                        format!("Play Preview ({nd_pct}% Drop)")
                     } else {
-                        "Play Preview (25% Drop)"
+                        "Play Preview".to_string()
                     };
                     if ui.selectable_label(false, play_lbl).clicked() {
                         if is_playing {
@@ -2290,7 +2328,7 @@ fn render_sonic_context_menu(
                                 menu.primary_track_id,
                                 Path::new(&menu.primary_path),
                                 menu.primary_duration,
-                                true,
+                                config.sonic_map_needle_drop,
                             );
                         }
                         close_menu = true;

@@ -9,8 +9,9 @@ use muz_core::{
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, format_bytes, status_pill, tint_surface, accent_amber, accent_cyan, accent_emerald,
-    accent_red, bg_elevated, border_subtle, text_muted, text_primary,
+    accent_amber, accent_cyan, accent_emerald, accent_red, bg_elevated, border_subtle, card_frame,
+    format_bytes, list_text_secondary_size, list_text_size, status_pill, text_muted,
+    text_primary, tint_surface,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -512,6 +513,8 @@ pub fn render_playlist_panel(
                 .id_salt("playlist_draft_tracks_scroll")
                 .max_height(list_height)
                 .show(ui, |ui| {
+                    let row_font = list_text_size();
+                    let sub_font = list_text_secondary_size();
                     let count = draft_tracks.len();
                     let pad_width = if count >= 100 { 3 } else { 2 };
                     let mut prev_bpm: Option<f64> = None;
@@ -524,7 +527,7 @@ pub fn render_playlist_panel(
                                 let sign = if delta > 0.0 { "+" } else { "" };
                                 ui.label(
                                     RichText::new(format!("  ⚠ BPM jump {sign}{delta:.0}"))
-                                        .size(10.5)
+                                        .size(sub_font)
                                         .color(accent_amber()),
                                 );
                             }
@@ -549,7 +552,7 @@ pub fn render_playlist_panel(
                                     ui.label(
                                         RichText::new(format!("{:0width$}", idx + 1, width = pad_width))
                                             .monospace()
-                                            .size(11.5)
+                                            .size(sub_font)
                                             .color(accent_cyan()),
                                     );
 
@@ -557,11 +560,11 @@ pub fn render_playlist_panel(
                                     let title_rt = if is_playing {
                                         RichText::new(format!("🔊 {title_str}"))
                                             .strong()
-                                            .size(12.0)
+                                            .size(row_font)
                                             .color(accent_emerald())
                                     } else {
                                         RichText::new(title_str)
-                                            .size(12.0)
+                                            .size(row_font)
                                             .color(text_primary())
                                     };
                                     let play_resp = ui
@@ -619,7 +622,12 @@ pub fn render_playlist_panel(
                                 ui.horizontal(|ui| {
                                     ui.add_space(22.0);
                                     let gcol = genre_color(&t.genre);
-                                    ui.label(RichText::new(&t.genre).size(10.5).strong().color(gcol));
+                                    ui.label(
+                                        RichText::new(&t.genre)
+                                            .size(sub_font)
+                                            .strong()
+                                            .color(gcol),
+                                    );
                                     if let Some(bpm) = t.bpm {
                                         let bpm_str = if (bpm - bpm.round()).abs() < 0.05 {
                                             format!("{:.0} BPM", bpm.round())
@@ -629,7 +637,7 @@ pub fn render_playlist_panel(
                                         ui.label(
                                             RichText::new(bpm_str)
                                                 .monospace()
-                                                .size(10.5)
+                                                .size(sub_font)
                                                 .color(text_muted()),
                                         );
                                     }
@@ -637,7 +645,7 @@ pub fn render_playlist_panel(
                                         ui.label(
                                             RichText::new(format_duration_compact(dur))
                                                 .monospace()
-                                                .size(10.5)
+                                                .size(sub_font)
                                                 .color(text_muted()),
                                         );
                                     }

@@ -8,9 +8,10 @@ use muz_core::{
 };
 
 use crate::theme::{
-    card_frame, format_bytes, prominent_search_bar, responsive_split_bar, status_pill,
     accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_elevated,
-    border_subtle, text_muted, text_on_accent, text_primary,
+    border_subtle, card_frame, format_bytes, list_text_secondary_size, list_text_size,
+    prominent_search_bar, responsive_split_bar, status_pill, text_muted, text_on_accent,
+    text_primary,
 };
 use crate::views::genre_ui::group_genres_by_family;
 
@@ -660,20 +661,22 @@ fn render_activity_log_card(
                         .get(11..19)
                         .unwrap_or(&item.timestamp);
 
+                    let row_font = list_text_size();
+                    let sub_font = list_text_secondary_size();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(short_ts)
                                 .monospace()
-                                .size(11.0)
+                                .size(sub_font)
                                 .color(text_muted()),
                         );
                         ui.label(
                             RichText::new(format!("[{}]", item.action))
-                                .size(11.0)
+                                .size(sub_font)
                                 .strong()
                                 .color(color),
                         );
-                        ui.label(RichText::new(&item.message).size(12.0));
+                        ui.label(RichText::new(&item.message).size(row_font));
                     });
                 }
                 if shown == 0 {
@@ -713,7 +716,10 @@ fn render_genre_row(
 ) {
     ui.horizontal(|ui| {
         let lbl_resp = ui
-            .selectable_label(false, RichText::new(&g.genre).strong())
+            .selectable_label(
+                false,
+                RichText::new(&g.genre).size(list_text_size()).strong(),
+            )
             .on_hover_text("Click to filter Library • Right-click for actions");
         if lbl_resp.clicked() {
             *action = DashboardAction::OpenGenresInLibrary(vec![g.genre.clone()]);

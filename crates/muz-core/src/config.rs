@@ -140,6 +140,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_list_text_size() -> f32 {
+    13.0
+}
+
+fn default_needle_drop_percent() -> u8 {
+    25
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AmbiguousZipPolicy {
     #[default]
@@ -304,6 +312,10 @@ pub struct AppConfig {
     pub group_genres_by_family: bool,
     pub auto_play_on_nav: bool,
     pub needle_drop_preview: bool,
+    #[serde(default = "default_true")]
+    pub sonic_map_needle_drop: bool,
+    #[serde(default = "default_needle_drop_percent")]
+    pub needle_drop_percent: u8,
     pub recent_assigned_genres: Vec<String>,
     #[serde(default = "default_library_visible_columns")]
     pub library_visible_columns: Vec<LibraryColumn>,
@@ -315,6 +327,10 @@ pub struct AppConfig {
     pub playlist_last_export_dir: Option<PathBuf>,
     #[serde(default)]
     pub theme: AppTheme,
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
+    #[serde(default = "default_list_text_size")]
+    pub list_text_size: f32,
     pub genre_aliases: BTreeMap<String, String>,
 }
 
@@ -355,6 +371,8 @@ impl Default for AppConfig {
             group_genres_by_family: false,
             auto_play_on_nav: false,
             needle_drop_preview: false,
+            sonic_map_needle_drop: true,
+            needle_drop_percent: default_needle_drop_percent(),
             recent_assigned_genres: Vec::new(),
             library_visible_columns: default_library_visible_columns(),
             playlist_panel_open: false,
@@ -362,6 +380,8 @@ impl Default for AppConfig {
             playlist_export_write_m3u8: true,
             playlist_last_export_dir: None,
             theme: AppTheme::default(),
+            show_tooltips: true,
+            list_text_size: default_list_text_size(),
             genre_aliases: default_genre_aliases(),
         }
     }
@@ -686,6 +706,12 @@ impl AppConfig {
         if cfg.low_disk_warn_gb < cfg.low_disk_critical_gb {
             cfg.low_disk_warn_gb = cfg.low_disk_critical_gb + 1.0;
         }
+        if !cfg.list_text_size.is_finite() {
+            cfg.list_text_size = default_list_text_size();
+        } else {
+            cfg.list_text_size = cfg.list_text_size.clamp(10.0, 20.0);
+        }
+        cfg.needle_drop_percent = cfg.needle_drop_percent.clamp(5, 80);
         Ok(cfg)
     }
 
@@ -840,5 +866,30 @@ mod tests {
         assert!(parsed.check_updates_on_startup);
         assert!(parsed.skipped_update_version.is_none());
         assert_eq!(parsed.theme, AppTheme::StudioMidnight);
+        assert!(parsed.show_tooltips);
+        assert_eq!(parsed.list_text_size, 13.0);
+        assert!(parsed.sonic_map_needle_drop);
+        assert_eq!(parsed.needle_drop_percent, 25);
+    }
+
+    #[test]
+    fn ui_and_needle_drop_config_defaults_and_legacy_toml_deserialize() {
+        let def = AppConfig::default();
+        assert!(def.show_tooltips);
+        assert_eq!(def.list_text_size, 13.0);
+        assert!(def.sonic_map_needle_drop);
+        assert_eq!(def.needle_drop_percent, 25);
+
+        let custom_toml = r#"
+            show_tooltips = false
+            list_text_size = 16.5
+            sonic_map_needle_drop = false
+            needle_drop_percent = 40
+        "#;
+        let parsed: AppConfig = toml::from_str(custom_toml).unwrap();
+        assert!(!parsed.show_tooltips);
+        assert_eq!(parsed.list_text_size, 16.5);
+        assert!(!parsed.sonic_map_needle_drop);
+        assert_eq!(parsed.needle_drop_percent, 40);
     }
 }
