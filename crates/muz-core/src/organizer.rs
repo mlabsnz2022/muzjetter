@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use zip::ZipArchive;
 
 use crate::config::{AmbiguousZipPolicy, AppConfig, LibraryMode};
 use crate::db::{
-    file_mtime_epoch, normalize_zip_entry_key, CatalogDb, DbRescanSummary, NewTrack, TrackStatus,
-    ZipCleanupStatus,
+    file_mtime_epoch, normalize_db_path, normalize_zip_entry_key, CatalogDb, DbRescanSummary,
+    NewTrack, TrackFilter, TrackStatus, ZipCleanupStatus,
 };
 use crate::dedupe::{
     check_duplicate, compute_blake3, sync_existing_output_library, sync_in_place_library,
@@ -21,8 +21,9 @@ use crate::dedupe::{
 use crate::disk::{check_disk_status, has_enough_space, DiskHealth};
 use crate::events::{EngineEvent, PassSummary, TaskKind, TaskProgress};
 use crate::genre::{
-    destination_dir_for_genre, is_utility_bucket_name, sanitize_windows_filename,
-    sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER,
+    destination_dir_for_genre, is_utility_bucket_name, match_existing_genre_on_import,
+    sanitize_windows_filename, sanitize_windows_folder_name, GenreEngine, GenreSimilarityKind,
+    ImportGenreMatch, MUSIC_ROOT_FOLDER,
 };
 use crate::metadata::{extract_metadata, GenreSource, MetadataHints, TrackMetadata};
 use crate::regene::{rewrite_audio_genre_tag, rewrite_audio_tags, TagEditPatch, TagFieldEdit};
@@ -69,6 +70,87 @@ pub struct TidyFoldersSummary {
     pub files_moved: usize,
     pub db_rows_updated: usize,
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MergeGenreFolderSummary {
+    pub source_genre: String,
+    pub target_genre: String,
+    pub tracks_moved: usize,
+    pub tracks_failed: usize,
+    pub empty_folder_removed: bool,
+}
+
+fn collect_known_genres(db: &CatalogDb) -> Vec<String> {
+    let mut seen_lower = HashSet::new();
+    let mut out = Vec::new();
+    if let Ok(counts) = db.genre_counts_filtered(false) {
+        for g in counts {
+            let trimmed = g.genre.trim();
+            if !trimmed.is_empty()
+                && !is_utility_bucket_name(trimmed)
+                && seen_lower.insert(trimmed.to_lowercase())
+            {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn resolve_import_folder_name(
+    raw_genre: &str,
+    known_genres: &mut Vec<String>,
+    config: &AppConfig,
+    db: &CatalogDb,
+    batch_id: &str,
+    dry_run: bool,
+) -> String {
+    match match_existing_genre_on_import(
+        raw_genre,
+        known_genres,
+        config.duplicate_genre_import_policy,
+        &config.ignored_similar_genre_pairs,
+    ) {
+        ImportGenreMatch::Exact(existing) => existing,
+        ImportGenreMatch::AutoMergedTwin { target } => {
+            let prefix = if dry_run { "[DRY RUN] " } else { "" };
+            let _ = db.log_activity(
+                "info",
+                "genre_auto_merged",
+                &format!(
+                    "{prefix}Auto-merged punctuation twin genre \"{raw_genre}\" -> existing \"{target}\""
+                ),
+                None,
+                None,
+                Some(batch_id),
+            );
+            target
+        }
+        ImportGenreMatch::KeepIncoming { similar_existing } => {
+            if let Some((sim, kind)) = similar_existing {
+                let kind_lbl = match kind {
+                    GenreSimilarityKind::PunctuationTwin => "Twin",
+                    GenreSimilarityKind::FuzzyMatch => "Similar",
+                };
+                let prefix = if dry_run { "[DRY RUN] " } else { "" };
+                let _ = db.log_activity(
+                    "warn",
+                    "genre_similar_detected",
+                    &format!(
+                        "{prefix}Imported \"{raw_genre}\" ({kind_lbl} to existing \"{sim}\" - review in Dashboard -> Similar Genres)"
+                    ),
+                    None,
+                    None,
+                    Some(batch_id),
+                );
+            }
+            if !dry_run && !known_genres.iter().any(|g| g.eq_ignore_ascii_case(raw_genre)) {
+                known_genres.push(raw_genre.to_string());
+            }
+            raw_genre.to_string()
+        }
+    }
 }
 
 /// Runs one full scan-and-organize pass on `config.watch_dir` -> `config.output_dir`.
@@ -250,6 +332,7 @@ where
 
     let mut completed_units = 0u64;
     let mut batch_index = BatchIndex::default();
+    let mut known_genres = collect_known_genres(db);
 
     for item in ready_items {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -293,6 +376,7 @@ where
                     &genre_engine,
                     db,
                     &mut batch_index,
+                    &mut known_genres,
                     &batch_id,
                     dry_run,
                 ) {
@@ -512,6 +596,7 @@ where
                             &genre_engine,
                             db,
                             &mut batch_index,
+                            &mut known_genres,
                             &batch_id,
                             dry_run,
                             cancel_flag,
@@ -777,6 +862,7 @@ where
     let batch_id = Uuid::new_v4().to_string();
     let genre_engine = GenreEngine::new(&config.genre_aliases);
     let mut batch_index = BatchIndex::default();
+    let mut known_genres = collect_known_genres(db);
 
     let res: Result<()> = match chosen_kind {
         ZipKind::MusicTracks => {
@@ -797,6 +883,7 @@ where
                 &genre_engine,
                 db,
                 &mut batch_index,
+                &mut known_genres,
                 &batch_id,
                 false,
                 cancel_flag,
@@ -877,6 +964,7 @@ fn process_loose_audio(
     genre_engine: &GenreEngine,
     db: &CatalogDb,
     batch_index: &mut BatchIndex,
+    known_genres: &mut Vec<String>,
     batch_id: &str,
     dry_run: bool,
 ) -> Result<TrackStatus> {
@@ -930,7 +1018,15 @@ fn process_loose_audio(
         ),
         DuplicateCheckResult::Unique { blake3_hash } => {
             if let Some(ref genre) = meta.resolved_genre {
-                (TrackStatus::Sorted, genre.clone(), None, blake3_hash)
+                let resolved_folder = resolve_import_folder_name(
+                    genre,
+                    known_genres,
+                    config,
+                    db,
+                    batch_id,
+                    dry_run,
+                );
+                (TrackStatus::Sorted, resolved_folder, None, blake3_hash)
             } else {
                 (
                     TrackStatus::Unknown,
@@ -1077,6 +1173,7 @@ fn process_zip_archive<F>(
     genre_engine: &GenreEngine,
     db: &CatalogDb,
     batch_index: &mut BatchIndex,
+    known_genres: &mut Vec<String>,
     batch_id: &str,
     dry_run: bool,
     cancel_flag: &AtomicBool,
@@ -1243,7 +1340,15 @@ where
                     }
                     DuplicateCheckResult::Unique { .. } => {
                         if let Some(ref genre) = meta.resolved_genre {
-                            (TrackStatus::Sorted, genre.clone(), None)
+                            let resolved_folder = resolve_import_folder_name(
+                                genre,
+                                known_genres,
+                                config,
+                                db,
+                                batch_id,
+                                dry_run,
+                            );
+                            (TrackStatus::Sorted, resolved_folder, None)
                         } else {
                             (TrackStatus::Unknown, "UNKNOWN".to_string(), None)
                         }
@@ -2061,13 +2166,26 @@ pub fn reassign_track_genre(
 
 /// Manually reassigns a track's genre respecting `LibraryMode`:
 /// - `InPlaceTagger`: writes the Genre tag into the audio file in place and leaves its path untouched.
-/// - `Organizer`: writes the Genre tag into the audio file and moves it into `<output_dir>\MUSIC\<new_genre>\`.
+/// - `Organizer`: writes the Genre tag into the audio file and moves it into `<output_dir>\MUSIC\<new_genre>\`,
+///   and removes the vacated source genre folder if it becomes empty.
 pub fn reassign_track_genre_with_mode(
     db: &CatalogDb,
     output_dir: Option<&Path>,
     track_id: i64,
     new_genre: &str,
     mode: LibraryMode,
+) -> Result<PathBuf> {
+    reassign_track_genre_with_options(db, output_dir, track_id, new_genre, mode, true)
+}
+
+/// Manually reassigns a track's genre with explicit control over embedded audio tag writing (`write_tags`).
+pub fn reassign_track_genre_with_options(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    track_id: i64,
+    new_genre: &str,
+    mode: LibraryMode,
+    write_tags: bool,
 ) -> Result<PathBuf> {
     let track = db
         .get_track_by_id(track_id)?
@@ -2083,14 +2201,24 @@ pub fn reassign_track_genre_with_mode(
         if trimmed.is_empty() {
             return Err(anyhow!("Genre name cannot be empty"));
         }
-        rewrite_audio_genre_tag(&src, trimmed)?;
-        let new_size = fs::metadata(&src)?.len();
-        let new_mtime = file_mtime_epoch(&src);
-        let new_hash = compute_blake3(&src).ok();
+        let (new_size, new_mtime, new_hash, tag_genre) = if write_tags {
+            rewrite_audio_genre_tag(&src, trimmed)?;
+            let sz = fs::metadata(&src)?.len();
+            let mt = file_mtime_epoch(&src);
+            let h = compute_blake3(&src).ok();
+            (sz, mt, h, Some(trimmed.to_string()))
+        } else {
+            (
+                track.file_size,
+                track.file_mtime,
+                track.blake3_hash.clone(),
+                track.raw_tag_genre.clone(),
+            )
+        };
         db.update_track_metadata_in_place(
             track_id,
             trimmed,
-            Some(trimmed),
+            tag_genre.as_deref(),
             "Manual",
             track.artist.as_deref(),
             track.title.as_deref(),
@@ -2106,7 +2234,12 @@ pub fn reassign_track_genre_with_mode(
         let _ = db.log_activity(
             "info",
             "tag_edit_in_place",
-            &format!("Retagged {} (Genre -> {}, kept in place)", track.file_name, trimmed),
+            &format!(
+                "Reassigned {} (Genre -> {}, {})",
+                track.file_name,
+                trimmed,
+                if write_tags { "embedded tag updated" } else { "catalog only" }
+            ),
             Some(&src),
             Some(&src),
             None,
@@ -2120,18 +2253,24 @@ pub fn reassign_track_genre_with_mode(
         return Err(anyhow!("Genre name cannot be empty"));
     }
 
-    if let Err(err) = rewrite_audio_genre_tag(&src, &clean_genre) {
-        tracing::warn!(
-            "Could not write embedded genre tag on {} before moving: {err}",
-            src.display()
-        );
+    if write_tags {
+        if let Err(err) = rewrite_audio_genre_tag(&src, &clean_genre) {
+            tracing::warn!(
+                "Could not write embedded genre tag on {} before moving: {err}",
+                src.display()
+            );
+        }
     }
     let current_size = fs::metadata(&src).map(|m| m.len()).unwrap_or(track.file_size);
     let current_hash = compute_blake3(&src).ok().or_else(|| track.blake3_hash.clone());
+    let old_parent = src.parent().map(Path::to_path_buf);
 
     let target_dir = destination_dir_for_genre(out_dir, &clean_genre);
     fs::create_dir_all(&target_dir)?;
-    let dest = if src.parent() == Some(target_dir.as_path()) {
+    let same_dir = old_parent
+        .as_deref()
+        .is_some_and(|p| paths_refer_to_same_dir(p, &target_dir));
+    let dest = if same_dir {
         src.clone()
     } else {
         let candidate = unique_destination_path(&target_dir, &track.file_name, false);
@@ -2139,8 +2278,19 @@ pub fn reassign_track_genre_with_mode(
         candidate
     };
 
+    if !same_dir {
+        if let Some(ref vacated_dir) = old_parent {
+            let _ = remove_empty_genre_dir_if_safe(vacated_dir, out_dir);
+        }
+    }
+
     let dest_size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(current_size);
     let dest_mtime = file_mtime_epoch(&dest);
+    let recorded_tag_genre = if write_tags {
+        Some(clean_genre.as_str())
+    } else {
+        track.raw_tag_genre.as_deref()
+    };
     db.update_track_genre_and_path(
         track_id,
         &dest,
@@ -2151,7 +2301,7 @@ pub fn reassign_track_genre_with_mode(
     db.update_track_metadata_in_place(
         track_id,
         &clean_genre,
-        Some(&clean_genre),
+        recorded_tag_genre,
         "Manual",
         track.artist.as_deref(),
         track.title.as_deref(),
@@ -2174,6 +2324,307 @@ pub fn reassign_track_genre_with_mode(
     );
 
     Ok(dest)
+}
+
+/// Merges every track in `source_genre` into `target_genre`, optionally rewriting embedded tags,
+/// and removes the emptied source genre folder on disk when safe (ignoring Windows shell junk).
+pub fn merge_genre_folder(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    source_genre: &str,
+    target_genre: &str,
+    mode: LibraryMode,
+    write_tags: bool,
+) -> Result<MergeGenreFolderSummary> {
+    merge_genre_folder_with_progress(
+        db,
+        output_dir,
+        source_genre,
+        target_genre,
+        mode,
+        write_tags,
+        None,
+        |_, _, _| {},
+    )
+}
+
+/// Merges every track in `source_genre` into `target_genre` while reporting per-track progress
+/// and checking optional cancellation.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_genre_folder_with_progress<F>(
+    db: &CatalogDb,
+    output_dir: Option<&Path>,
+    source_genre: &str,
+    target_genre: &str,
+    mode: LibraryMode,
+    write_tags: bool,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<MergeGenreFolderSummary>
+where
+    F: FnMut(u64, u64, &str),
+{
+    let source_trimmed = source_genre.trim();
+    let target_trimmed = target_genre.trim();
+    if source_trimmed.is_empty() || target_trimmed.is_empty() {
+        return Err(anyhow!("Source and target genre names cannot be empty"));
+    }
+
+    let matching_tracks = db.list_tracks_filtered_multi(
+        TrackFilter::All,
+        "",
+        &[source_trimmed.to_string()],
+        false,
+        false,
+        1_000_000,
+    )?;
+
+    let total = matching_tracks.len() as u64;
+    on_progress(0, total, "Preparing merge...");
+
+    let mut source_dir_candidates: Vec<PathBuf> = Vec::new();
+    let mut target_dir_opt: Option<PathBuf> = None;
+    let mut had_existing_source_dir = false;
+    if mode == LibraryMode::Organizer {
+        if let Some(out_dir) = output_dir {
+            let clean_target = sanitize_windows_folder_name(target_trimmed);
+            let target_dir = destination_dir_for_genre(out_dir, &clean_target);
+            target_dir_opt = Some(target_dir.clone());
+            let clean_source = sanitize_windows_folder_name(source_trimmed);
+
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            for t in &matching_tracks {
+                if let Some(parent) = Path::new(&t.file_path).parent() {
+                    let pb = parent.to_path_buf();
+                    if !candidates.iter().any(|existing| paths_refer_to_same_dir(existing, &pb)) {
+                        candidates.push(pb);
+                    }
+                }
+            }
+            if !clean_source.is_empty() && !is_utility_bucket_name(&clean_source) {
+                candidates.push(out_dir.join(MUSIC_ROOT_FOLDER).join(&clean_source));
+                candidates.push(out_dir.join(&clean_source));
+            }
+            if !source_trimmed.eq_ignore_ascii_case(&clean_source)
+                && !is_utility_bucket_name(source_trimmed)
+            {
+                candidates.push(out_dir.join(MUSIC_ROOT_FOLDER).join(source_trimmed));
+            }
+
+            for dir in candidates {
+                if !paths_refer_to_same_dir(&dir, &target_dir)
+                    && !source_dir_candidates
+                        .iter()
+                        .any(|existing| paths_refer_to_same_dir(existing, &dir))
+                {
+                    source_dir_candidates.push(dir);
+                }
+            }
+            had_existing_source_dir = source_dir_candidates.iter().any(|d| d.is_dir());
+        }
+    }
+
+    let mut tracks_moved = 0usize;
+    let mut tracks_failed = 0usize;
+    let mut cancelled = false;
+    for t in &matching_tracks {
+        if cancel_flag.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            break;
+        }
+        on_progress((tracks_moved + tracks_failed) as u64, total, &t.file_name);
+        match reassign_track_genre_with_options(
+            db,
+            output_dir,
+            t.id,
+            target_trimmed,
+            mode,
+            write_tags,
+        ) {
+            Ok(_) => tracks_moved += 1,
+            Err(err) => {
+                tracks_failed += 1;
+                tracing::warn!("Merge genre track #{} failed: {err}", t.id);
+            }
+        }
+        on_progress((tracks_moved + tracks_failed) as u64, total, &t.file_name);
+    }
+
+    let mut empty_folder_removed = false;
+    if !cancelled && mode == LibraryMode::Organizer {
+        if let (Some(out_dir), Some(target_dir)) = (output_dir, target_dir_opt.as_ref()) {
+            on_progress(total, total, "Cleaning up empty source folder...");
+            for dir in &source_dir_candidates {
+                if !paths_refer_to_same_dir(dir, target_dir) {
+                    let _ = remove_empty_genre_dir_if_safe(dir, out_dir);
+                }
+            }
+            if had_existing_source_dir {
+                empty_folder_removed = source_dir_candidates.iter().all(|d| !d.is_dir());
+            }
+        }
+    }
+
+    let folder_note = if cancelled {
+        "cancelled".to_string()
+    } else if mode == LibraryMode::InPlaceTagger {
+        "in-place mode".to_string()
+    } else if empty_folder_removed {
+        "empty folder removed".to_string()
+    } else {
+        "folder kept or absent".to_string()
+    };
+    let _ = db.log_activity(
+        if tracks_failed == 0 && !cancelled { "info" } else { "warn" },
+        "merge_genre_folder",
+        &format!(
+            "Merged {tracks_moved} track(s) \"{source_trimmed}\" -> \"{target_trimmed}\" ({folder_note}, failed: {tracks_failed})"
+        ),
+        None,
+        None,
+        None,
+    );
+
+    Ok(MergeGenreFolderSummary {
+        source_genre: source_trimmed.to_string(),
+        target_genre: target_trimmed.to_string(),
+        tracks_moved,
+        tracks_failed,
+        empty_folder_removed,
+    })
+}
+
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let na = normalize_db_path(a);
+        let nb = normalize_db_path(b);
+        if na == nb {
+            return true;
+        }
+    }
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    false
+}
+
+fn is_windows_shell_junk_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("thumbs.db") || name.eq_ignore_ascii_case("desktop.ini")
+}
+
+fn dir_contains_only_shell_junk_or_empty_dirs(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        if ft.is_symlink() {
+            return false;
+        }
+        if ft.is_dir() {
+            if !dir_contains_only_shell_junk_or_empty_dirs(&entry.path()) {
+                return false;
+            }
+        } else if ft.is_file() {
+            let name = entry.file_name();
+            if !is_windows_shell_junk_name(&name.to_string_lossy()) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn remove_junk_and_empty_dir_recursive(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        if ft.is_dir() {
+            if !remove_junk_and_empty_dir_recursive(&path) {
+                return false;
+            }
+        } else if ft.is_file() {
+            #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
+            if let Ok(meta) = fs::metadata(&path) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(&path, perms);
+                }
+            }
+            if fs::remove_file(&path).is_err() {
+                return false;
+            }
+        }
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
+/// Safely removes `dir` if it is a strict descendant of `output_dir`, is not `MUSIC\` itself or
+/// a utility bucket, and contains no real files (allowing only Windows `Thumbs.db`/`desktop.ini`).
+pub fn remove_empty_genre_dir_if_safe(dir: &Path, output_dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let music_root = output_dir.join(MUSIC_ROOT_FOLDER);
+    if paths_refer_to_same_dir(dir, output_dir) || paths_refer_to_same_dir(dir, &music_root) {
+        return false;
+    }
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name == ".muzjetter_tmp"
+        || name.eq_ignore_ascii_case(MUSIC_ROOT_FOLDER)
+        || is_utility_bucket_name(name)
+    {
+        return false;
+    }
+    let is_descendant = match (fs::canonicalize(dir), fs::canonicalize(output_dir)) {
+        (Ok(cd), Ok(co)) => cd.starts_with(&co) && cd != co,
+        _ => dir.starts_with(output_dir) && dir != output_dir,
+    };
+    if !is_descendant {
+        return false;
+    }
+    if dir_contains_only_shell_junk_or_empty_dirs(dir) {
+        remove_junk_and_empty_dir_recursive(dir)
+    } else {
+        false
+    }
+}
+
+/// Removes all empty (or shell-junk-only) genre folders immediately inside `<output_dir>\MUSIC\`.
+pub fn cleanup_empty_genre_folders(output_dir: &Path) -> usize {
+    let music_root = output_dir.join(MUSIC_ROOT_FOLDER);
+    let Ok(entries) = fs::read_dir(&music_root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir())
+            && remove_empty_genre_dir_if_safe(&entry.path(), output_dir)
+        {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Manually reassigns multiple tracks in Organizer mode.

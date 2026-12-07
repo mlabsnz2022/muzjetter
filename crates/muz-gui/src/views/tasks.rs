@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use egui::{ProgressBar, RichText, Ui};
 use muz_core::{EngineCommand, EngineHandle, TaskKind, TaskProgress};
 
-use crate::theme::{card_frame, accent_amber, accent_cyan, accent_red, text_muted};
+use crate::theme::{accent_amber, accent_cyan, accent_red, full_width_card, text_muted};
 
 pub fn render_active_tasks_drawer(
     ui: &mut Ui,
@@ -15,7 +15,7 @@ pub fn render_active_tasks_drawer(
         return;
     }
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(
@@ -97,5 +97,6 @@ pub fn task_kind_key(kind: TaskKind) -> u8 {
         TaskKind::TidyingFolders => 11,
         TaskKind::DownloadingUpdate => 12,
         TaskKind::AnalyzingSonicMap => 13,
+        TaskKind::MergingGenreFolders => 14,
     }
 }

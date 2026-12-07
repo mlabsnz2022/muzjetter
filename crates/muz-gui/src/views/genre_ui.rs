@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use egui::Color32;
-use muz_core::GenreCount;
+use muz_core::{normalize_genre_key, AppConfig, GenreCount, GenreFamilyRule};
 
 use crate::theme::palette;
 
@@ -26,45 +26,93 @@ pub fn genre_color(genre: &str) -> Color32 {
     p.genre_palette[(hash as usize) % p.genre_palette.len()]
 }
 
-/// Maps a flat disk genre folder name into a virtual UI Genre Family (without altering disk paths).
-pub fn genre_family(genre: &str) -> &'static str {
-    let g = genre.trim().to_ascii_lowercase();
-    if g.is_empty() || g == "unknown" || g == "dupes" || g == "ai_generated" || g == "loops" {
-        return "Special / Holding";
+/// Checks if a normalized genre string matches a user/default keyword rule without false substring hits.
+pub fn genre_matches_keyword(norm_genre: &str, raw_keyword: &str) -> bool {
+    let norm_kw = normalize_genre_key(raw_keyword);
+    if norm_kw.is_empty() || norm_genre.is_empty() {
+        return false;
     }
-    if g.contains("drum & bass") || g.contains("dnb") || g.contains("jungle") || g.contains("neurofunk") {
-        return "Drum & Bass";
+    let g_tokens: Vec<&str> = norm_genre.split_whitespace().collect();
+    let k_tokens: Vec<&str> = norm_kw.split_whitespace().collect();
+    if g_tokens.is_empty() || k_tokens.is_empty() {
+        return false;
     }
-    if g.contains("techno") || g == "minimal" || g.contains("minimal deep tech") || g.contains("hardcore") || g.contains("acid") {
-        return "Techno";
+
+    if k_tokens.len() > 1 {
+        return g_tokens
+            .windows(k_tokens.len())
+            .any(|win| win == k_tokens.as_slice());
     }
-    if g.contains("house") || g.contains("garage") || g.contains("ukg") || g.contains("amapiano") || g.contains("disco") || g.contains("nu-disco") {
-        return "House";
-    }
-    if g.contains("trance") || g.contains("psy") || g.contains("progressive") || g.contains("uplifting") {
-        return "Trance & Psy";
-    }
-    if g.contains("dubstep") || g.contains("bass") || g.contains("break") || g.contains("electro") && !g.contains("electronica") || g.contains("grime") || g.contains("trap") || g.contains("halftime") {
-        return "Bass & Breaks";
-    }
-    if g.contains("hip-hop") || g.contains("hip hop") || g.contains("rap") || g.contains("r&b") || g.contains("rnb") || g.contains("afrobeats") || g.contains("dancehall") || g.contains("reggaeton") {
-        return "Hip-Hop & Urban";
-    }
-    if g.contains("pop") || g.contains("synth") || g.contains("electronica") || g.contains("ambient") || g.contains("downtempo") || g.contains("idm") || g.contains("edm") || g.contains("indie") {
-        return "Pop & Electronic";
-    }
-    "Other"
+
+    let kw = k_tokens[0];
+    g_tokens.iter().any(|&tok| {
+        if tok == kw {
+            return true;
+        }
+        if matches!(kw, "dub" | "psy" | "tech") && tok.starts_with(kw) {
+            return true;
+        }
+        if kw == "electro" && tok == "electronica" {
+            return false;
+        }
+        kw.len() >= 4 && tok.contains(kw)
+    })
 }
 
-/// Groups flat genre counts into virtual UI families sorted by total tracks descending.
-pub fn group_genres_by_family(genres: &[GenreCount]) -> Vec<(&'static str, usize, Vec<GenreCount>)> {
-    let mut map: BTreeMap<&'static str, Vec<GenreCount>> = BTreeMap::new();
+pub fn genre_family_from_rules(
+    genre: &str,
+    families: &[GenreFamilyRule],
+    overrides: &BTreeMap<String, String>,
+) -> String {
+    let raw_lower = genre.trim().to_ascii_lowercase();
+    if raw_lower.is_empty()
+        || raw_lower == "unknown"
+        || raw_lower == "dupes"
+        || raw_lower == "ai_generated"
+        || raw_lower == "loops"
+    {
+        return "Special / Holding".to_string();
+    }
+
+    let norm = normalize_genre_key(genre);
+    if let Some(over) = overrides.get(&norm) {
+        let trimmed = over.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    for rule in families {
+        if rule
+            .keywords
+            .iter()
+            .any(|kw| genre_matches_keyword(&norm, kw))
+        {
+            return rule.name.clone();
+        }
+    }
+
+    "Other".to_string()
+}
+
+/// Maps a flat disk genre folder name into a virtual UI Genre Family using configured rules & overrides.
+pub fn genre_family_for_config(genre: &str, config: &AppConfig) -> String {
+    genre_family_from_rules(genre, &config.genre_families, &config.genre_family_overrides)
+}
+
+/// Groups flat genre counts into virtual UI families sorted by total tracks descending,
+/// keeping `"Other"` (and `"Special / Holding"`) pinned at the bottom.
+pub fn group_genres_by_family(
+    genres: &[GenreCount],
+    config: &AppConfig,
+) -> Vec<(String, usize, Vec<GenreCount>)> {
+    let mut map: BTreeMap<String, Vec<GenreCount>> = BTreeMap::new();
     for gc in genres {
-        let fam = genre_family(&gc.genre);
+        let fam = genre_family_for_config(&gc.genre, config);
         map.entry(fam).or_default().push(gc.clone());
     }
 
-    let mut out: Vec<(&'static str, usize, Vec<GenreCount>)> = map
+    let mut out: Vec<(String, usize, Vec<GenreCount>)> = map
         .into_iter()
         .map(|(fam, mut items)| {
             items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.genre.cmp(&b.genre)));
@@ -73,7 +121,22 @@ pub fn group_genres_by_family(genres: &[GenreCount]) -> Vec<(&'static str, usize
         })
         .collect();
 
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    fn family_bucket_tier(name: &str) -> u8 {
+        if name.eq_ignore_ascii_case("Other") {
+            1
+        } else if name.eq_ignore_ascii_case("Special / Holding") {
+            2
+        } else {
+            0
+        }
+    }
+
+    out.sort_by(|a, b| {
+        family_bucket_tier(&a.0)
+            .cmp(&family_bucket_tier(&b.0))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     out
 }
 
@@ -90,8 +153,61 @@ mod tests {
     }
 
     #[test]
-    fn group_genres_by_family_groups_virtual_families_without_changing_names() {
+    fn smart_genre_family_matching_places_tech_dub_and_house_variants_correctly() {
+        let mut cfg = AppConfig::default();
+
+        // Techno family catches Minimal / Deep Tech, Minimal Deep Tech, Deep Tech, Latin Tech, Dub Techno
+        for g in [
+            "Minimal / Deep Tech",
+            "Minimal Deep Tech",
+            "Deep Tech",
+            "Latin Tech",
+            "Dub Techno",
+            "Hard Techno",
+            "Minimal",
+        ] {
+            assert_eq!(
+                genre_family_for_config(g, &cfg),
+                "Techno",
+                "Expected '{g}' in Techno"
+            );
+        }
+
+        // House family beats Techno for Tech House / Latin House / Acid House
+        for g in ["Tech House", "Latin House", "Acid House", "Deep House"] {
+            assert_eq!(
+                genre_family_for_config(g, &cfg),
+                "House",
+                "Expected '{g}' in House"
+            );
+        }
+
+        // Dub family catches Dub, Dubstep, Deepstep, Riddim, Deep Dubstep, Reggae
+        for g in ["Dub", "Dubstep", "Deepstep", "Deep Dubstep", "Riddim", "Reggae"] {
+            assert_eq!(
+                genre_family_for_config(g, &cfg),
+                "Dub",
+                "Expected '{g}' in Dub"
+            );
+        }
+
+        // Electronica stays in Pop & Electronic instead of false-matching "electro"
+        assert_eq!(genre_family_for_config("Electronica", &cfg), "Pop & Electronic");
+
+        // User override takes top precedence regardless of punctuation variants
+        cfg.set_genre_family_override("Latin Tech", "House");
+        assert_eq!(genre_family_for_config("Latin Tech", &cfg), "House");
+        assert_eq!(genre_family_for_config("latin / tech", &cfg), "House");
+    }
+
+    #[test]
+    fn group_genres_by_family_pins_other_last_and_sorts_counts() {
+        let cfg = AppConfig::default();
         let counts = vec![
+            GenreCount {
+                genre: "Custom Oddity".into(),
+                count: 500,
+            },
             GenreCount {
                 genre: "Tech House".into(),
                 count: 50,
@@ -101,20 +217,20 @@ mod tests {
                 count: 20,
             },
             GenreCount {
-                genre: "Hard Techno".into(),
+                genre: "Minimal / Deep Tech".into(),
                 count: 40,
             },
             GenreCount {
-                genre: "Minimal".into(),
+                genre: "Minimal Deep Tech".into(),
                 count: 15,
             },
             GenreCount {
-                genre: "Drum & Bass".into(),
+                genre: "Deepstep".into(),
                 count: 30,
             },
         ];
 
-        let grouped = group_genres_by_family(&counts);
+        let grouped = group_genres_by_family(&counts, &cfg);
         assert_eq!(grouped[0].0, "House");
         assert_eq!(grouped[0].1, 70);
         assert_eq!(grouped[0].2.len(), 2);
@@ -122,7 +238,10 @@ mod tests {
         assert_eq!(grouped[1].0, "Techno");
         assert_eq!(grouped[1].1, 55);
 
-        assert_eq!(grouped[2].0, "Drum & Bass");
+        assert_eq!(grouped[2].0, "Dub");
         assert_eq!(grouped[2].1, 30);
+
+        assert_eq!(grouped.last().unwrap().0, "Other");
+        assert_eq!(grouped.last().unwrap().1, 500);
     }
 }

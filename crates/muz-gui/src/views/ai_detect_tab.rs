@@ -8,10 +8,10 @@ use muz_core::{
     GenreCount, ReGenreScope, TrackStatus,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer};
+use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_red, adaptive_table_prepare,
-    adaptive_table_record_widths, bg_elevated, border_subtle, card_frame, format_bytes,
+    adaptive_table_record_widths, bg_elevated, border_subtle, format_bytes, full_width_card,
     list_header_height, list_row_height, list_text_secondary_size, list_text_size,
     prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
     text_primary, toolbar_wrapped, TableColumnSpec,
@@ -58,6 +58,7 @@ pub struct AiDetectViewState {
     pub sort_asc: bool,
     pub selection: MultiSelectState,
     pub pending_scroll_row: Option<usize>,
+    pub pending_autoplay_focus_id: Option<i64>,
     pub confirm_permanent_ids: Option<Vec<i64>>,
 }
 
@@ -73,15 +74,22 @@ impl Default for AiDetectViewState {
             sort_asc: false,
             selection: MultiSelectState::default(),
             pending_scroll_row: None,
+            pending_autoplay_focus_id: None,
             confirm_permanent_ids: None,
         }
     }
 }
 
+#[derive(Default)]
+pub struct AiDetectRenderOutcome {
+    pub query_changed: bool,
+    pub config_changed: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_ai_detect_tab(
     ui: &mut Ui,
-    config: &AppConfig,
+    config: &mut AppConfig,
     model_installed: bool,
     is_busy: bool,
     counts: &AiDetectionCounts,
@@ -90,8 +98,8 @@ pub fn render_ai_detect_tab(
     state: &mut AiDetectViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
-) -> bool {
-    let mut query_changed = false;
+) -> AiDetectRenderOutcome {
+    let mut outcome = AiDetectRenderOutcome::default();
     let in_place = config.is_in_place_mode();
 
     let mut sorted_rows: Vec<&AiDetectionRow> = rows.iter().collect();
@@ -99,6 +107,18 @@ pub fn render_ai_detect_tab(
 
     let visible_track_ids: Vec<i64> = sorted_rows.iter().map(|r| r.track_id).collect();
     state.selection.retain_visible(&visible_track_ids);
+    if let Some(aid) = state.pending_autoplay_focus_id.take() {
+        if let Some(idx) = visible_track_ids.iter().position(|&id| id == aid) {
+            state
+                .selection
+                .handle_row_click(&visible_track_ids, aid, false, false);
+            state.pending_scroll_row = Some(idx);
+        }
+    }
+    let mut sync_playback_queue = audio.queue_source() == Some(PlaybackSource::AiDetector)
+        && audio
+            .current_track_id()
+            .is_some_and(|cid| visible_track_ids.contains(&cid));
     if !ui.ctx().wants_keyboard_input() && state.confirm_permanent_ids.is_none() {
         let (shift, ctrl) =
             ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
@@ -145,8 +165,10 @@ pub fn render_ai_detect_tab(
             if let Some(tid) = target_id {
                 if audio.current_track_id() == Some(tid) {
                     audio.toggle_pause();
-                } else if let Some((idx, r)) =
-                    rows.iter().enumerate().find(|(_, row)| row.track_id == tid)
+                } else if let Some((idx, r)) = sorted_rows
+                    .iter()
+                    .enumerate()
+                    .find(|(_, row)| row.track_id == tid)
                 {
                     state.selection.handle_row_click(&visible_track_ids, tid, false, false);
                     state.pending_scroll_row = Some(idx);
@@ -156,6 +178,7 @@ pub fn render_ai_detect_tab(
                         r.duration_secs,
                         config.needle_drop_preview,
                     );
+                    sync_playback_queue = true;
                 }
             }
         }
@@ -164,13 +187,14 @@ pub fn render_ai_detect_tab(
             let delta = if shift { -1 } else { 1 };
             if let Some((idx, tid)) = state.selection.step_focus(&visible_track_ids, delta, false) {
                 state.pending_scroll_row = Some(idx);
-                if let Some(r) = rows.get(idx) {
+                if let Some(r) = sorted_rows.get(idx) {
                     audio.play_track(
                         tid,
                         Path::new(&r.file_path),
                         r.duration_secs,
                         config.needle_drop_preview,
                     );
+                    sync_playback_queue = true;
                 }
             }
         }
@@ -238,7 +262,7 @@ pub fn render_ai_detect_tab(
     }
 
     // 1. Model & Scan Control Card
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let mut download_clicked = false;
         let mut scan_clicked = false;
 
@@ -393,7 +417,7 @@ pub fn render_ai_detect_tab(
     ui.add_space(6.0);
 
     // 2. Verdict Subtabs + Search
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         toolbar_wrapped(ui, |ui| {
             let tabs = [
                 (format!("All ({})", counts.total), AiVerdictFilter::All),
@@ -413,7 +437,7 @@ pub fn render_ai_detect_tab(
             for (label, f) in tabs {
                 if styled_tab_button(ui, state.filter == f, &label, text_primary()).clicked() {
                     state.filter = f;
-                    query_changed = true;
+                    outcome.query_changed = true;
                 }
             }
 
@@ -429,7 +453,17 @@ pub fn render_ai_detect_tab(
             )
             .changed
             {
-                query_changed = true;
+                outcome.query_changed = true;
+            }
+            ui.separator();
+            if ui
+                .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
+                .on_hover_text(
+                    "Automatically play the next track from 0:00 when the current track finishes",
+                )
+                .changed()
+            {
+                outcome.config_changed = true;
             }
         });
     });
@@ -437,7 +471,7 @@ pub fn render_ai_detect_tab(
     ui.add_space(6.0);
 
     if sorted_rows.is_empty() {
-        card_frame().show(ui, |ui| {
+        full_width_card(ui, |ui| {
             let msg = if counts.total == 0 {
                 if model_installed {
                     "No non-zero AI detection results to review. Tracks scoring 0% AI (or ignored) are hidden automatically."
@@ -449,7 +483,7 @@ pub fn render_ai_detect_tab(
             };
             ui.label(RichText::new(msg).color(text_muted()));
         });
-        return query_changed;
+        return outcome;
     }
 
     // 3. Multi-select Bulk Action Bar
@@ -462,7 +496,7 @@ pub fn render_ai_detect_tab(
     let any_selected = !selected_vec.is_empty();
     let has_output_dir = config.output_dir.is_some();
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let mut tag_ai_clicked = false;
         let mut move_ai_clicked = false;
         let mut ignore_clicked = false;
@@ -618,7 +652,7 @@ pub fn render_ai_detect_tab(
             .all(|id| state.selection.is_checked(*id));
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let table_avail_w = ui.available_width();
         let col_specs = [
             TableColumnSpec {
@@ -795,6 +829,7 @@ pub fn render_ai_detect_tab(
                                             r.duration_secs,
                                             config.needle_drop_preview,
                                         );
+                                        sync_playback_queue = true;
                                     }
                                     state.selection.handle_row_click(
                                         &visible_track_ids,
@@ -1041,7 +1076,21 @@ pub fn render_ai_detect_tab(
             });
     }
 
-    query_changed
+    if sync_playback_queue {
+        let q = sorted_rows
+            .iter()
+            .map(|r| {
+                PlaybackQueueItem::new(
+                    r.track_id,
+                    std::path::PathBuf::from(&r.file_path),
+                    r.duration_secs,
+                )
+            })
+            .collect();
+        audio.set_playback_queue(PlaybackSource::AiDetector, q);
+    }
+
+    outcome
 }
 
 fn row_display_label(r: &AiDetectionRow) -> String {

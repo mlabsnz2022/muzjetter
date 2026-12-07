@@ -4,9 +4,9 @@ use egui::{Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{AmbiguousZipRecord, AppConfig, EngineCommand, EngineHandle, PendingZipRecord, ZipKind};
 
 use crate::theme::{
-    accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_surface, card_frame,
-    format_bytes, list_text_secondary_size, list_text_size, responsive_split_bar, status_pill,
-    text_muted, text_primary, tint_surface,
+    accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_surface,
+    format_bytes, full_width_card, list_text_secondary_size, list_text_size,
+    responsive_split_bar, status_pill, text_muted, text_primary, tint_surface,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::selection::MultiSelectState;
@@ -39,7 +39,7 @@ pub fn render_zip_cleanup(
     }
 
     if !ambiguous_zips.is_empty() {
-        card_frame().show(ui, |ui| {
+        full_width_card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("ZIPs Needing Your Classification")
@@ -73,6 +73,7 @@ pub fn render_zip_cleanup(
                     .rounding(Rounding::same(8.0))
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width().max(0.0));
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(zip_name).strong().size(list_text_size() + 0.5));
                             status_pill(ui, &format_bytes(az.zip_size), accent_cyan());
@@ -144,7 +145,7 @@ pub fn render_zip_cleanup(
         ui.add_space(8.0);
     }
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Verified ZIP Cleanup Queue")
@@ -174,7 +175,7 @@ pub fn render_zip_cleanup(
     ui.add_space(8.0);
 
     if pending_zips.is_empty() {
-        card_frame().show(ui, |ui| {
+        full_width_card(ui, |ui| {
             ui.add_space(16.0);
             ui.label(
                 RichText::new("✓ No extracted ZIP archives are waiting for cleanup.")
@@ -195,7 +196,7 @@ pub fn render_zip_cleanup(
     let selected_vec: Vec<i64> = state.selection.checked_ids.iter().copied().collect();
     let any_selected = !selected_vec.is_empty();
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let mut keep_clicked = false;
         let mut recycle_clicked = false;
         let mut permanent_clicked = false;
@@ -330,6 +331,7 @@ pub fn render_zip_cleanup(
                 };
 
                 frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(0.0));
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut checked, "").changed() {
                             state

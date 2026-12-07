@@ -15,18 +15,18 @@ use muz_core::config::default_genre_aliases;
 use muz_core::db::ZipCleanupStatus;
 use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
-    apply_approved_regene_proposals, delete_pending_zips, delete_tracks,
-    download_ai_detector_model, download_effnet_model, inspect_ai_tag_hint_from_text,
-    inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
-    is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label, move_tracks_to_ai_folder,
-    normalize_db_path, reassign_track_genre, reassign_tracks_genre, rescan_library_database,
-    resolve_ambiguous_zip, run_ai_detection_scan, run_processing_pass, run_regene_analysis,
-    run_sonic_map_build, sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer,
-    AiTrackAnalysis, AiVerdict,
+    apply_approved_regene_proposals, classify_genre_similarity, delete_pending_zips, delete_tracks,
+    download_ai_detector_model, download_effnet_model, find_similar_genre_pairs,
+    inspect_ai_tag_hint_from_text, inspect_watch_folder_safety, is_ai_detector_model_installed,
+    is_model_installed, is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label,
+    match_existing_genre_on_import, merge_genre_folder, move_tracks_to_ai_folder, normalize_db_path,
+    reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
+    run_ai_detection_scan, run_processing_pass, run_regene_analysis, run_sonic_map_build,
+    sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
     AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode, DiscogsEffNetAnalyzer,
-    FakeprintOnnxAnalyzer, GenreAnalyzer, GenreEngine, GenrePrediction, ReGenreDecision,
-    ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter, ZipKind,
-    CURRENT_DISCLAIMER_VERSION,
+    DuplicateGenreImportPolicy, FakeprintOnnxAnalyzer, GenreAnalyzer, GenreCount, GenreEngine,
+    GenrePrediction, GenreSimilarityKind, ImportGenreMatch, LibraryMode, ReGenreDecision,
+    ReGenreProposal, ReGenreScope, RiskLevel, TrackFilter, ZipKind, CURRENT_DISCLAIMER_VERSION,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -3174,4 +3174,289 @@ fn append_tracks_to_playlist_preserves_order_and_deduplicates() {
     );
     let summaries = db.list_playlists().unwrap();
     assert_eq!(summaries[0].track_count, 3);
+}
+
+#[test]
+fn beatport_parenthetical_slash_and_genre_similarity_classification() {
+    // 1. Even with zero user aliases, '/' inside parentheses is never chopped into separate tokens
+    let bare_engine = GenreEngine::new(&std::collections::BTreeMap::new());
+    assert_eq!(
+        bare_engine
+            .resolve_tag_genre("Techno (Raw . Deep / Hypnotic")
+            .as_deref(),
+        Some("Techno (Raw . Deep - Hypnotic")
+    );
+    assert_eq!(
+        bare_engine
+            .resolve_tag_genre("Techno (Raw / Deep / Hypnotic)")
+            .as_deref(),
+        Some("Techno (Raw - Deep - Hypnotic)")
+    );
+
+    // 2. Default aliases canonicalize Beatport's raw/deep/hypnotic & minimal/deep tech forms cleanly
+    let default_engine = GenreEngine::new(&default_genre_aliases());
+    assert_eq!(
+        default_engine
+            .resolve_tag_genre("Techno (Raw / Deep / Hypnotic)")
+            .as_deref(),
+        Some("Techno (Raw Deep Hypnotic)")
+    );
+    assert_eq!(
+        default_engine
+            .resolve_tag_genre("Techno (Raw . Deep / Hypnotic")
+            .as_deref(),
+        Some("Techno (Raw Deep Hypnotic)")
+    );
+    assert_eq!(
+        default_engine
+            .resolve_tag_genre("Minimal / Deep Tech")
+            .as_deref(),
+        Some("Minimal Deep Tech")
+    );
+
+    // 3. Similarity classifier separates twins & fuzzy matches from genuinely distinct DJ genres
+    assert!(matches!(
+        classify_genre_similarity("Techno (Raw . Deep / Hypnotic", "Techno (Raw Deep Hypnotic"),
+        Some((GenreSimilarityKind::PunctuationTwin, _))
+    ));
+    assert!(matches!(
+        classify_genre_similarity("Minimal / Deep Tech", "Minimal Deep Tech"),
+        Some((GenreSimilarityKind::PunctuationTwin, _))
+    ));
+    assert!(matches!(
+        classify_genre_similarity("Tech House", "TechHouse"),
+        Some((GenreSimilarityKind::PunctuationTwin, _))
+    ));
+    assert!(matches!(
+        classify_genre_similarity("Deep Tech", "Minimal Deep Tech"),
+        Some((GenreSimilarityKind::FuzzyMatch, _))
+    ));
+    assert!(matches!(
+        classify_genre_similarity("Techno (Raw Deep Hypn", "Techno (Raw Deep Hypnotic)"),
+        Some((GenreSimilarityKind::FuzzyMatch, _))
+    ));
+
+    // Must NOT falsely pair distinct electronic subgenres
+    assert_eq!(classify_genre_similarity("House", "Deep House"), None);
+    assert_eq!(classify_genre_similarity("Deep House", "Tech House"), None);
+    assert_eq!(classify_genre_similarity("Techno", "Melodic Techno"), None);
+
+    // 4. Import-time matching respects all 3 policies and Keep Separate ignore list
+    let existing = vec![
+        "Techno (Raw Deep Hypnotic)".to_string(),
+        "Minimal Deep Tech".to_string(),
+    ];
+    assert_eq!(
+        match_existing_genre_on_import(
+            "Techno (Raw . Deep / Hypnotic",
+            &existing,
+            DuplicateGenreImportPolicy::AutoMergeTwinsQueueFuzzy,
+            &[],
+        ),
+        ImportGenreMatch::AutoMergedTwin {
+            target: "Techno (Raw Deep Hypnotic)".to_string(),
+        }
+    );
+    assert_eq!(
+        match_existing_genre_on_import(
+            "Techno (Raw . Deep / Hypnotic",
+            &existing,
+            DuplicateGenreImportPolicy::AlwaysQueueForReview,
+            &[],
+        ),
+        ImportGenreMatch::KeepIncoming {
+            similar_existing: Some((
+                "Techno (Raw Deep Hypnotic)".to_string(),
+                GenreSimilarityKind::PunctuationTwin,
+            )),
+        }
+    );
+    assert_eq!(
+        match_existing_genre_on_import(
+            "Techno (Raw . Deep / Hypnotic",
+            &existing,
+            DuplicateGenreImportPolicy::Off,
+            &[],
+        ),
+        ImportGenreMatch::KeepIncoming {
+            similar_existing: None,
+        }
+    );
+
+    let mut cfg = AppConfig::default();
+    assert!(cfg.ignore_similar_genre_pair("Deep Tech", "Minimal Deep Tech"));
+    assert_eq!(
+        match_existing_genre_on_import(
+            "Deep Tech",
+            &existing,
+            DuplicateGenreImportPolicy::AutoMergeTwinsQueueFuzzy,
+            &cfg.ignored_similar_genre_pairs,
+        ),
+        ImportGenreMatch::KeepIncoming {
+            similar_existing: None,
+        }
+    );
+    let pairs = find_similar_genre_pairs(
+        &[
+            GenreCount {
+                genre: "Deep Tech".to_string(),
+                count: 2,
+            },
+            GenreCount {
+                genre: "Minimal Deep Tech".to_string(),
+                count: 10,
+            },
+        ],
+        &cfg.ignored_similar_genre_pairs,
+    );
+    assert!(pairs.is_empty());
+}
+
+#[test]
+fn merge_genre_folder_moves_tracks_removes_junk_only_dirs_and_respects_write_tags() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    // Seed Organizer folders directly inside MUSIC\ via rescan
+    let src_dir = out.join("MUSIC").join("Techno (Raw . Deep - Hypnotic");
+    let dst_dir = out.join("MUSIC").join("Techno (Raw Deep Hypnotic)");
+    let other_src_dir = out.join("MUSIC").join("Deep-Step");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::create_dir_all(&other_src_dir).unwrap();
+
+    let moved_mp3 = src_dir.join("hypnotic_cut.mp3");
+    write_synthetic_mp3(
+        &moved_mp3,
+        Some("Techno (Raw . Deep / Hypnotic"),
+        Some("Artist"),
+        Some("Hypnotic Cut"),
+        0xD1,
+    );
+    // Simulate Windows Explorer Thumbs.db sitting inside the source folder
+    fs::write(src_dir.join("Thumbs.db"), b"thumbcache").unwrap();
+
+    write_synthetic_mp3(
+        &dst_dir.join("existing_cut.mp3"),
+        Some("Techno (Raw Deep Hypnotic)"),
+        Some("Artist"),
+        Some("Existing"),
+        0xD2,
+    );
+
+    // Second source has a real non-audio cover.jpg, so folder should remain after moving tracks
+    let kept_mp3 = other_src_dir.join("wobble.mp3");
+    write_synthetic_mp3(&kept_mp3, Some("Deep-Step"), Some("Artist"), Some("Wobble"), 0xD3);
+    fs::write(other_src_dir.join("cover.jpg"), b"jpegbytes").unwrap();
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let genre_engine = GenreEngine::new(&cfg.genre_aliases);
+    rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+
+    // 1. Merge with write_tags = true -> moves track, updates tag, removes Thumbs.db-only empty dir
+    let summary = merge_genre_folder(
+        &db,
+        Some(&out),
+        "Techno (Raw . Deep - Hypnotic",
+        "Techno (Raw Deep Hypnotic)",
+        LibraryMode::Organizer,
+        true,
+    )
+    .unwrap();
+    assert_eq!(summary.tracks_moved, 1);
+    assert_eq!(summary.tracks_failed, 0);
+    assert!(summary.empty_folder_removed);
+    assert!(!src_dir.exists());
+
+    let new_moved_path = dst_dir.join("hypnotic_cut.mp3");
+    assert!(new_moved_path.is_file());
+    let tagged = Probe::open(&new_moved_path).unwrap().read().unwrap();
+    let tag_genre = tagged.primary_tag().and_then(|t| t.genre()).map(|c| c.to_string());
+    assert_eq!(tag_genre.as_deref(), Some("Techno (Raw Deep Hypnotic)"));
+
+    // 2. Merge with write_tags = false -> moves track + updates DB, preserves original tag & keeps cover.jpg dir
+    let summary2 = merge_genre_folder(
+        &db,
+        Some(&out),
+        "Deep-Step",
+        "Dubstep",
+        LibraryMode::Organizer,
+        false,
+    )
+    .unwrap();
+    assert_eq!(summary2.tracks_moved, 1);
+    assert_eq!(summary2.tracks_failed, 0);
+    assert!(!summary2.empty_folder_removed);
+    assert!(other_src_dir.join("cover.jpg").is_file());
+
+    let moved_dub_path = out.join("MUSIC").join("Dubstep").join("wobble.mp3");
+    assert!(moved_dub_path.is_file());
+    let tagged2 = Probe::open(&moved_dub_path).unwrap().read().unwrap();
+    let tag_genre2 = tagged2.primary_tag().and_then(|t| t.genre()).map(|c| c.to_string());
+    assert_eq!(tag_genre2.as_deref(), Some("Deep-Step"));
+}
+
+#[test]
+fn import_pass_auto_merges_punctuation_twins_without_creating_duplicate_folder() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    let existing_dir = out.join("MUSIC").join("Techno (Raw Deep Hypnotic)");
+    fs::create_dir_all(&existing_dir).unwrap();
+
+    write_synthetic_mp3(
+        &existing_dir.join("seed_track.mp3"),
+        Some("Techno (Raw Deep Hypnotic)"),
+        Some("DJ"),
+        Some("Seed"),
+        0xE1,
+    );
+
+    // Clear aliases so genre resolution produces the unmerged punctuation variant;
+    // the import similarity guard should automatically route it into the existing twin folder!
+    let mut cfg = AppConfig {
+        watch_dir: Some(watch.clone()),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        duplicate_genre_import_policy: DuplicateGenreImportPolicy::AutoMergeTwinsQueueFuzzy,
+        ..Default::default()
+    };
+    cfg.genre_aliases.clear();
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let genre_engine = GenreEngine::new(&cfg.genre_aliases);
+    rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("incoming_twin.mp3"),
+        Some("Techno (Raw . Deep - Hypnotic"),
+        Some("DJ"),
+        Some("Incoming Twin"),
+        0xE2,
+    );
+
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    let pass = run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+    assert_eq!(pass.sorted_count, 1);
+
+    assert!(existing_dir.join("incoming_twin.mp3").is_file());
+    assert!(!out.join("MUSIC").join("Techno (Raw . Deep - Hypnotic").exists());
+
+    let counts = db.genre_counts_filtered(false).unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].genre, "Techno (Raw Deep Hypnotic)");
+    assert_eq!(counts[0].count, 2);
 }

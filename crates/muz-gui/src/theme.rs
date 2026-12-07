@@ -511,6 +511,16 @@ pub fn card_frame() -> egui::Frame {
         .inner_margin(Margin::same(12.0))
 }
 
+pub fn full_width_card<R>(
+    ui: &mut Ui,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width().max(0.0));
+        add_contents(ui)
+    })
+}
+
 pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) {
     let (fill, border, text_col) = status_pill_colors(palette(), color);
     let stroke = Stroke::new(1.0_f32, border);
@@ -928,7 +938,7 @@ pub fn responsive_split_bar(
             left_w = l.rect.width();
             let spacing_x = ui.spacing().item_spacing.x;
             let gap = if mem.right_w > 0.0 {
-                (avail - left_w - mem.right_w - spacing_x * 2.0).max(0.0)
+                (avail - left_w - mem.right_w - spacing_x).max(0.0)
             } else {
                 8.0
             };

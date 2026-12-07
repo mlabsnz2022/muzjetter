@@ -176,6 +176,40 @@ impl<S: Source<Item = i16>> Source for DeclickSource<S> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackSource {
+    Library,
+    ReGenre,
+    AiDetector,
+    Playlist,
+    SonicMap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackQueueItem {
+    pub track_id: i64,
+    pub file_path: PathBuf,
+    pub duration_secs_bits: u64,
+}
+
+impl PlaybackQueueItem {
+    pub fn new(track_id: i64, file_path: PathBuf, duration_secs: Option<f64>) -> Self {
+        Self {
+            track_id,
+            file_path,
+            duration_secs_bits: duration_secs.map(f64::to_bits).unwrap_or(u64::MAX),
+        }
+    }
+
+    pub fn duration_secs(&self) -> Option<f64> {
+        if self.duration_secs_bits == u64::MAX {
+            None
+        } else {
+            Some(f64::from_bits(self.duration_secs_bits))
+        }
+    }
+}
+
 pub struct AudioPlayer {
     selected_device: Option<String>,
     volume: f32,
@@ -190,6 +224,8 @@ pub struct AudioPlayer {
     is_paused: bool,
     muted: bool,
     needle_drop_percent: u8,
+    queue: Vec<PlaybackQueueItem>,
+    queue_source: Option<PlaybackSource>,
     last_error: Option<String>,
 }
 
@@ -209,6 +245,8 @@ impl AudioPlayer {
             is_paused: false,
             muted: false,
             needle_drop_percent: 25,
+            queue: Vec::new(),
+            queue_source: None,
             last_error: None,
         }
     }
@@ -528,10 +566,53 @@ impl AudioPlayer {
         self.stream = None;
     }
 
-    pub fn poll(&mut self) {
+    pub fn set_playback_queue(&mut self, source: PlaybackSource, items: Vec<PlaybackQueueItem>) {
+        if self.queue_source == Some(source) && self.queue == items {
+            return;
+        }
+        self.queue_source = Some(source);
+        self.queue = items;
+    }
+
+    pub fn queue_source(&self) -> Option<PlaybackSource> {
+        self.queue_source
+    }
+
+    pub fn next_in_queue_after(&self, after_track_id: i64) -> Option<(PlaybackQueueItem, PlaybackSource)> {
+        let source = self.queue_source?;
+        let pos = self
+            .queue
+            .iter()
+            .position(|it| it.track_id == after_track_id)?;
+        for item in self.queue.iter().skip(pos + 1) {
+            if item.file_path.exists() {
+                return Some((item.clone(), source));
+            }
+        }
+        None
+    }
+
+    /// Plays the next existing track after `after_track_id` in the active queue starting at 0:00.
+    pub fn play_next_in_queue(&mut self, after_track_id: i64) -> Option<(i64, PlaybackSource)> {
+        let (next_item, source) = self.next_in_queue_after(after_track_id)?;
+        let dur = next_item.duration_secs();
+        self.play_track(next_item.track_id, &next_item.file_path, dur, false);
+        if self.current_track_id == Some(next_item.track_id) {
+            Some((next_item.track_id, source))
+        } else {
+            None
+        }
+    }
+
+    /// Polls playback completion. Returns `Some(track_id)` only when a track finishes naturally.
+    pub fn poll(&mut self) -> Option<i64> {
         let finished = self.sink.as_ref().is_some_and(|s| s.empty());
         if finished {
+            let finished_id = self.current_track_id;
             self.stop();
+            finished_id
+        } else {
+            None
         }
     }
 
@@ -746,5 +827,37 @@ mod tests {
         assert_eq!(player.needle_drop_percent(), 5);
         player.set_needle_drop_percent(99);
         assert_eq!(player.needle_drop_percent(), 80);
+    }
+
+    #[test]
+    fn audio_player_queue_finds_next_existing_track_and_stops_at_end() {
+        let dir = std::env::temp_dir().join(format!(
+            "muzjetter_audio_queue_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("t1.mp3");
+        let f2_missing = dir.join("missing.mp3");
+        let f3 = dir.join("t3.mp3");
+        std::fs::write(&f1, b"a").unwrap();
+        std::fs::write(&f3, b"b").unwrap();
+
+        let mut player = AudioPlayer::new(None, 0.85);
+        player.set_playback_queue(
+            PlaybackSource::Library,
+            vec![
+                PlaybackQueueItem::new(10, f1, Some(120.0)),
+                PlaybackQueueItem::new(20, f2_missing, Some(130.0)),
+                PlaybackQueueItem::new(30, f3, Some(140.0)),
+            ],
+        );
+
+        let (next, src) = player.next_in_queue_after(10).unwrap();
+        assert_eq!(next.track_id, 30);
+        assert_eq!(src, PlaybackSource::Library);
+        assert!(player.next_in_queue_after(30).is_none());
+        assert!(player.next_in_queue_after(999).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

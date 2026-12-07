@@ -9,11 +9,11 @@ use muz_core::{
     ReGenreCounts, ReGenreDecision, ReGenreProposalRow, ReGenreScope,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer};
+use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple,
     adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
-    card_frame, list_header_height, list_text_secondary_size, list_text_size,
+    full_width_card, list_header_height, list_text_secondary_size, list_text_size,
     list_two_line_row_height, prominent_search_bar, responsive_split_bar, status_pill,
     styled_tab_button, text_muted, text_primary, toolbar_wrapped, TableColumnSpec,
 };
@@ -79,6 +79,7 @@ pub struct ReGenreViewState {
     pub focus_search_requested: bool,
     pub selection: MultiSelectState,
     pub pending_scroll_row: Option<usize>,
+    pub pending_autoplay_focus_id: Option<i64>,
     pub show_shortcuts_help: bool,
     pub override_target_proposal_ids: Vec<i64>,
     pub override_genre_input: String,
@@ -100,6 +101,7 @@ impl Default for ReGenreViewState {
             focus_search_requested: false,
             selection: MultiSelectState::default(),
             pending_scroll_row: None,
+            pending_autoplay_focus_id: None,
             show_shortcuts_help: false,
             override_target_proposal_ids: Vec::new(),
             override_genre_input: String::new(),
@@ -320,6 +322,77 @@ fn selected_or_focused_track_ids(
     }
 }
 
+fn resolve_decision_target_proposals<'a>(
+    filtered_proposals: &[&'a ReGenreProposalRow],
+    visible_track_ids: &[i64],
+    selection: &MultiSelectState,
+    playing_track_id: Option<i64>,
+) -> Vec<&'a ReGenreProposalRow> {
+    if let Some(pid) = playing_track_id {
+        if let Some(playing_row) = filtered_proposals.iter().copied().find(|p| {
+            p.track_id == pid
+                && !matches!(p.decision, ReGenreDecision::Applied | ReGenreDecision::Matched)
+        }) {
+            return vec![playing_row];
+        }
+    }
+
+    let targets = selected_or_focused_track_ids(visible_track_ids, selection);
+    filtered_proposals
+        .iter()
+        .copied()
+        .filter(|p| {
+            targets.contains(&p.track_id)
+                && !matches!(p.decision, ReGenreDecision::Applied | ReGenreDecision::Matched)
+        })
+        .collect()
+}
+
+fn advance_play_after_regene_decision(
+    acted_proposal_ids: &[i64],
+    filtered_proposals: &[&ReGenreProposalRow],
+    visible_track_ids: &[i64],
+    state: &mut ReGenreViewState,
+    config: &AppConfig,
+    audio: &mut AudioPlayer,
+) {
+    if !config.regene_auto_advance_play || acted_proposal_ids.is_empty() {
+        return;
+    }
+
+    let Some(last_idx) = filtered_proposals
+        .iter()
+        .rposition(|p| acted_proposal_ids.contains(&p.id))
+    else {
+        return;
+    };
+
+    if let Some((next_idx, next_row)) = filtered_proposals
+        .iter()
+        .enumerate()
+        .skip(last_idx + 1)
+        .find(|(_, p)| !acted_proposal_ids.contains(&p.id))
+    {
+        state
+            .selection
+            .handle_row_click(visible_track_ids, next_row.track_id, false, false);
+        state.pending_scroll_row = Some(next_idx);
+        audio.play_track(
+            next_row.track_id,
+            Path::new(&next_row.file_path),
+            next_row.duration_secs,
+            config.needle_drop_preview,
+        );
+    } else if let Some(playing_id) = audio.current_track_id() {
+        let playing_was_acted = filtered_proposals
+            .iter()
+            .any(|p| p.track_id == playing_id && acted_proposal_ids.contains(&p.id));
+        if playing_was_acted {
+            audio.stop();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_regene_tab(
     ui: &mut Ui,
@@ -340,7 +413,7 @@ pub fn render_regene_tab(
     let in_place = config.is_in_place_mode();
 
     // 1. Model & Analysis Control Card
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let mut download_clicked = false;
         let mut analyze_clicked = false;
 
@@ -491,7 +564,7 @@ pub fn render_regene_tab(
     ui.add_space(6.0);
 
     // 2. Review Filter Tabs & Bulk Action Bar
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let mut apply_clicked = false;
         let mut keep_all_clicked = false;
         let mut approve_all_clicked = false;
@@ -601,6 +674,15 @@ pub fn render_regene_tab(
             {
                 outcome.config_changed = true;
             }
+            if ui
+                .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
+                .on_hover_text(
+                    "Automatically play the next track from 0:00 when the current track finishes",
+                )
+                .changed()
+            {
+                outcome.config_changed = true;
+            }
             let nd_pct = config.needle_drop_percent.clamp(5, 80);
             if ui
                 .checkbox(&mut config.needle_drop_preview, format!("{nd_pct}% Drop"))
@@ -652,6 +734,16 @@ pub fn render_regene_tab(
 
     let visible_track_ids: Vec<i64> = filtered_proposals.iter().map(|p| p.track_id).collect();
     state.selection.retain_visible(&visible_track_ids);
+    if let Some(aid) = state.pending_autoplay_focus_id.take() {
+        if let Some(idx) = visible_track_ids.iter().position(|&id| id == aid) {
+            state
+                .selection
+                .handle_row_click(&visible_track_ids, aid, false, false);
+            state.pending_scroll_row = Some(idx);
+        }
+    }
+    let prev_playing_id = audio.current_track_id();
+    let mut acted_proposal_ids: Vec<i64> = Vec::new();
 
     // DJ Keyboard Controls (matching Library shortcuts when no text box or modal holds focus)
     let modal_open = !state.override_target_proposal_ids.is_empty()
@@ -785,29 +877,58 @@ pub fn render_regene_tab(
         if shift && ui.input(|i| i.key_pressed(egui::Key::Slash)) {
             state.show_shortcuts_help = !state.show_shortcuts_help;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::G)) {
-            let targets = selected_or_focused_track_ids(&visible_track_ids, &state.selection);
-            if !targets.is_empty() {
-                let matching_props: Vec<&ReGenreProposalRow> = filtered_proposals
-                    .iter()
-                    .copied()
-                    .filter(|p| {
-                        targets.contains(&p.track_id)
-                            && !matches!(
-                                p.decision,
-                                ReGenreDecision::Applied | ReGenreDecision::Matched
-                            )
-                    })
-                    .collect();
-                if let Some(first) = matching_props.first() {
-                    state.override_genre_input = match &first.decision {
-                        ReGenreDecision::Overridden(c) => c.clone(),
-                        _ => first.proposed_genre.clone(),
-                    };
-                    state.override_target_proposal_ids =
-                        matching_props.iter().map(|p| p.id).collect();
-                    state.override_just_opened = true;
+        if ui.input(|i| i.key_pressed(egui::Key::Y)) {
+            let matching_props = resolve_decision_target_proposals(
+                &filtered_proposals,
+                &visible_track_ids,
+                &state.selection,
+                audio.current_track_id(),
+            );
+            for p in matching_props {
+                if !matches!(
+                    p.decision,
+                    ReGenreDecision::Approved | ReGenreDecision::Overridden(_)
+                ) {
+                    engine.send(EngineCommand::SetReGenreDecision {
+                        proposal_id: p.id,
+                        decision: ReGenreDecision::Approved,
+                    });
+                    acted_proposal_ids.push(p.id);
                 }
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::K)) {
+            let matching_props = resolve_decision_target_proposals(
+                &filtered_proposals,
+                &visible_track_ids,
+                &state.selection,
+                audio.current_track_id(),
+            );
+            for p in matching_props {
+                if p.decision != ReGenreDecision::KeptOriginal {
+                    engine.send(EngineCommand::SetReGenreDecision {
+                        proposal_id: p.id,
+                        decision: ReGenreDecision::KeptOriginal,
+                    });
+                    acted_proposal_ids.push(p.id);
+                }
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::O) || i.key_pressed(egui::Key::G)) {
+            let matching_props = resolve_decision_target_proposals(
+                &filtered_proposals,
+                &visible_track_ids,
+                &state.selection,
+                audio.current_track_id(),
+            );
+            if let Some(first) = matching_props.first() {
+                state.override_genre_input = match &first.decision {
+                    ReGenreDecision::Overridden(c) => c.clone(),
+                    _ => first.proposed_genre.clone(),
+                };
+                state.override_target_proposal_ids =
+                    matching_props.iter().map(|p| p.id).collect();
+                state.override_just_opened = true;
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::E)) {
@@ -851,7 +972,7 @@ pub fn render_regene_tab(
 
     // 3. Proposal Review Table
     if filtered_proposals.is_empty() {
-        card_frame().show(ui, |ui| {
+        full_width_card(ui, |ui| {
             let msg = if !proposals.is_empty() && !search_needle.is_empty() {
                 "No Re-genre proposals match your search.".to_string()
             } else {
@@ -884,7 +1005,7 @@ pub fn render_regene_tab(
             ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
         let mut pending_ctx_open: Option<(usize, Pos2)> = None;
 
-        card_frame().show(ui, |ui| {
+        full_width_card(ui, |ui| {
             let table_avail_w = ui.available_width();
             let col_specs = [
                 TableColumnSpec {
@@ -1188,17 +1309,20 @@ pub fn render_regene_tab(
                                                         RichText::new("Approve")
                                                             .color(accent_emerald()),
                                                     )
+                                                    .on_hover_text("Approve proposed genre (Y)")
                                                     .clicked()
                                             {
                                                 engine.send(EngineCommand::SetReGenreDecision {
                                                     proposal_id: p.id,
                                                     decision: ReGenreDecision::Approved,
                                                 });
+                                                acted_proposal_ids.push(p.id);
                                             }
                                             if ui
                                                 .small_button(
                                                     RichText::new("Override…").color(accent_cyan()),
                                                 )
+                                                .on_hover_text("Override with custom genre (O / G)")
                                                 .clicked()
                                             {
                                                 state.override_target_proposal_ids = vec![p.id];
@@ -1209,12 +1333,16 @@ pub fn render_regene_tab(
                                                 };
                                             }
                                             if p.decision != ReGenreDecision::KeptOriginal
-                                                && ui.small_button("Keep").clicked()
+                                                && ui
+                                                    .small_button("Keep")
+                                                    .on_hover_text("Keep original genre (K)")
+                                                    .clicked()
                                             {
                                                 engine.send(EngineCommand::SetReGenreDecision {
                                                     proposal_id: p.id,
                                                     decision: ReGenreDecision::KeptOriginal,
                                                 });
+                                                acted_proposal_ids.push(p.id);
                                             }
                                         }
                                     }
@@ -1441,6 +1569,7 @@ pub fn render_regene_tab(
                                     proposal_id,
                                     decision: ReGenreDecision::Overridden(chosen.clone()),
                                 });
+                                acted_proposal_ids.push(proposal_id);
                             }
                             state.override_target_proposal_ids.clear();
                         }
@@ -1452,7 +1581,7 @@ pub fn render_regene_tab(
         }
     }
 
-    render_regene_context_menu(
+    let ctx_acted = render_regene_context_menu(
         ui.ctx(),
         config,
         playlists,
@@ -1462,6 +1591,37 @@ pub fn render_regene_tab(
         engine,
         &mut outcome,
     );
+    acted_proposal_ids.extend(ctx_acted);
+
+    advance_play_after_regene_decision(
+        &acted_proposal_ids,
+        &filtered_proposals,
+        &visible_track_ids,
+        state,
+        config,
+        audio,
+    );
+
+    let now_playing = audio.current_track_id();
+    if let Some(cid) = now_playing {
+        if visible_track_ids.contains(&cid)
+            && (now_playing != prev_playing_id
+                || audio.queue_source() == Some(PlaybackSource::ReGenre))
+        {
+            let q = filtered_proposals
+                .iter()
+                .map(|p| {
+                    PlaybackQueueItem::new(
+                        p.track_id,
+                        std::path::PathBuf::from(&p.file_path),
+                        p.duration_secs,
+                    )
+                })
+                .collect();
+            audio.set_playback_queue(PlaybackSource::ReGenre, q);
+        }
+    }
+
     if render_shared_tag_editor_modal(
         ui.ctx(),
         config,
@@ -1487,9 +1647,10 @@ fn render_regene_context_menu(
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
     outcome: &mut ReGenreRenderOutcome,
-) {
+) -> Vec<i64> {
+    let mut acted_ids = Vec::new();
     let Some(mut menu) = state.context_menu.take() else {
-        return;
+        return acted_ids;
     };
 
     let mut close_menu = false;
@@ -1547,6 +1708,7 @@ fn render_regene_context_menu(
                                     proposal_id: pid,
                                     decision: ReGenreDecision::Approved,
                                 });
+                                acted_ids.push(pid);
                             }
                             close_menu = true;
                         }
@@ -1554,7 +1716,7 @@ fn render_regene_context_menu(
                         if ui
                             .selectable_label(
                                 false,
-                                RichText::new("Override Genre... (G)").color(accent_cyan()),
+                                RichText::new("Override Genre... (O / G)").color(accent_cyan()),
                             )
                             .clicked()
                         {
@@ -1578,17 +1740,19 @@ fn render_regene_context_menu(
                                         proposal_id: menu.target_proposal_ids[0],
                                         decision: ReGenreDecision::Overridden(rg.clone()),
                                     });
+                                    acted_ids.push(menu.target_proposal_ids[0]);
                                     close_menu = true;
                                 }
                             }
                         }
 
-                        if ui.selectable_label(false, "Keep Original Genre").clicked() {
+                        if ui.selectable_label(false, "Keep Original Genre (K)").clicked() {
                             for &pid in &menu.target_proposal_ids {
                                 engine.send(EngineCommand::SetReGenreDecision {
                                     proposal_id: pid,
                                     decision: ReGenreDecision::KeptOriginal,
                                 });
+                                acted_ids.push(pid);
                             }
                             close_menu = true;
                         }
@@ -1804,6 +1968,7 @@ fn render_regene_context_menu(
         menu.just_opened = false;
         state.context_menu = Some(menu);
     }
+    acted_ids
 }
 
 fn render_regene_shortcuts_window(ctx: &egui::Context, state: &mut ReGenreViewState) {
@@ -1827,7 +1992,9 @@ fn render_regene_shortcuts_window(ctx: &egui::Context, state: &mut ReGenreViewSt
                 ("M", "Mute / Unmute preview audio"),
                 ("X", "Tick / untick checkboxes for highlighted rows"),
                 ("P", "Add checked / highlighted / playing track(s) to current Set"),
-                ("G", "Override / assign Genre on selected / focused proposals"),
+                ("Y", "Approve proposed genre on playing track (or selected if none playing)"),
+                ("O / G", "Override / assign Genre on playing track (or selected if none playing)"),
+                ("K", "Keep original genre on playing track (or selected if none playing)"),
                 ("E", "Edit embedded tags in place (Genre, Artist, Title, Album, BPM, Key, Comment)"),
                 ("Delete", "Move selected / focused tracks to Recycle Bin"),
                 ("F3 / Ctrl+F or /", "Focus search box & replace existing text"),
@@ -1937,5 +2104,38 @@ mod tests {
         assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![2, 1, 3]);
         list.sort_by(|x, y| compare_regene_proposals(x, y, ReGenreSortColumn::Decision, false));
         assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 1, 2]);
+    }
+
+    #[test]
+    fn regene_decision_targets_prioritize_playing_then_selection() {
+        let mut a = stub_row(1, "A", "One", "House", "Tech House", 0.9, ReGenreDecision::Pending);
+        a.track_id = 101;
+        let mut b = stub_row(2, "B", "Two", "House", "Minimal", 0.8, ReGenreDecision::Pending);
+        b.track_id = 102;
+        let mut c = stub_row(3, "C", "Three", "Techno", "House", 0.7, ReGenreDecision::Applied);
+        c.track_id = 103;
+        let filtered = vec![&a, &b, &c];
+        let visible_ids = vec![101, 102, 103];
+
+        let mut sel = MultiSelectState::default();
+        sel.checked_ids.insert(101);
+        sel.handle_row_click(&visible_ids, 101, false, false);
+
+        // Playing track wins over checked/highlighted row
+        let playing_target =
+            resolve_decision_target_proposals(&filtered, &visible_ids, &sel, Some(102));
+        assert_eq!(playing_target.iter().map(|p| p.id).collect::<Vec<_>>(), vec![2]);
+
+        // Nothing playing -> falls back to selected tracks
+        let sel_targets = resolve_decision_target_proposals(&filtered, &visible_ids, &sel, None);
+        assert_eq!(sel_targets.iter().map(|p| p.id).collect::<Vec<_>>(), vec![1]);
+
+        // Playing track already Applied -> falls back cleanly to selection instead of acting on Applied
+        let applied_playing =
+            resolve_decision_target_proposals(&filtered, &visible_ids, &sel, Some(103));
+        assert_eq!(
+            applied_playing.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![1]
+        );
     }
 }

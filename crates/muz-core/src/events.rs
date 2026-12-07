@@ -6,7 +6,7 @@ use crate::ai_detect::AiScanSummary;
 use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
 use crate::disk::DiskStatus;
-use crate::organizer::TidyFoldersSummary;
+use crate::organizer::{MergeGenreFolderSummary, TidyFoldersSummary};
 use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope, TagEditPatch};
 use crate::scanner::ZipKind;
@@ -29,6 +29,7 @@ pub enum TaskKind {
     TidyingFolders,
     DownloadingUpdate,
     AnalyzingSonicMap,
+    MergingGenreFolders,
 }
 
 impl TaskKind {
@@ -48,6 +49,7 @@ impl TaskKind {
             Self::TidyingFolders => "Tidying Library Folders",
             Self::DownloadingUpdate => "Downloading App Update",
             Self::AnalyzingSonicMap => "Building Sonic Map",
+            Self::MergingGenreFolders => "Merging Genre Folders",
         }
     }
 }
@@ -127,6 +129,8 @@ pub enum EngineEvent {
     SonicMapAnalysisFinished(SonicMapBuildSummary),
     PlaylistExportFinished(PlaylistExportSummary),
     TidyFoldersFinished(TidyFoldersSummary),
+    GenreFolderMerged(MergeGenreFolderSummary),
+    EmptyGenreFoldersCleaned { removed_count: usize },
     TagEditFinished {
         updated: usize,
         failed: usize,
@@ -171,6 +175,12 @@ pub enum EngineCommand {
     DeleteTracks { ids: Vec<i64>, permanent: bool },
     ReassignTrackGenre { track_id: i64, new_genre: String },
     ReassignTracksGenre { track_ids: Vec<i64>, new_genre: String },
+    MergeGenreFolder {
+        source_genre: String,
+        target_genre: String,
+        write_tags: bool,
+    },
+    CleanupEmptyGenreFolders,
     UndoLastBatch,
     ClearScanHistory { watch_dir: PathBuf },
     DownloadReGenreModel,

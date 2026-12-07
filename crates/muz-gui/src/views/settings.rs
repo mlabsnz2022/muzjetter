@@ -1,18 +1,189 @@
 use egui::{Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{
     config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode,
-    EngineCommand, EngineHandle, OutputSwitchBehavior, CURRENT_APP_VERSION,
+    DuplicateGenreImportPolicy, EngineCommand, EngineHandle, OutputSwitchBehavior,
+    CURRENT_APP_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    card_frame, palette_for, responsive_split_bar, status_pill, accent_amber, accent_cyan,
-    accent_emerald, accent_red, text_muted, text_primary,
+    accent_amber, accent_cyan, accent_emerald, accent_red, full_width_card, palette_for,
+    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
+    text_primary, toolbar_wrapped,
 };
 use crate::views::help::{open_online_manual, open_pdf_manual, TourTrack};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    AppearanceUi,
+    AudioPlayback,
+    ScanningFiles,
+    GenresLibrary,
+    MaintenanceHelp,
+}
+
+impl SettingsTab {
+    pub const ALL: &'static [Self] = &[
+        Self::AppearanceUi,
+        Self::AudioPlayback,
+        Self::ScanningFiles,
+        Self::GenresLibrary,
+        Self::MaintenanceHelp,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AppearanceUi => "Appearance & UI",
+            Self::AudioPlayback => "Audio & Playback",
+            Self::ScanningFiles => "Scanning & Files",
+            Self::GenresLibrary => "Genres & Library",
+            Self::MaintenanceHelp => "Maintenance & Help",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSectionId {
+    Theme,
+    InterfaceDisplay,
+    LibraryDisplay,
+    AudioPlayback,
+    ScanningSafety,
+    DedupeZip,
+    DiskThresholds,
+    OutputLibraries,
+    GenreMerging,
+    GenreAliases,
+    DbMaintenance,
+    ScanHistory,
+    UpdatesModels,
+    HelpTours,
+}
+
+pub struct SettingsSectionMeta {
+    pub id: SettingsSectionId,
+    pub tab: SettingsTab,
+    pub title: &'static str,
+    pub keywords: &'static str,
+}
+
+pub const SETTINGS_SECTIONS: &[SettingsSectionMeta] = &[
+    SettingsSectionMeta {
+        id: SettingsSectionId::Theme,
+        tab: SettingsTab::AppearanceUi,
+        title: "Appearance & Color Theme",
+        keywords: "theme color palette dark light midnight slate daytime paper catppuccin nord tokyo booth",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::InterfaceDisplay,
+        tab: SettingsTab::AppearanceUi,
+        title: "Interface & Display",
+        keywords: "tooltips hover navigation tabs left center alignment list text size font scale",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::LibraryDisplay,
+        tab: SettingsTab::AppearanceUi,
+        title: "Library Display",
+        keywords: "hide loops folder filter library display",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::AudioPlayback,
+        tab: SettingsTab::AudioPlayback,
+        title: "Audio Playback",
+        keywords: "audio device output volume mute needle drop percent jump autoplay auto-play continuous next track re-genre approve override keep advance",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::ScanningSafety,
+        tab: SettingsTab::ScanningFiles,
+        title: "Scanning & Download Safety",
+        keywords: "auto-watch filesystem watcher catchup startup interval sweep settle delay scan mode packs apps copy move safety agreement warnings",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::DedupeZip,
+        tab: SettingsTab::ScanningFiles,
+        title: "Duplicate Detection & ZIP Cleanup",
+        keywords: "duplicate dedupe blake3 size recycle bin zip ambiguous archive sample pack keywords",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::DiskThresholds,
+        tab: SettingsTab::ScanningFiles,
+        title: "Disk Space Thresholds",
+        keywords: "disk space threshold warning critical pause gb free",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::OutputLibraries,
+        tab: SettingsTab::GenresLibrary,
+        title: "Output Libraries & Destination Switching",
+        keywords: "output library destination switch profile database folder watch tidy legacy music",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::GenreMerging,
+        tab: SettingsTab::GenresLibrary,
+        title: "Genre Folder Merging & Duplicate Prevention",
+        keywords: "merge genre folder duplicate twin fuzzy similar import embedded id3 tag keep separate",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::GenreAliases,
+        tab: SettingsTab::GenresLibrary,
+        title: "Genre Alias Rules",
+        keywords: "genre alias rule shorthand mapping beatport dnb hip-hop reset",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::DbMaintenance,
+        tab: SettingsTab::MaintenanceHelp,
+        title: "Library Database Maintenance",
+        keywords: "database sqlite rescan sync prune missing files",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::ScanHistory,
+        tab: SettingsTab::MaintenanceHelp,
+        title: "Source Folder Scan History",
+        keywords: "scan history tracked items watch folder reset",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::UpdatesModels,
+        tab: SettingsTab::MaintenanceHelp,
+        title: "App Updates & Offline AI Models",
+        keywords: "update github release version offline onnx ai detector discogs effnet fakeprint model download",
+    },
+    SettingsSectionMeta {
+        id: SettingsSectionId::HelpTours,
+        tab: SettingsTab::MaintenanceHelp,
+        title: "Interactive Tours, Context Help & User Manual",
+        keywords: "tour onboarding spotlight context help f1 pdf online manual",
+    },
+];
+
+pub fn matching_settings_sections(query: &str) -> Vec<SettingsSectionId> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return SETTINGS_SECTIONS.iter().map(|s| s.id).collect();
+    }
+    SETTINGS_SECTIONS
+        .iter()
+        .filter(|sec| {
+            let haystack = format!(
+                "{} {} {}",
+                sec.title.to_ascii_lowercase(),
+                sec.tab.label().to_ascii_lowercase(),
+                sec.keywords
+            );
+            tokens.iter().all(|tok| haystack.contains(tok))
+        })
+        .map(|s| s.id)
+        .collect()
+}
+
 #[derive(Default)]
 pub struct SettingsViewState {
+    pub active_tab: SettingsTab,
+    pub search: String,
+    pub focus_search_requested: bool,
     pub new_alias_key: String,
     pub new_alias_target: String,
     pub custom_pack_keywords_draft: String,
@@ -53,8 +224,85 @@ pub fn render_settings(
         state.audio_devices_loaded = true;
     }
 
+    let trimmed_query = state.search.trim().to_string();
+    let is_searching = !trimmed_query.is_empty();
+    let matched_ids = if is_searching {
+        matching_settings_sections(&trimmed_query)
+    } else {
+        Vec::new()
+    };
+
+    full_width_card(ui, |ui| {
+        toolbar_wrapped(ui, |ui| {
+            prominent_search_bar(
+                ui,
+                "settings_search",
+                &mut state.search,
+                "Search all settings… (F3)",
+                &mut state.focus_search_requested,
+                220.0,
+                380.0,
+            );
+            if is_searching {
+                status_pill(
+                    ui,
+                    &format!("{} match(es) across all tabs", matched_ids.len()),
+                    if matched_ids.is_empty() {
+                        accent_amber()
+                    } else {
+                        accent_cyan()
+                    },
+                );
+                if ui.small_button("✕ Clear Search").clicked() {
+                    state.search.clear();
+                }
+            }
+        });
+        ui.add_space(6.0);
+        toolbar_wrapped(ui, |ui| {
+            for &tab in SettingsTab::ALL {
+                let is_active = !is_searching && state.active_tab == tab;
+                if styled_tab_button(ui, is_active, tab.label(), text_primary()).clicked() {
+                    state.active_tab = tab;
+                    state.search.clear();
+                }
+            }
+        });
+    });
+
+    ui.add_space(8.0);
+
+    let show_sec = |id: SettingsSectionId, tab: SettingsTab| -> bool {
+        if is_searching {
+            matched_ids.contains(&id)
+        } else {
+            state.active_tab == tab
+        }
+    };
+    let section_tab_badge = |ui: &mut Ui, tab: SettingsTab| {
+        if is_searching {
+            status_pill(ui, tab.label(), accent_cyan());
+        }
+    };
+
     ScrollArea::vertical().id_salt("settings_scroll").show(ui, |ui| {
-        card_frame().show(ui, |ui| {
+        if is_searching && matched_ids.is_empty() {
+            full_width_card(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("No settings matched \"{trimmed_query}\"."))
+                        .strong()
+                        .color(text_primary()),
+                );
+                ui.add_space(4.0);
+                if ui.button("Clear Search").clicked() {
+                    state.search.clear();
+                }
+            });
+            return;
+        }
+
+        if show_sec(SettingsSectionId::Theme, SettingsTab::AppearanceUi) {
+        full_width_card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Appearance & Color Theme")
@@ -62,6 +310,7 @@ pub fn render_settings(
                         .strong()
                         .color(text_primary()),
                 );
+                section_tab_badge(ui, SettingsTab::AppearanceUi);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     status_pill(ui, config.theme.label(), accent_cyan());
                 });
@@ -158,8 +407,10 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
+        if show_sec(SettingsSectionId::InterfaceDisplay, SettingsTab::AppearanceUi) {
+        full_width_card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Interface & Display")
@@ -167,6 +418,7 @@ pub fn render_settings(
                         .strong()
                         .color(text_primary()),
                 );
+                section_tab_badge(ui, SettingsTab::AppearanceUi);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     status_pill(
                         ui,
@@ -190,6 +442,23 @@ pub fn render_settings(
                 .size(11.5)
                 .color(text_muted()),
             );
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Main navigation tabs alignment:");
+                if ui
+                    .radio_value(&mut config.center_nav_tabs, false, "Left")
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .radio_value(&mut config.center_nav_tabs, true, "Centered")
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -228,8 +497,10 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
+        if show_sec(SettingsSectionId::AudioPlayback, SettingsTab::AudioPlayback) {
+        full_width_card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Audio Playback")
@@ -237,6 +508,7 @@ pub fn render_settings(
                         .strong()
                         .color(text_primary()),
                 );
+                section_tab_badge(ui, SettingsTab::AudioPlayback);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Refresh Devices").clicked() {
                         state.available_audio_devices = AudioPlayer::list_output_devices();
@@ -315,17 +587,43 @@ pub fn render_settings(
                 .size(11.5)
                 .color(text_muted()),
             );
+
+            ui.add_space(6.0);
+            changed |= ui
+                .checkbox(
+                    &mut config.continuous_autoplay,
+                    "Auto-play next track continuously in lists (starts next track from 0:00 when current track finishes)",
+                )
+                .on_hover_text(
+                    "Applies to Library, Re-genre Lab, AI Detector, Sound Map Neighbors, and Set Builder (also toggleable on each tab and the Now Playing bar).",
+                )
+                .changed();
+
+            changed |= ui
+                .checkbox(
+                    &mut config.regene_auto_advance_play,
+                    "Re-genre Lab: immediately play next track after Approve, Override, or Keep",
+                )
+                .on_hover_text(
+                    "When you press Y/O/K or click Approve/Override/Keep in Re-genre Lab, jump straight to and preview the next track in the list.",
+                )
+                .changed();
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Scanning & Download Safety")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::ScanningSafety, SettingsTab::ScanningFiles) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Scanning & Download Safety")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::ScanningFiles);
+            });
             ui.separator();
 
             changed |= ui
@@ -442,14 +740,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Output Libraries & Destination Switching")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::OutputLibraries, SettingsTab::GenresLibrary) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Output Libraries & Destination Switching")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::GenresLibrary);
+            });
             ui.separator();
 
             ui.label(RichText::new("When selecting a different Output Folder:").strong());
@@ -578,14 +881,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Duplicate Detection & ZIP Cleanup")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::DedupeZip, SettingsTab::ScanningFiles) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Duplicate Detection & ZIP Cleanup")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::ScanningFiles);
+            });
             ui.separator();
 
             ui.label(RichText::new("Duplicate detection mode:").strong());
@@ -661,14 +969,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Disk Space Thresholds")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::DiskThresholds, SettingsTab::ScanningFiles) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Disk Space Thresholds")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::ScanningFiles);
+            });
             ui.separator();
 
             ui.horizontal(|ui| {
@@ -694,14 +1007,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Library Display")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::LibraryDisplay, SettingsTab::AppearanceUi) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Library Display")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::AppearanceUi);
+            });
             ui.separator();
 
             changed |= ui
@@ -716,14 +1034,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Library Database Maintenance")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::DbMaintenance, SettingsTab::MaintenanceHelp) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Library Database Maintenance")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::MaintenanceHelp);
+            });
             ui.separator();
             ui.label(
                 RichText::new(
@@ -777,14 +1100,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Source Folder Scan History")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::ScanHistory, SettingsTab::MaintenanceHelp) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Source Folder Scan History")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::MaintenanceHelp);
+            });
             ui.separator();
             ui.label(
                 RichText::new(
@@ -842,8 +1170,82 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
+        if show_sec(SettingsSectionId::GenreMerging, SettingsTab::GenresLibrary) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Genre Folder Merging & Duplicate Prevention")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::GenresLibrary);
+            });
+            ui.separator();
+
+            ui.label(
+                RichText::new(
+                    "When importing downloads with a genre name similar to an existing folder:",
+                )
+                .strong(),
+            );
+            for policy in [
+                DuplicateGenreImportPolicy::AutoMergeTwinsQueueFuzzy,
+                DuplicateGenreImportPolicy::AlwaysQueueForReview,
+                DuplicateGenreImportPolicy::Off,
+            ] {
+                changed |= ui
+                    .radio_value(
+                        &mut config.duplicate_genre_import_policy,
+                        policy,
+                        policy.label(),
+                    )
+                    .on_hover_text(policy.description())
+                    .changed();
+            }
+
+            ui.add_space(6.0);
+            changed |= ui
+                .checkbox(
+                    &mut config.merge_genre_writes_tags,
+                    "Write embedded audio GENRE tags when merging genre folders (keeps Rekordbox/Serato/Traktor in sync)",
+                )
+                .on_hover_text(
+                    "When enabled, merging Genre A into Genre B also rewrites the audio file's embedded GENRE tag to match Genre B.",
+                )
+                .changed();
+
+            if !config.ignored_similar_genre_pairs.is_empty() {
+                ui.add_space(6.0);
+                let count = config.ignored_similar_genre_pairs.len();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Ignored similar genre pairs (Keep Separate): {count}"
+                        ))
+                        .size(12.0)
+                        .color(text_muted()),
+                    );
+                    if ui
+                        .small_button(format!("Reset 'Keep Separate' Pairs ({count})"))
+                        .on_hover_text(
+                            "Allow previously dismissed similar genre pairs to appear in Dashboard review again",
+                        )
+                        .clicked()
+                    {
+                        changed |= config.clear_ignored_similar_genre_pairs();
+                    }
+                });
+            }
+        });
+
+        ui.add_space(8.0);
+        }
+
+        if show_sec(SettingsSectionId::GenreAliases, SettingsTab::GenresLibrary) {
+        full_width_card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Genre Alias Rules")
@@ -851,6 +1253,7 @@ pub fn render_settings(
                         .strong()
                         .color(text_primary()),
                 );
+                section_tab_badge(ui, SettingsTab::GenresLibrary);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Reset Defaults").clicked() {
                         config.genre_aliases = default_genre_aliases();
@@ -914,14 +1317,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("App Updates & Offline AI Models")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::UpdatesModels, SettingsTab::MaintenanceHelp) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("App Updates & Offline AI Models")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::MaintenanceHelp);
+            });
             ui.separator();
 
             ui.horizontal_wrapped(|ui| {
@@ -1023,14 +1431,19 @@ pub fn render_settings(
         });
 
         ui.add_space(8.0);
+        }
 
-        card_frame().show(ui, |ui| {
-            ui.label(
-                RichText::new("Interactive Tours, Context Help & User Manual")
-                    .size(15.0)
-                    .strong()
-                    .color(text_primary()),
-            );
+        if show_sec(SettingsSectionId::HelpTours, SettingsTab::MaintenanceHelp) {
+        full_width_card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Interactive Tours, Context Help & User Manual")
+                        .size(15.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                section_tab_badge(ui, SettingsTab::MaintenanceHelp);
+            });
             ui.separator();
             ui.label(
                 RichText::new(
@@ -1075,10 +1488,27 @@ pub fn render_settings(
                 }
             });
         });
+        }
     });
 
     if changed {
         engine.send(EngineCommand::UpdateConfig(config.clone()));
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_search_finds_sections_across_all_tabs() {
+        assert_eq!(matching_settings_sections("").len(), SETTINGS_SECTIONS.len());
+        assert!(matching_settings_sections("tooltip").contains(&SettingsSectionId::InterfaceDisplay));
+        assert!(matching_settings_sections("needle autoplay").contains(&SettingsSectionId::AudioPlayback));
+        assert!(matching_settings_sections("blake3").contains(&SettingsSectionId::DedupeZip));
+        assert!(matching_settings_sections("merge tag").contains(&SettingsSectionId::GenreMerging));
+        assert!(matching_settings_sections("onnx").contains(&SettingsSectionId::UpdatesModels));
+        assert!(matching_settings_sections("definitely_no_match_xyz").is_empty());
+    }
 }

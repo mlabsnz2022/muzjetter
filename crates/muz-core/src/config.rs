@@ -136,6 +136,174 @@ fn default_active_library_id() -> String {
     "default".to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenreFamilyRule {
+    pub name: String,
+    pub keywords: Vec<String>,
+}
+
+/// Normalizes a genre name for matching: lowercases, replaces punctuation with spaces, and collapses whitespace.
+pub fn normalize_genre_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+pub fn default_genre_families() -> Vec<GenreFamilyRule> {
+    let defs: &[(&str, &[&str])] = &[
+        (
+            "Drum & Bass",
+            &[
+                "drum bass",
+                "drum n bass",
+                "drum and bass",
+                "dnb",
+                "jungle",
+                "neurofunk",
+                "liquid funk",
+                "jump up",
+                "liquid dnb",
+            ],
+        ),
+        (
+            "House",
+            &[
+                "house",
+                "garage",
+                "ukg",
+                "2 step",
+                "amapiano",
+                "disco",
+                "nu disco",
+                "jackin",
+                "balearic",
+                "gqom",
+                "techhouse",
+                "deephouse",
+                "afrohouse",
+                "basshouse",
+            ],
+        ),
+        (
+            "Techno",
+            &[
+                "techno",
+                "minimal",
+                "deep tech",
+                "latin tech",
+                "tech",
+                "hardcore",
+                "hardstyle",
+                "gabber",
+                "acid",
+                "ebm",
+                "industrial",
+                "schranz",
+            ],
+        ),
+        (
+            "Dub",
+            &[
+                "dubstep",
+                "deepstep",
+                "dub",
+                "riddim",
+                "brostep",
+                "tearout",
+                "reggae",
+                "roots",
+                "ska",
+                "steppers",
+                "halftime",
+            ],
+        ),
+        (
+            "Trance & Psy",
+            &["trance", "psytrance", "psy", "goa", "uplifting", "progressive"],
+        ),
+        (
+            "Bass & Breaks",
+            &[
+                "breakbeat",
+                "breaks",
+                "break",
+                "bass",
+                "uk bass",
+                "bassline",
+                "electro",
+                "grime",
+                "trap",
+                "footwork",
+                "juke",
+                "baile",
+                "jersey club",
+            ],
+        ),
+        (
+            "Hip-Hop & Urban",
+            &[
+                "hip hop",
+                "hiphop",
+                "rap",
+                "r b",
+                "rnb",
+                "soul",
+                "funk",
+                "afrobeats",
+                "dancehall",
+                "reggaeton",
+                "latin",
+                "boom bap",
+            ],
+        ),
+        (
+            "Pop & Electronic",
+            &[
+                "pop",
+                "synthpop",
+                "synthwave",
+                "synth",
+                "electronica",
+                "ambient",
+                "downtempo",
+                "chillout",
+                "chillwave",
+                "vaporwave",
+                "lo fi",
+                "lofi",
+                "trip hop",
+                "idm",
+                "edm",
+                "indie",
+                "rock",
+                "jazz",
+                "classical",
+            ],
+        ),
+    ];
+
+    defs.iter()
+        .map(|(name, kws)| GenreFamilyRule {
+            name: (*name).to_string(),
+            keywords: kws.iter().map(|k| (*k).to_string()).collect(),
+        })
+        .collect()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -162,6 +330,42 @@ impl AmbiguousZipPolicy {
             Self::AskBeforeExtracting => "Ask me before extracting (Recommended)",
             Self::DefaultToSamplePack => "Default to Sample Pack (Safe)",
             Self::AutoBestGuess => "Auto-guess best match",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DuplicateGenreImportPolicy {
+    #[default]
+    AutoMergeTwinsQueueFuzzy,
+    AlwaysQueueForReview,
+    Off,
+}
+
+impl DuplicateGenreImportPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoMergeTwinsQueueFuzzy => {
+                "Auto-merge punctuation twins, queue fuzzy matches for review (Recommended)"
+            }
+            Self::AlwaysQueueForReview => {
+                "Always queue similar genre folders for review (never auto-merge on import)"
+            }
+            Self::Off => "Off (keep exact normalized tag folder names)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::AutoMergeTwinsQueueFuzzy => {
+                "Routes punctuation/case twins straight into your existing folder automatically, while queuing looser fuzzy matches for non-blocking review on Dashboard."
+            }
+            Self::AlwaysQueueForReview => {
+                "Never auto-merges during import; flags all punctuation twins and fuzzy matches in the Dashboard Similar Genres review modal."
+            }
+            Self::Off => {
+                "Creates folders directly from normalized tag names without matching existing library folders."
+            }
         }
     }
 }
@@ -311,6 +515,10 @@ pub struct AppConfig {
     pub pinned_genre_pills: Vec<String>,
     pub group_genres_by_family: bool,
     pub auto_play_on_nav: bool,
+    #[serde(default)]
+    pub continuous_autoplay: bool,
+    #[serde(default = "default_true")]
+    pub regene_auto_advance_play: bool,
     pub needle_drop_preview: bool,
     #[serde(default = "default_true")]
     pub sonic_map_needle_drop: bool,
@@ -331,7 +539,19 @@ pub struct AppConfig {
     pub show_tooltips: bool,
     #[serde(default = "default_list_text_size")]
     pub list_text_size: f32,
+    #[serde(default)]
+    pub center_nav_tabs: bool,
+    #[serde(default)]
+    pub duplicate_genre_import_policy: DuplicateGenreImportPolicy,
+    #[serde(default = "default_true")]
+    pub merge_genre_writes_tags: bool,
+    #[serde(default)]
+    pub ignored_similar_genre_pairs: Vec<String>,
     pub genre_aliases: BTreeMap<String, String>,
+    #[serde(default = "default_genre_families")]
+    pub genre_families: Vec<GenreFamilyRule>,
+    #[serde(default)]
+    pub genre_family_overrides: BTreeMap<String, String>,
 }
 
 impl Default for AppConfig {
@@ -370,6 +590,8 @@ impl Default for AppConfig {
             pinned_genre_pills: Vec::new(),
             group_genres_by_family: false,
             auto_play_on_nav: false,
+            continuous_autoplay: false,
+            regene_auto_advance_play: true,
             needle_drop_preview: false,
             sonic_map_needle_drop: true,
             needle_drop_percent: default_needle_drop_percent(),
@@ -382,7 +604,13 @@ impl Default for AppConfig {
             theme: AppTheme::default(),
             show_tooltips: true,
             list_text_size: default_list_text_size(),
+            center_nav_tabs: false,
+            duplicate_genre_import_policy: DuplicateGenreImportPolicy::default(),
+            merge_genre_writes_tags: true,
+            ignored_similar_genre_pairs: Vec::new(),
             genre_aliases: default_genre_aliases(),
+            genre_families: default_genre_families(),
+            genre_family_overrides: BTreeMap::new(),
         }
     }
 }
@@ -429,6 +657,12 @@ pub fn default_genre_aliases() -> BTreeMap<String, String> {
         ("hardstyle", "Hardstyle"),
         ("dubstep", "Dubstep"),
         ("trap", "Trap"),
+        ("minimal / deep tech", "Minimal Deep Tech"),
+        ("minimal/deep tech", "Minimal Deep Tech"),
+        ("minimal - deep tech", "Minimal Deep Tech"),
+        ("techno (raw / deep / hypnotic)", "Techno (Raw Deep Hypnotic)"),
+        ("techno (raw . deep / hypnotic)", "Techno (Raw Deep Hypnotic)"),
+        ("techno (peak time / driving)", "Techno (Peak Time Driving)"),
     ];
 
     pairs
@@ -682,6 +916,140 @@ impl AppConfig {
         self.library_visible_columns = default_library_visible_columns();
     }
 
+    pub fn set_genre_family_override(&mut self, genre: &str, family_name: &str) {
+        let key = normalize_genre_key(genre);
+        let fam = family_name.trim();
+        if key.is_empty() || fam.is_empty() {
+            return;
+        }
+        self.genre_family_overrides.insert(key, fam.to_string());
+    }
+
+    pub fn clear_genre_family_override(&mut self, genre: &str) -> bool {
+        let key = normalize_genre_key(genre);
+        self.genre_family_overrides.remove(&key).is_some()
+    }
+
+    pub fn has_genre_family_override(&self, genre: &str) -> bool {
+        let key = normalize_genre_key(genre);
+        !key.is_empty() && self.genre_family_overrides.contains_key(&key)
+    }
+
+    pub fn add_genre_family(&mut self, name: &str, keywords: Vec<String>) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("Other")
+            || trimmed.eq_ignore_ascii_case("Special / Holding")
+        {
+            return false;
+        }
+        if self
+            .genre_families
+            .iter()
+            .any(|f| f.name.eq_ignore_ascii_case(trimmed))
+        {
+            return false;
+        }
+        let clean_kws: Vec<String> = keywords
+            .into_iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
+        self.genre_families.push(GenreFamilyRule {
+            name: trimmed.to_string(),
+            keywords: clean_kws,
+        });
+        true
+    }
+
+    pub fn rename_genre_family(&mut self, old_name: &str, new_name: &str) -> bool {
+        let old_trimmed = old_name.trim();
+        let new_trimmed = new_name.trim();
+        if old_trimmed.is_empty()
+            || new_trimmed.is_empty()
+            || new_trimmed.eq_ignore_ascii_case("Other")
+            || new_trimmed.eq_ignore_ascii_case("Special / Holding")
+        {
+            return false;
+        }
+        let Some(idx) = self
+            .genre_families
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(old_trimmed))
+        else {
+            return false;
+        };
+        if !old_trimmed.eq_ignore_ascii_case(new_trimmed)
+            && self
+                .genre_families
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case(new_trimmed))
+        {
+            return false;
+        }
+        self.genre_families[idx].name = new_trimmed.to_string();
+        for target in self.genre_family_overrides.values_mut() {
+            if target.eq_ignore_ascii_case(old_trimmed) {
+                *target = new_trimmed.to_string();
+            }
+        }
+        true
+    }
+
+    pub fn delete_genre_family(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        let before = self.genre_families.len();
+        self.genre_families
+            .retain(|f| !f.name.eq_ignore_ascii_case(trimmed));
+        self.genre_family_overrides
+            .retain(|_, v| !v.eq_ignore_ascii_case(trimmed));
+        self.genre_families.len() != before
+    }
+
+    pub fn move_genre_family(&mut self, name: &str, delta: isize) -> bool {
+        let trimmed = name.trim();
+        let Some(idx) = self
+            .genre_families
+            .iter()
+            .position(|f| f.name.eq_ignore_ascii_case(trimmed))
+        else {
+            return false;
+        };
+        let target_idx = idx as isize + delta;
+        if target_idx < 0 || target_idx >= self.genre_families.len() as isize {
+            return false;
+        }
+        self.genre_families.swap(idx, target_idx as usize);
+        true
+    }
+
+    pub fn reset_genre_families_to_defaults(&mut self) {
+        self.genre_families = default_genre_families();
+        self.genre_family_overrides.clear();
+    }
+
+    pub fn ignore_similar_genre_pair(&mut self, a: &str, b: &str) -> bool {
+        let key = crate::genre::genre_pair_key(a, b);
+        if key.is_empty() || self.ignored_similar_genre_pairs.contains(&key) {
+            return false;
+        }
+        self.ignored_similar_genre_pairs.push(key);
+        true
+    }
+
+    pub fn is_similar_genre_pair_ignored(&self, a: &str, b: &str) -> bool {
+        let key = crate::genre::genre_pair_key(a, b);
+        !key.is_empty() && self.ignored_similar_genre_pairs.contains(&key)
+    }
+
+    pub fn clear_ignored_similar_genre_pairs(&mut self) -> bool {
+        if self.ignored_similar_genre_pairs.is_empty() {
+            return false;
+        }
+        self.ignored_similar_genre_pairs.clear();
+        true
+    }
+
     /// Loads config from disk or writes and returns defaults if missing.
     pub fn load() -> Result<Self> {
         let path = Self::config_path();
@@ -696,6 +1064,9 @@ impl AppConfig {
             .with_context(|| format!("Failed to parse config at {}", path.display()))?;
         if cfg.genre_aliases.is_empty() {
             cfg.genre_aliases = default_genre_aliases();
+        }
+        if cfg.genre_families.is_empty() {
+            cfg.genre_families = default_genre_families();
         }
         if cfg.scan_interval_secs > 0 && cfg.scan_interval_secs < 10 {
             cfg.scan_interval_secs = 10;
@@ -868,8 +1239,11 @@ mod tests {
         assert_eq!(parsed.theme, AppTheme::StudioMidnight);
         assert!(parsed.show_tooltips);
         assert_eq!(parsed.list_text_size, 13.0);
+        assert!(!parsed.center_nav_tabs);
         assert!(parsed.sonic_map_needle_drop);
         assert_eq!(parsed.needle_drop_percent, 25);
+        assert!(!parsed.continuous_autoplay);
+        assert!(parsed.regene_auto_advance_play);
     }
 
     #[test]
@@ -877,19 +1251,64 @@ mod tests {
         let def = AppConfig::default();
         assert!(def.show_tooltips);
         assert_eq!(def.list_text_size, 13.0);
+        assert!(!def.center_nav_tabs);
         assert!(def.sonic_map_needle_drop);
         assert_eq!(def.needle_drop_percent, 25);
+        assert!(!def.continuous_autoplay);
+        assert!(def.regene_auto_advance_play);
 
         let custom_toml = r#"
             show_tooltips = false
             list_text_size = 16.5
+            center_nav_tabs = true
             sonic_map_needle_drop = false
             needle_drop_percent = 40
+            continuous_autoplay = true
+            regene_auto_advance_play = false
         "#;
         let parsed: AppConfig = toml::from_str(custom_toml).unwrap();
         assert!(!parsed.show_tooltips);
         assert_eq!(parsed.list_text_size, 16.5);
+        assert!(parsed.center_nav_tabs);
         assert!(!parsed.sonic_map_needle_drop);
         assert_eq!(parsed.needle_drop_percent, 40);
+        assert!(parsed.continuous_autoplay);
+        assert!(!parsed.regene_auto_advance_play);
+    }
+
+    #[test]
+    fn genre_family_crud_overrides_and_normalization_work() {
+        assert_eq!(normalize_genre_key("Minimal / Deep Tech"), "minimal deep tech");
+        assert_eq!(normalize_genre_key("Minimal Deep Tech"), "minimal deep tech");
+        assert_eq!(normalize_genre_key("Drum & Bass"), "drum bass");
+
+        let mut cfg = AppConfig::default();
+        assert!(cfg.genre_families.iter().any(|f| f.name == "Dub"));
+        assert!(cfg.genre_families.iter().any(|f| f.name == "Techno"));
+
+        // Add, override, rename, reorder, delete, reset
+        assert!(cfg.add_genre_family("Afro & Latin", vec!["afro".into(), "latin".into()]));
+        assert!(!cfg.add_genre_family("Afro & Latin", vec![]));
+        assert!(!cfg.add_genre_family("Other", vec![]));
+
+        cfg.set_genre_family_override("Latin Tech", "Afro & Latin");
+        assert!(cfg.has_genre_family_override("latin / tech"));
+        assert!(cfg.rename_genre_family("Afro & Latin", "Latin Grooves"));
+        assert_eq!(
+            cfg.genre_family_overrides.get("latin tech").map(String::as_str),
+            Some("Latin Grooves")
+        );
+
+        let last_idx = cfg.genre_families.len() - 1;
+        assert!(cfg.move_genre_family("Latin Grooves", -1));
+        assert_eq!(cfg.genre_families[last_idx - 1].name, "Latin Grooves");
+        assert!(!cfg.move_genre_family("Latin Grooves", 99));
+
+        assert!(cfg.delete_genre_family("Latin Grooves"));
+        assert!(!cfg.has_genre_family_override("Latin Tech"));
+
+        cfg.reset_genre_families_to_defaults();
+        assert!(!cfg.genre_families.is_empty());
+        assert!(cfg.genre_family_overrides.is_empty());
     }
 }

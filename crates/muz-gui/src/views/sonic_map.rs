@@ -9,7 +9,7 @@ use muz_core::{
     SonicMapPoint,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer};
+use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
     accent_red, bg_elevated, bg_surface, border_subtle, list_text_secondary_size,
@@ -131,6 +131,7 @@ pub struct SonicMapViewState {
     pub hover_audition: bool,
     pub hover_candidate: Option<(i64, Instant)>,
     pub focused_track_id: Option<i64>,
+    pub pending_autoplay_focus_id: Option<i64>,
     pub cached_neighbors: Vec<(usize, f32)>,
     pub cached_neighbors_for: Option<i64>,
     pub lasso_screen_pts: Vec<Pos2>,
@@ -161,6 +162,7 @@ impl Default for SonicMapViewState {
             hover_audition: false,
             hover_candidate: None,
             focused_track_id: None,
+            pending_autoplay_focus_id: None,
             cached_neighbors: Vec::new(),
             cached_neighbors_for: None,
             lasso_screen_pts: Vec::new(),
@@ -458,6 +460,7 @@ pub fn render_sonic_map(
         .rounding(Rounding::same(8.0))
         .inner_margin(Margin::symmetric(12.0, 9.0))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width().max(0.0));
             let neural_on = state.use_neural_fusion && regene_model_installed;
             responsive_split_bar(
                 ui,
@@ -617,6 +620,15 @@ pub fn render_sonic_map(
                 {
                     outcome.config_changed = true;
                 }
+                if ui
+                    .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
+                    .on_hover_text(
+                        "Automatically play the next Sonic Neighbor from 0:00 when the current track finishes",
+                    )
+                    .changed()
+                {
+                    outcome.config_changed = true;
+                }
                 if state.lens == MapLens::SonicGalaxy {
                     ui.checkbox(&mut state.show_genre_labels, "Genre Labels");
                 }
@@ -692,6 +704,7 @@ pub fn render_sonic_map(
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::same(24.0))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width().max(0.0));
                 ui.vertical_centered(|ui| {
                     ui.add_space(16.0);
                     ui.label(
@@ -750,7 +763,14 @@ pub fn render_sonic_map(
         id_to_idx.insert(pt.track_id, idx);
     }
 
+    if let Some(aid) = state.pending_autoplay_focus_id.take() {
+        if id_to_idx.contains_key(&aid) {
+            state.focused_track_id = Some(aid);
+        }
+    }
+
     let focused_idx = state.focused_track_id.and_then(|id| id_to_idx.get(&id).copied());
+    let prev_playing_id = audio.current_track_id();
     let ref_idx = focused_idx.or_else(|| {
         audio
             .current_track_id()
@@ -1861,6 +1881,23 @@ pub fn render_sonic_map(
                                                 ));
                                             if row_resp.clicked() {
                                                 state.focused_track_id = Some(nb.track_id);
+                                                let mut q = Vec::with_capacity(state.cached_neighbors.len() + 1);
+                                                q.push(PlaybackQueueItem::new(
+                                                    pt.track_id,
+                                                    std::path::PathBuf::from(&pt.file_path),
+                                                    pt.duration_secs,
+                                                ));
+                                                for &(ci, _) in &state.cached_neighbors {
+                                                    let npt = &points[ci];
+                                                    if !q.iter().any(|it| it.track_id == npt.track_id) {
+                                                        q.push(PlaybackQueueItem::new(
+                                                            npt.track_id,
+                                                            std::path::PathBuf::from(&npt.file_path),
+                                                            npt.duration_secs,
+                                                        ));
+                                                    }
+                                                }
+                                                audio.set_playback_queue(PlaybackSource::SonicMap, q);
                                                 audio.play_track(
                                                     nb.track_id,
                                                     Path::new(&nb.file_path),
@@ -1929,6 +1966,50 @@ pub fn render_sonic_map(
         engine,
     ) {
         outcome.config_changed = true;
+    }
+
+    let now_playing = audio.current_track_id();
+    if let Some(cid) = now_playing {
+        let playing_in_map_ctx = id_to_idx.contains_key(&cid)
+            && (now_playing != prev_playing_id
+                || audio.queue_source() == Some(PlaybackSource::SonicMap));
+        if playing_in_map_ctx {
+            let mut q = Vec::with_capacity(state.cached_neighbors.len() + 1);
+            if let Some(f_idx) = focused_idx {
+                let fpt = &points[f_idx];
+                q.push(PlaybackQueueItem::new(
+                    fpt.track_id,
+                    std::path::PathBuf::from(&fpt.file_path),
+                    fpt.duration_secs,
+                ));
+            }
+            for &(ci, _) in &state.cached_neighbors {
+                let npt = &points[ci];
+                if !q.iter().any(|it| it.track_id == npt.track_id) {
+                    q.push(PlaybackQueueItem::new(
+                        npt.track_id,
+                        std::path::PathBuf::from(&npt.file_path),
+                        npt.duration_secs,
+                    ));
+                }
+            }
+            if !q.iter().any(|it| it.track_id == cid) {
+                if let Some(&p_idx) = id_to_idx.get(&cid) {
+                    let cur_pt = &points[p_idx];
+                    q.insert(
+                        0,
+                        PlaybackQueueItem::new(
+                            cur_pt.track_id,
+                            std::path::PathBuf::from(&cur_pt.file_path),
+                            cur_pt.duration_secs,
+                        ),
+                    );
+                }
+            }
+            if !q.is_empty() {
+                audio.set_playback_queue(PlaybackSource::SonicMap, q);
+            }
+        }
     }
 
     outcome

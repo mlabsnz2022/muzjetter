@@ -7,11 +7,11 @@ use muz_core::{
     PlaylistExportMode, PlaylistExportOptions, PlaylistSummary, TrackRecord,
 };
 
-use crate::audio::AudioPlayer;
+use crate::audio::{AudioPlayer, PlaybackQueueItem, PlaybackSource};
 use crate::theme::{
-    accent_amber, accent_cyan, accent_emerald, accent_red, bg_elevated, border_subtle, card_frame,
-    format_bytes, list_text_secondary_size, list_text_size, status_pill, text_muted,
-    text_primary, tint_surface,
+    accent_amber, accent_cyan, accent_emerald, accent_red, bg_elevated, border_subtle,
+    format_bytes, full_width_card, list_text_secondary_size, list_text_size, status_pill,
+    text_muted, text_primary, tint_surface,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -203,8 +203,7 @@ pub fn render_playlist_panel(
     ui.add_space(4.0);
 
     // Load / Save Bar
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    full_width_card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Set:").size(12.0).color(text_muted()));
             let selected_text = if let Some(pid) = state.active_playlist_id {
@@ -378,8 +377,7 @@ pub fn render_playlist_panel(
         }
     }
 
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    full_width_card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -431,6 +429,15 @@ pub fn render_playlist_panel(
                     outcome.reload_playlists = true;
                 }
             });
+            if ui
+                .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
+                .on_hover_text(
+                    "Automatically play the next track in your set from 0:00 when the current track finishes",
+                )
+                .changed()
+            {
+                outcome.config_changed = true;
+            }
         });
     });
 
@@ -442,8 +449,7 @@ pub fn render_playlist_panel(
         .show_separator_line(false)
         .show_inside(ui, |ui| {
             ui.add_space(4.0);
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            full_width_card(ui, |ui| {
                 ui.horizontal(|ui| {
                     let can_open_export = !draft_tracks.is_empty() && !is_exporting;
                     ui.add_enabled_ui(can_open_export, |ui| {
@@ -487,9 +493,9 @@ pub fn render_playlist_panel(
     let list_height = (ui.available_height() - 28.0).max(90.0);
 
     let mut pending_op: Option<TrackListOp> = None;
+    let prev_playing_id = audio.current_track_id();
 
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    full_width_card(ui, |ui| {
         if draft_tracks.is_empty() {
             ui.set_min_height(list_height);
             ui.vertical_centered(|ui| {
@@ -669,6 +675,22 @@ pub fn render_playlist_panel(
     render_rename_modal(ui.ctx(), db, state, &mut outcome);
     render_delete_modal(ui.ctx(), db, state, &mut outcome);
     render_export_modal(ui.ctx(), config, draft_tracks, is_exporting, state, audio, engine, &mut outcome);
+
+    let now_playing = audio.current_track_id();
+    if let Some(cid) = now_playing {
+        if draft_tracks.iter().any(|t| t.id == cid)
+            && (now_playing != prev_playing_id
+                || audio.queue_source() == Some(PlaybackSource::Playlist))
+        {
+            let q = draft_tracks
+                .iter()
+                .map(|t| {
+                    PlaybackQueueItem::new(t.id, PathBuf::from(&t.file_path), t.duration_secs)
+                })
+                .collect();
+            audio.set_playback_queue(PlaybackSource::Playlist, q);
+        }
+    }
 
     outcome
 }

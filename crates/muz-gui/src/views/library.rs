@@ -9,11 +9,11 @@ use muz_core::{
     GenreEngine, LibraryColumn, TagEditPatch, TagFieldEdit, TrackFilter, TrackRecord, TrackStatus,
 };
 
-use crate::audio::{render_inline_scrubber, AudioPlayer};
+use crate::audio::{render_inline_scrubber, AudioPlayer, PlaybackQueueItem, PlaybackSource};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple, accent_red,
     adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
-    card_frame, format_bytes, list_header_height, list_row_height, list_text_secondary_size,
+    format_bytes, full_width_card, list_header_height, list_row_height, list_text_secondary_size,
     list_text_size, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
     text_muted, text_on_accent, text_primary, toolbar_wrapped, TableColumnSpec,
 };
@@ -130,6 +130,7 @@ pub struct LibraryViewState {
     pub sort_asc: bool,
     pub selection: MultiSelectState,
     pub pending_scroll_row: Option<usize>,
+    pub pending_autoplay_focus_id: Option<i64>,
     pub focus_search_requested: bool,
     pub show_shortcuts_help: bool,
     pub more_genres_open: bool,
@@ -159,7 +160,7 @@ pub fn render_library(
     let mut outcome = LibraryRenderOutcome::default();
     let in_place = config.is_in_place_mode();
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let hide_loops = config.hide_loops_in_library;
         let shown_count = tracks.len();
         let mut rescan_clicked = false;
@@ -428,7 +429,7 @@ pub fn render_library(
 
     if tracks.is_empty() {
         state.selection.retain_visible(&[]);
-        card_frame().show(ui, |ui| {
+        full_width_card(ui, |ui| {
             ui.label(RichText::new("No tracks match the current filter.").color(text_muted()));
         });
         render_more_genres_window(ui.ctx(), config, library_genres, state, &mut outcome);
@@ -452,6 +453,13 @@ pub fn render_library(
 
     let sorted_ids: Vec<i64> = sorted_tracks.iter().map(|t| t.id).collect();
     state.selection.retain_visible(&sorted_ids);
+    if let Some(aid) = state.pending_autoplay_focus_id.take() {
+        if let Some(idx) = sorted_ids.iter().position(|&id| id == aid) {
+            state.selection.handle_row_click(&sorted_ids, aid, false, false);
+            state.pending_scroll_row = Some(idx);
+        }
+    }
+    let prev_playing_id = audio.current_track_id();
 
     // DJ Keyboard Controls (active when no text box, modal, or context menu has focus)
     let modal_open = state.confirm_permanent_ids.is_some()
@@ -657,7 +665,7 @@ pub fn render_library(
     let selected_vec: Vec<i64> = state.selection.checked_ids.iter().copied().collect();
     let any_selected = !selected_vec.is_empty();
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let mut open_assign = false;
         let mut open_edit_tags = false;
         let mut add_to_set = false;
@@ -700,6 +708,15 @@ pub fn render_library(
                 if ui
                     .checkbox(&mut config.auto_play_on_nav, "Auto-play Up/Dn/WS")
                     .on_hover_text("Automatically start playing when stepping rows with Up/Down or W/S")
+                    .changed()
+                {
+                    outcome.config_changed = true;
+                }
+                if ui
+                    .checkbox(&mut config.continuous_autoplay, "Auto-play Next")
+                    .on_hover_text(
+                        "Automatically play the next track from 0:00 when the current track finishes",
+                    )
                     .changed()
                 {
                     outcome.config_changed = true;
@@ -839,7 +856,7 @@ pub fn render_library(
 
     let col_mask: u32 = visible_cols.iter().fold(0u32, |acc, c| acc | c.bit());
 
-    card_frame().show(ui, |ui| {
+    full_width_card(ui, |ui| {
         let table_avail_w = ui.available_width();
         let mut col_specs = Vec::with_capacity(2 + visible_cols.len());
         col_specs.push(TableColumnSpec {
@@ -1562,6 +1579,26 @@ pub fn render_library(
         engine,
         &mut outcome,
     );
+
+    let now_playing = audio.current_track_id();
+    if let Some(cid) = now_playing {
+        if sorted_ids.contains(&cid)
+            && (now_playing != prev_playing_id
+                || audio.queue_source() == Some(PlaybackSource::Library))
+        {
+            let q = sorted_tracks
+                .iter()
+                .map(|t| {
+                    PlaybackQueueItem::new(
+                        t.id,
+                        std::path::PathBuf::from(&t.file_path),
+                        t.duration_secs,
+                    )
+                })
+                .collect();
+            audio.set_playback_queue(PlaybackSource::Library, q);
+        }
+    }
 
     outcome
 }

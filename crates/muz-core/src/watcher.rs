@@ -19,8 +19,9 @@ use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
 use crate::genre::GenreEngine;
 use crate::organizer::{
-    delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, edit_tracks_tags,
-    keep_pending_zips, reassign_track_genre_with_mode, reassign_tracks_genre_with_mode,
+    cleanup_empty_genre_folders, delete_pending_zips, delete_tracks, dismiss_ambiguous_zip,
+    edit_tracks_tags, keep_pending_zips, merge_genre_folder_with_progress,
+    reassign_track_genre_with_mode, reassign_tracks_genre_with_mode,
     rescan_library_database_with_mode, resolve_ambiguous_zip, run_processing_pass,
     tidy_output_folders_into_music, undo_last_batch,
 };
@@ -587,6 +588,89 @@ async fn run_engine_loop(
                                 in_place,
                             });
                             emit(EngineEvent::CatalogChanged);
+                        }
+                    }
+                    EngineCommand::MergeGenreFolder {
+                        source_genre,
+                        target_genre,
+                        write_tags,
+                    } => {
+                        let in_place = config.is_in_place_mode();
+                        if !in_place && config.output_dir.is_none() {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        } else {
+                            cancel_flag.store(false, Ordering::Relaxed);
+                            let db_clone = db.clone();
+                            let out_clone = config.output_dir.clone();
+                            let mode = config.library_mode;
+                            let cancel = cancel_flag.clone();
+                            let tx = event_tx.clone();
+                            let rp = repaint.clone();
+                            let src_lbl = source_genre.clone();
+                            let dst_lbl = target_genre.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                merge_genre_folder_with_progress(
+                                    &db_clone,
+                                    out_clone.as_deref(),
+                                    &source_genre,
+                                    &target_genre,
+                                    mode,
+                                    write_tags,
+                                    Some(&cancel),
+                                    |completed, total, item| {
+                                        let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                            kind: TaskKind::MergingGenreFolders,
+                                            completed,
+                                            total,
+                                            current_item: item.to_string(),
+                                            detail: format!("Merging \"{src_lbl}\" -> \"{dst_lbl}\""),
+                                        }));
+                                        (rp)();
+                                    },
+                                )
+                            })
+                            .await;
+                            emit(EngineEvent::TaskCleared(TaskKind::MergingGenreFolders));
+                            match res {
+                                Ok(Ok(summary)) => {
+                                    emit(EngineEvent::GenreFolderMerged(summary));
+                                    emit(EngineEvent::CatalogChanged);
+                                    emit_disk_status(&config, &emit);
+                                }
+                                Ok(Err(err)) => {
+                                    emit(EngineEvent::Error(format!(
+                                        "Merge genre folder failed: {err}"
+                                    )));
+                                }
+                                Err(err) => {
+                                    emit(EngineEvent::Error(format!(
+                                        "Merge genre folder task panicked: {err}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    EngineCommand::CleanupEmptyGenreFolders => {
+                        if config.is_in_place_mode() {
+                            emit(EngineEvent::EmptyGenreFoldersCleaned { removed_count: 0 });
+                        } else if let Some(ref out_dir) = config.output_dir {
+                            let removed_count = cleanup_empty_genre_folders(out_dir);
+                            if removed_count > 0 {
+                                let _ = db.log_activity(
+                                    "info",
+                                    "cleanup_empty_folders",
+                                    &format!(
+                                        "Removed {removed_count} empty genre folder(s) from MUSIC\\"
+                                    ),
+                                    None,
+                                    Some(out_dir),
+                                    None,
+                                );
+                            }
+                            emit(EngineEvent::EmptyGenreFoldersCleaned { removed_count });
+                            emit(EngineEvent::CatalogChanged);
+                        } else {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         }
                     }
                     EngineCommand::UndoLastBatch => {

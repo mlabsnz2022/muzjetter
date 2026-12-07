@@ -24,9 +24,10 @@ pub use ai_detect::{
     AiTrackAnalysis, AiVerdict, FakeprintOnnxAnalyzer, LIKELY_AI_THRESHOLD, UNCERTAIN_THRESHOLD,
 };
 pub use config::{
-    default_library_visible_columns, AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode,
-    LibraryColumn, LibraryMode, LibraryProfile, OutputSwitchBehavior, CURRENT_DISCLAIMER_VERSION,
-    CURRENT_TOUR_VERSION,
+    default_genre_families, default_library_visible_columns, normalize_genre_key,
+    AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode, DuplicateGenreImportPolicy,
+    GenreFamilyRule, LibraryColumn, LibraryMode, LibraryProfile, OutputSwitchBehavior,
+    CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 pub use db::{
     file_mtime_epoch, normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow,
@@ -38,19 +39,23 @@ pub use dedupe::sync_in_place_library;
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
 pub use genre::{
-    count_files_in_dir, count_legacy_root_genre_folders, destination_dir_for_genre,
-    is_utility_bucket_name, resolve_existing_genre_dir, sanitize_windows_filename,
-    sanitize_windows_folder_name, GenreEngine, MUSIC_ROOT_FOLDER, UTILITY_BUCKETS,
+    classify_genre_similarity, count_files_in_dir, count_legacy_root_genre_folders,
+    destination_dir_for_genre, find_similar_genre_pairs, find_similar_genres_for, genre_pair_key,
+    is_utility_bucket_name, match_existing_genre_on_import, resolve_existing_genre_dir,
+    sanitize_windows_filename, sanitize_windows_folder_name, GenreEngine, GenreSimilarityKind,
+    ImportGenreMatch, SimilarGenrePair, MUSIC_ROOT_FOLDER, UTILITY_BUCKETS,
 };
 pub use metadata::{
     extract_bpm_from_filename, extract_metadata, parse_bpm_tag, GenreSource, MetadataHints,
     TrackMetadata,
 };
 pub use organizer::{
-    delete_pending_zips, delete_tracks, dismiss_ambiguous_zip, edit_tracks_tags,
-    keep_pending_zips, reassign_track_genre, reassign_track_genre_with_mode, reassign_tracks_genre,
-    reassign_tracks_genre_with_mode, rescan_library_database, rescan_library_database_with_mode,
-    resolve_ambiguous_zip, run_processing_pass, tidy_output_folders_into_music, undo_last_batch,
+    cleanup_empty_genre_folders, delete_pending_zips, delete_tracks, dismiss_ambiguous_zip,
+    edit_tracks_tags, keep_pending_zips, merge_genre_folder, merge_genre_folder_with_progress,
+    reassign_track_genre, reassign_track_genre_with_mode, reassign_track_genre_with_options,
+    reassign_tracks_genre, reassign_tracks_genre_with_mode, remove_empty_genre_dir_if_safe,
+    rescan_library_database, rescan_library_database_with_mode, resolve_ambiguous_zip,
+    run_processing_pass, tidy_output_folders_into_music, undo_last_batch, MergeGenreFolderSummary,
     TidyFoldersSummary, TrackDeleteResult, TrackReassignResult, TrackTagEditResult,
     ZipDeleteResult,
 };
