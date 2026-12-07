@@ -14,7 +14,7 @@ use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
     accent_red, bg_elevated, bg_surface, border_subtle, list_text_secondary_size,
     list_text_size, palette, prominent_search_bar, responsive_split_bar, status_pill, text_muted,
-    text_on_accent, text_primary, tint_surface, toolbar_wrapped,
+    text_on_accent, text_on_primary_accent, text_primary, tint_surface, toolbar_wrapped,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -516,7 +516,7 @@ pub fn render_sonic_map(
                             egui::Button::new(
                                 RichText::new(build_btn_lbl)
                                     .strong()
-                                    .color(text_on_accent()),
+                                    .color(text_on_primary_accent()),
                             )
                             .fill(accent_cyan()),
                         )
@@ -739,7 +739,7 @@ pub fn render_sonic_map(
                                 })
                                 .size(14.0)
                                 .strong()
-                                .color(text_on_accent()),
+                                .color(text_on_primary_accent()),
                             )
                             .fill(accent_cyan())
                             .min_size(Vec2::new(210.0, 36.0)),

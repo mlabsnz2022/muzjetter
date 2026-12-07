@@ -7,20 +7,22 @@ use muz_core::{
     count_files_in_dir, count_legacy_root_genre_folders, inspect_watch_folder_safety,
     is_ai_detector_model_installed, is_model_installed, is_watch_dir_acknowledged,
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AiVerdict,
-    AmbiguousZipRecord, AppConfig, AppTheme, CatalogDb, DashboardStats, DiskHealth, DiskStatus,
-    EngineCommand, EngineEvent, EngineHandle, GenreCount, LibraryMode, OutputSwitchBehavior,
-    PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel,
-    SonicMapPoint, TaskKind, TaskProgress, TrackFilter, TrackRecord, UpdateCheckOutcome,
-    UpdateInfo, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
+    AmbiguousZipRecord, AppConfig, AppTheme, ButtonAccentPreset, CatalogDb, DashboardStats,
+    DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, LibraryMode,
+    OutputSwitchBehavior, PendingZipRecord, PlaylistSummary, ReGenreCounts, ReGenreProposalRow,
+    ReGenreScope, RiskLevel, SonicMapPoint, TaskKind, TaskProgress, TrackFilter, TrackRecord,
+    UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION,
+    CURRENT_TOUR_VERSION,
 };
 
 use crate::audio::{format_mm_ss, AudioPlayer, PlaybackSource};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_lime, accent_orange, accent_pink,
     accent_purple, accent_red, apply_theme, apply_ui_preferences, bg_elevated, bg_surface,
-    border_subtle, format_bytes, full_width_card, palette, primary_nav_tab_button,
-    responsive_split_bar, status_pill, text_muted, text_on_accent, text_primary, tint_surface,
-    toolbar_wrapped,
+    border_subtle, format_bytes, full_width_card, nav_sonic_colors_for, palette,
+    primary_nav_tab_button, primary_nav_tab_button_styled, primary_nav_tab_home_button,
+    responsive_split_bar, status_pill, text_muted, text_on_accent, text_on_primary_accent,
+    text_primary, tint_surface, toolbar_wrapped,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{
@@ -60,6 +62,7 @@ pub struct MuzJetterApp {
     db: CatalogDb,
     engine: EngineHandle,
     active_tab: ActiveTab,
+    previous_tab_before_settings: ActiveTab,
 
     // Live engine telemetry
     is_scanning: bool,
@@ -110,6 +113,7 @@ pub struct MuzJetterApp {
     tour_anchors: TourAnchors,
     audio: AudioPlayer,
     applied_theme: Option<AppTheme>,
+    applied_button_accent: Option<(ButtonAccentPreset, [u8; 3])>,
     applied_show_tooltips: Option<bool>,
     applied_list_text_size: Option<f32>,
     applied_needle_drop_percent: Option<u8>,
@@ -173,6 +177,7 @@ impl MuzJetterApp {
             db,
             engine,
             active_tab: ActiveTab::Dashboard,
+            previous_tab_before_settings: ActiveTab::Dashboard,
             is_scanning: false,
             tasks: BTreeMap::new(),
             watch_disk: None,
@@ -217,6 +222,7 @@ impl MuzJetterApp {
             tour_anchors: TourAnchors::default(),
             audio,
             applied_theme: None,
+            applied_button_accent: None,
             applied_show_tooltips: None,
             applied_list_text_size: None,
             applied_needle_drop_percent: None,
@@ -710,6 +716,7 @@ impl MuzJetterApp {
         let playlists_snapshot = self.playlists.clone();
         let total_secs = self.audio.total_duration().as_secs_f64().max(0.1);
         let mut pos_secs = self.audio.display_position_secs().clamp(0.0, total_secs);
+        let reconnecting_dev = self.audio.reconnecting_device_label();
         let mut scrub_preview: Option<f64> = None;
         let mut scrub_commit: Option<f64> = None;
 
@@ -846,8 +853,15 @@ impl MuzJetterApp {
                         .size(11.5)
                         .color(accent_cyan()),
                     );
-                    if !is_paused {
+                    if !is_paused || reconnecting_dev.is_some() {
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+                    if let Some(ref dev_name) = reconnecting_dev {
+                        status_pill(
+                            ui,
+                            &format!("⚠ Reconnecting: {dev_name}"),
+                            accent_amber(),
+                        );
                     }
 
                     ui.separator();
@@ -1148,7 +1162,10 @@ impl MuzJetterApp {
 
             let top_icon_button = |ui: &mut Ui, selected: bool, icon: &str, inactive_col: Color32| {
                 let text = if selected {
-                    RichText::new(icon).size(14.5).strong().color(text_on_accent())
+                    RichText::new(icon)
+                        .size(14.5)
+                        .strong()
+                        .color(text_on_primary_accent())
                 } else {
                     RichText::new(icon).size(14.5).strong().color(inactive_col)
                 };
@@ -1163,7 +1180,7 @@ impl MuzJetterApp {
                 ui.add(btn)
             };
 
-            let icons_w = 72.0_f32;
+            let icons_w = 88.0_f32;
             let left_area_w = (ui.available_width() - icons_w).max(160.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
@@ -1265,7 +1282,9 @@ impl MuzJetterApp {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 let is_music = !is_in_place && !self.config.pack_and_app_mode;
                                 let music_btn = egui::Button::new(if is_music {
-                                    RichText::new("🎵 Sort Downloads").strong().color(text_on_accent())
+                                    RichText::new("🎵 Sort Downloads")
+                                        .strong()
+                                        .color(text_on_primary_accent())
                                 } else {
                                     RichText::new("🎵 Sort Downloads").color(text_muted())
                                 })
@@ -1516,10 +1535,13 @@ impl MuzJetterApp {
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    let settings_tip = if is_settings_tab {
+                        "Close Settings and return to previous tab"
+                    } else {
+                        "Open Settings (Watch behavior, audio output, genres, libraries)"
+                    };
                     if top_icon_button(ui, is_settings_tab, "⚙", text_primary())
-                        .on_hover_text(
-                            "Open Settings (Watch behavior, audio output, genres, libraries)",
-                        )
+                        .on_hover_text(settings_tip)
                         .clicked()
                     {
                         settings_clicked = true;
@@ -1545,7 +1567,15 @@ impl MuzJetterApp {
                 self.help_state.open = !self.help_state.open;
             }
             if settings_clicked {
-                self.active_tab = ActiveTab::Settings;
+                if self.active_tab == ActiveTab::Settings {
+                    self.active_tab = resolve_settings_return_tab(
+                        self.previous_tab_before_settings,
+                        self.config.is_in_place_mode(),
+                    );
+                } else {
+                    self.previous_tab_before_settings = self.active_tab;
+                    self.active_tab = ActiveTab::Settings;
+                }
             }
 
             ui.add_space(6.0);
@@ -1874,33 +1904,46 @@ impl MuzJetterApp {
         }
         let in_place = self.config.is_in_place_mode();
         let map_lbl = if self.sonic_map_coverage.0 > 0 {
-            format!("Sound Map ({})", self.sonic_map_coverage.0)
+            format!("SONIC ({})", self.sonic_map_coverage.0)
         } else {
-            "Sound Map".to_string()
+            "SONIC".to_string()
         };
         let zip_badge_count = self.pending_zips.len() + self.ambiguous_zips.len();
         let zip_label = if zip_badge_count == 0 {
-            "ZIP Cleanup".to_string()
+            "ZIPCLEAN".to_string()
         } else {
-            format!("ZIP Cleanup ({zip_badge_count})")
+            format!("ZIPCLEAN ({zip_badge_count})")
         };
         let regene_label = if self.regene_counts.pending > 0 {
-            format!("Re-genre Lab ({})", self.regene_counts.pending)
+            format!("RE-GENRE ({})", self.regene_counts.pending)
         } else {
-            "Re-genre Lab".to_string()
+            "RE-GENRE".to_string()
         };
         let ai_label = if self.ai_counts.likely_ai > 0 {
-            format!("AI Detector ({})", self.ai_counts.likely_ai)
+            format!("DETECT AI ({})", self.ai_counts.likely_ai)
         } else {
-            "AI Detector".to_string()
+            "DETECT AI".to_string()
         };
 
         let mut next_tab = self.active_tab;
         let center_nav_tabs = self.config.center_nav_tabs;
+        let sonic_colors = nav_sonic_colors_for(palette());
         let render_buttons = |ui: &mut Ui, tab: &mut ActiveTab| {
-            tab_btn(ui, tab, ActiveTab::Dashboard, "Dashboard");
+            if primary_nav_tab_home_button(ui, *tab == ActiveTab::Dashboard).clicked() {
+                *tab = ActiveTab::Dashboard;
+            }
             tab_btn(ui, tab, ActiveTab::Library, "LIBRARY");
-            tab_btn(ui, tab, ActiveTab::SonicMap, &map_lbl);
+            if primary_nav_tab_button_styled(
+                ui,
+                *tab == ActiveTab::SonicMap,
+                &map_lbl,
+                sonic_colors,
+            )
+            .on_hover_text("Sonic Sound Map")
+            .clicked()
+            {
+                *tab = ActiveTab::SonicMap;
+            }
             if !in_place {
                 tab_btn(ui, tab, ActiveTab::ZipCleanup, &zip_label);
             }
@@ -2856,9 +2899,21 @@ impl MuzJetterApp {
 
 impl eframe::App for MuzJetterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.applied_theme != Some(self.config.theme) {
-            apply_theme(ctx, self.config.theme);
+        let wanted_accent = (
+            self.config.button_accent_preset,
+            self.config.custom_button_accent_rgb,
+        );
+        if self.applied_theme != Some(self.config.theme)
+            || self.applied_button_accent != Some(wanted_accent)
+        {
+            apply_theme(
+                ctx,
+                self.config.theme,
+                self.config.button_accent_preset,
+                self.config.custom_button_accent_rgb,
+            );
             self.applied_theme = Some(self.config.theme);
+            self.applied_button_accent = Some(wanted_accent);
             self.applied_show_tooltips = None;
         }
         if self.applied_show_tooltips != Some(self.config.show_tooltips)
@@ -2908,6 +2963,11 @@ impl eframe::App for MuzJetterApp {
             if let Some(step) = steps.get(tour.step) {
                 if let Some(target_tab) = step.target_tab {
                     if target_tab != ActiveTab::ZipCleanup || !self.config.is_in_place_mode() {
+                        if target_tab == ActiveTab::Settings
+                            && self.active_tab != ActiveTab::Settings
+                        {
+                            self.previous_tab_before_settings = self.active_tab;
+                        }
                         self.active_tab = target_tab;
                     }
                 }
@@ -2935,7 +2995,7 @@ impl eframe::App for MuzJetterApp {
                 }
             }
         }
-        if self.audio.current_track_id().is_some() && !self.audio.is_paused() {
+        if self.audio.current_track_id().is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         if let Some(err) = self.audio.take_error() {
@@ -3901,6 +3961,19 @@ fn render_disk_gauge(ui: &mut Ui, label: &str, status: &DiskStatus) {
     });
 }
 
+pub(crate) fn resolve_settings_return_tab(
+    previous: ActiveTab,
+    is_in_place: bool,
+) -> ActiveTab {
+    if previous == ActiveTab::Settings {
+        ActiveTab::Dashboard
+    } else if is_in_place && previous == ActiveTab::ZipCleanup {
+        ActiveTab::Library
+    } else {
+        previous
+    }
+}
+
 fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str) {
     let selected = *current == target;
     let tab_accent = match target {
@@ -3914,5 +3987,36 @@ fn tab_btn(ui: &mut Ui, current: &mut ActiveTab, target: ActiveTab, label: &str)
     };
     if primary_nav_tab_button(ui, selected, label, tab_accent).clicked() {
         *current = target;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_toggle_returns_to_previous_tab_with_safe_fallbacks() {
+        for tab in [
+            ActiveTab::Dashboard,
+            ActiveTab::Library,
+            ActiveTab::SonicMap,
+            ActiveTab::ReGenre,
+            ActiveTab::AiDetector,
+        ] {
+            assert_eq!(resolve_settings_return_tab(tab, false), tab);
+            assert_eq!(resolve_settings_return_tab(tab, true), tab);
+        }
+        assert_eq!(
+            resolve_settings_return_tab(ActiveTab::ZipCleanup, false),
+            ActiveTab::ZipCleanup
+        );
+        assert_eq!(
+            resolve_settings_return_tab(ActiveTab::ZipCleanup, true),
+            ActiveTab::Library
+        );
+        assert_eq!(
+            resolve_settings_return_tab(ActiveTab::Settings, false),
+            ActiveTab::Dashboard
+        );
     }
 }

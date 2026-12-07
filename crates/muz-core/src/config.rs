@@ -82,6 +82,54 @@ impl AppTheme {
     }
 }
 
+/// User-customizable accent color preset for default buttons, active filter tabs,
+/// search borders, and hover/selection highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ButtonAccentPreset {
+    #[default]
+    ThemeDefault,
+    SlateSilver,
+    SkyBlue,
+    IndigoViolet,
+    Emerald,
+    AmberGold,
+    CoralOrange,
+    RosePink,
+    Custom,
+}
+
+impl ButtonAccentPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::ThemeDefault,
+        Self::SlateSilver,
+        Self::SkyBlue,
+        Self::IndigoViolet,
+        Self::Emerald,
+        Self::AmberGold,
+        Self::CoralOrange,
+        Self::RosePink,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThemeDefault => "Theme Default",
+            Self::SlateSilver => "Slate / Silver",
+            Self::SkyBlue => "Sky Blue",
+            Self::IndigoViolet => "Indigo",
+            Self::Emerald => "Emerald",
+            Self::AmberGold => "Amber",
+            Self::CoralOrange => "Coral",
+            Self::RosePink => "Rose",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+fn default_custom_button_accent_rgb() -> [u8; 3] {
+    [148, 163, 184]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OutputSwitchBehavior {
     #[default]
@@ -535,6 +583,10 @@ pub struct AppConfig {
     pub playlist_last_export_dir: Option<PathBuf>,
     #[serde(default)]
     pub theme: AppTheme,
+    #[serde(default)]
+    pub button_accent_preset: ButtonAccentPreset,
+    #[serde(default = "default_custom_button_accent_rgb")]
+    pub custom_button_accent_rgb: [u8; 3],
     #[serde(default = "default_true")]
     pub show_tooltips: bool,
     #[serde(default = "default_list_text_size")]
@@ -602,6 +654,8 @@ impl Default for AppConfig {
             playlist_export_write_m3u8: true,
             playlist_last_export_dir: None,
             theme: AppTheme::default(),
+            button_accent_preset: ButtonAccentPreset::default(),
+            custom_button_accent_rgb: default_custom_button_accent_rgb(),
             show_tooltips: true,
             list_text_size: default_list_text_size(),
             center_nav_tabs: false,
@@ -1256,6 +1310,8 @@ mod tests {
         assert_eq!(def.needle_drop_percent, 25);
         assert!(!def.continuous_autoplay);
         assert!(def.regene_auto_advance_play);
+        assert_eq!(def.button_accent_preset, ButtonAccentPreset::ThemeDefault);
+        assert_eq!(def.custom_button_accent_rgb, [148, 163, 184]);
 
         let custom_toml = r#"
             show_tooltips = false
@@ -1265,6 +1321,8 @@ mod tests {
             needle_drop_percent = 40
             continuous_autoplay = true
             regene_auto_advance_play = false
+            button_accent_preset = "AmberGold"
+            custom_button_accent_rgb = [210, 140, 60]
         "#;
         let parsed: AppConfig = toml::from_str(custom_toml).unwrap();
         assert!(!parsed.show_tooltips);
@@ -1274,6 +1332,13 @@ mod tests {
         assert_eq!(parsed.needle_drop_percent, 40);
         assert!(parsed.continuous_autoplay);
         assert!(!parsed.regene_auto_advance_play);
+        assert_eq!(parsed.button_accent_preset, ButtonAccentPreset::AmberGold);
+        assert_eq!(parsed.custom_button_accent_rgb, [210, 140, 60]);
+
+        let serialized = toml::to_string(&parsed).unwrap();
+        let round_tripped: AppConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(round_tripped.button_accent_preset, ButtonAccentPreset::AmberGold);
+        assert_eq!(round_tripped.custom_button_accent_rgb, [210, 140, 60]);
     }
 
     #[test]

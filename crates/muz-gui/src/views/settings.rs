@@ -1,14 +1,15 @@
 use egui::{Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
 use muz_core::{
-    config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode,
-    DuplicateGenreImportPolicy, EngineCommand, EngineHandle, OutputSwitchBehavior,
+    config::default_genre_aliases, AmbiguousZipPolicy, AppConfig, AppTheme, ButtonAccentPreset,
+    DedupeMode, DuplicateGenreImportPolicy, EngineCommand, EngineHandle, OutputSwitchBehavior,
     CURRENT_APP_VERSION,
 };
 
 use crate::audio::AudioPlayer;
 use crate::theme::{
-    accent_amber, accent_cyan, accent_emerald, accent_red, full_width_card, palette_for,
-    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
+    accent_amber, accent_cyan, accent_emerald, accent_red, bg_elevated, border_subtle,
+    full_width_card, palette_for, prominent_search_bar, resolve_button_accent,
+    responsive_split_bar, status_pill, styled_tab_button, text_muted, text_on_primary_accent,
     text_primary, toolbar_wrapped,
 };
 use crate::views::help::{open_online_manual, open_pdf_manual, TourTrack};
@@ -73,7 +74,7 @@ pub const SETTINGS_SECTIONS: &[SettingsSectionMeta] = &[
         id: SettingsSectionId::Theme,
         tab: SettingsTab::AppearanceUi,
         title: "Appearance & Color Theme",
-        keywords: "theme color palette dark light midnight slate daytime paper catppuccin nord tokyo booth",
+        keywords: "theme color palette dark light midnight slate daytime paper catppuccin nord tokyo booth button border accent custom teal cyan swatch reset",
     },
     SettingsSectionMeta {
         id: SettingsSectionId::InterfaceDisplay,
@@ -403,6 +404,139 @@ pub fn render_settings(
                         }
                     }
                 });
+            }
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            let current_palette = palette_for(config.theme);
+            let resolved_accent = resolve_button_accent(
+                current_palette,
+                config.button_accent_preset,
+                config.custom_button_accent_rgb,
+            );
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Button & Border Accent Color")
+                        .size(13.5)
+                        .strong()
+                        .color(text_primary()),
+                );
+                status_pill(ui, config.button_accent_preset.label(), resolved_accent);
+            });
+            ui.label(
+                RichText::new(
+                    "Customize default accent buttons, active filter tabs, search borders, and hover/selection highlights (contrast is automatically preserved on dark and light themes).",
+                )
+                .size(11.5)
+                .color(text_muted()),
+            );
+            ui.add_space(6.0);
+
+            toolbar_wrapped(ui, |ui| {
+                for &preset in ButtonAccentPreset::ALL {
+                    let is_selected = config.button_accent_preset == preset;
+                    let swatch_col = resolve_button_accent(
+                        current_palette,
+                        preset,
+                        config.custom_button_accent_rgb,
+                    );
+                    let stroke = if is_selected {
+                        Stroke::new(2.0_f32, swatch_col)
+                    } else {
+                        Stroke::new(1.0_f32, border_subtle())
+                    };
+                    let fill = if is_selected {
+                        current_palette.hovered_bg
+                    } else {
+                        bg_elevated()
+                    };
+                    let chip_resp = egui::Frame::none()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(Margin::symmetric(8.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (srect, _) = ui.allocate_exact_size(
+                                    egui::vec2(12.0, 12.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect(
+                                    srect,
+                                    Rounding::same(3.0),
+                                    swatch_col,
+                                    Stroke::new(1.0_f32, current_palette.border_subtle),
+                                );
+                                ui.label(
+                                    RichText::new(preset.label())
+                                        .size(12.0)
+                                        .color(text_primary()),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if chip_resp.clicked() && !is_selected {
+                        config.button_accent_preset = preset;
+                        changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Custom color:").size(12.0).color(text_muted()));
+                if ui
+                    .color_edit_button_srgb(&mut config.custom_button_accent_rgb)
+                    .changed()
+                {
+                    config.button_accent_preset = ButtonAccentPreset::Custom;
+                    changed = true;
+                }
+                if config.button_accent_preset != ButtonAccentPreset::ThemeDefault
+                    && ui.button("Reset to Theme Default").clicked()
+                {
+                    config.button_accent_preset = ButtonAccentPreset::ThemeDefault;
+                    changed = true;
+                }
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Preview:").size(12.0).color(text_muted()));
+                let _ = ui.add(
+                    egui::Button::new(
+                        RichText::new("Active Button")
+                            .size(12.0)
+                            .strong()
+                            .color(text_on_primary_accent()),
+                    )
+                    .fill(resolved_accent),
+                );
+                let _ = ui.button(RichText::new("Hover Border").size(12.0));
+                status_pill(ui, "Accent Pill", resolved_accent);
+            });
+
+            if config.button_accent_preset == ButtonAccentPreset::Custom {
+                let raw_custom = egui::Color32::from_rgb(
+                    config.custom_button_accent_rgb[0],
+                    config.custom_button_accent_rgb[1],
+                    config.custom_button_accent_rgb[2],
+                );
+                if resolved_accent != raw_custom {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Contrast auto-adjusted for readability on {}.",
+                            config.theme.label()
+                        ))
+                        .size(11.0)
+                        .color(text_muted()),
+                    );
+                }
             }
         });
 
@@ -1509,6 +1643,7 @@ mod tests {
         assert!(matching_settings_sections("blake3").contains(&SettingsSectionId::DedupeZip));
         assert!(matching_settings_sections("merge tag").contains(&SettingsSectionId::GenreMerging));
         assert!(matching_settings_sections("onnx").contains(&SettingsSectionId::UpdatesModels));
+        assert!(matching_settings_sections("button accent").contains(&SettingsSectionId::Theme));
         assert!(matching_settings_sections("definitely_no_match_xyz").is_empty());
     }
 }

@@ -6,7 +6,7 @@ use egui::{
     Color32, FontId, Margin, RichText, Rounding, Stroke, TextStyle, TextWrapMode, Ui, Vec2,
     WidgetText,
 };
-use muz_core::AppTheme;
+use muz_core::{AppTheme, ButtonAccentPreset};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
@@ -310,6 +310,7 @@ pub const THEMES: [ThemePalette; 8] = [
 ];
 
 static ACTIVE_THEME_IDX: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_PRIMARY_ACCENT_RGB: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_LIST_TEXT_SIZE_BITS: AtomicU32 = AtomicU32::new(13.0_f32.to_bits());
 
 pub fn set_list_text_size(size: f32) {
@@ -397,7 +398,19 @@ pub fn text_on_accent() -> Color32 {
     palette().text_on_accent
 }
 pub fn accent_cyan() -> Color32 {
-    palette().accent_cyan
+    let encoded = ACTIVE_PRIMARY_ACCENT_RGB.load(Ordering::Relaxed);
+    if encoded & 0xFF00_0000 != 0 {
+        Color32::from_rgb(
+            ((encoded >> 16) & 0xFF) as u8,
+            ((encoded >> 8) & 0xFF) as u8,
+            (encoded & 0xFF) as u8,
+        )
+    } else {
+        palette().accent_cyan
+    }
+}
+pub fn text_on_primary_accent() -> Color32 {
+    best_text_on_fill(accent_cyan())
 }
 pub fn accent_emerald() -> Color32 {
     palette().accent_emerald
@@ -443,7 +456,7 @@ pub fn tint_surface(tint: Color32, amount: f32) -> Color32 {
 /// Computes opaque `(fill, border, text)` colors for status pills so selected rows
 /// behind the pill never wash out pill text contrast.
 pub fn status_pill_colors(p: &ThemePalette, accent: Color32) -> (Color32, Color32, Color32) {
-    if p.is_light {
+    let (fill, border, mut text) = if p.is_light {
         (
             blend_color(p.bg_surface, accent, 0.16),
             blend_color(p.bg_surface, accent, 0.62),
@@ -455,12 +468,139 @@ pub fn status_pill_colors(p: &ThemePalette, accent: Color32) -> (Color32, Color3
             blend_color(p.bg_primary, accent, 0.72),
             blend_color(accent, Color32::WHITE, 0.36),
         )
+    };
+    if contrast_ratio(text, fill) < 4.5 {
+        let target = if p.is_light {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        let mut lo = 0.0_f32;
+        let mut hi = 1.0_f32;
+        for _ in 0..14 {
+            let mid = 0.5 * (lo + hi);
+            let candidate = blend_color(text, target, mid);
+            if contrast_ratio(candidate, fill) >= 4.55 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        text = blend_color(text, target, hi);
+    }
+    (fill, border, text)
+}
+
+/// Ensures an accent color maintains >= 4.5:1 contrast against both `bg_surface`
+/// and `bg_elevated` in the given theme palette by adjusting luminance if needed.
+pub fn adapt_custom_accent_for_theme(raw: Color32, p: &ThemePalette) -> Color32 {
+    let min_contrast = |c: Color32| -> f32 {
+        contrast_ratio(c, p.bg_surface).min(contrast_ratio(c, p.bg_elevated))
+    };
+    if min_contrast(raw) >= 4.5 {
+        return raw;
+    }
+    let target = if p.is_light {
+        Color32::from_rgb(16, 20, 28)
+    } else {
+        Color32::WHITE
+    };
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        let candidate = blend_color(raw, target, mid);
+        if min_contrast(candidate) >= 4.55 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let adjusted = blend_color(raw, target, hi);
+    if min_contrast(adjusted) >= 4.5 {
+        adjusted
+    } else {
+        target
     }
 }
 
-pub fn apply_theme(ctx: &egui::Context, theme: AppTheme) {
+pub fn resolve_button_accent(
+    p: &ThemePalette,
+    preset: ButtonAccentPreset,
+    custom_rgb: [u8; 3],
+) -> Color32 {
+    let raw = match preset {
+        ButtonAccentPreset::ThemeDefault => return p.accent_cyan,
+        ButtonAccentPreset::SlateSilver => {
+            if p.is_light {
+                Color32::from_rgb(71, 85, 105)
+            } else {
+                Color32::from_rgb(203, 213, 225)
+            }
+        }
+        ButtonAccentPreset::SkyBlue => {
+            if p.is_light {
+                Color32::from_rgb(29, 78, 216)
+            } else {
+                Color32::from_rgb(96, 165, 250)
+            }
+        }
+        ButtonAccentPreset::IndigoViolet => {
+            if p.is_light {
+                Color32::from_rgb(91, 63, 209)
+            } else {
+                Color32::from_rgb(165, 148, 252)
+            }
+        }
+        ButtonAccentPreset::Emerald => {
+            if p.is_light {
+                Color32::from_rgb(4, 120, 87)
+            } else {
+                Color32::from_rgb(52, 211, 153)
+            }
+        }
+        ButtonAccentPreset::AmberGold => {
+            if p.is_light {
+                Color32::from_rgb(146, 72, 6)
+            } else {
+                Color32::from_rgb(251, 191, 36)
+            }
+        }
+        ButtonAccentPreset::CoralOrange => {
+            if p.is_light {
+                Color32::from_rgb(184, 58, 12)
+            } else {
+                Color32::from_rgb(251, 146, 60)
+            }
+        }
+        ButtonAccentPreset::RosePink => {
+            if p.is_light {
+                Color32::from_rgb(182, 22, 88)
+            } else {
+                Color32::from_rgb(244, 114, 182)
+            }
+        }
+        ButtonAccentPreset::Custom => {
+            Color32::from_rgb(custom_rgb[0], custom_rgb[1], custom_rgb[2])
+        }
+    };
+    adapt_custom_accent_for_theme(raw, p)
+}
+
+pub fn apply_theme(
+    ctx: &egui::Context,
+    theme: AppTheme,
+    preset: ButtonAccentPreset,
+    custom_rgb: [u8; 3],
+) {
     set_active_theme(theme);
     let p = palette();
+    let active_accent = resolve_button_accent(p, preset, custom_rgb);
+    let encoded = 0xFF00_0000_u32
+        | ((active_accent.r() as u32) << 16)
+        | ((active_accent.g() as u32) << 8)
+        | (active_accent.b() as u32);
+    ACTIVE_PRIMARY_ACCENT_RGB.store(encoded, Ordering::Relaxed);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = if p.is_light {
@@ -486,15 +626,28 @@ pub fn apply_theme(ctx: &egui::Context, theme: AppTheme) {
     style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
 
     style.visuals.widgets.hovered.bg_fill = p.hovered_bg;
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent_cyan);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, active_accent);
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
 
-    style.visuals.widgets.active.bg_fill = p.active_bg;
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent_cyan);
+    style.visuals.widgets.active.bg_fill = if preset == ButtonAccentPreset::ThemeDefault {
+        p.active_bg
+    } else {
+        blend_color(p.bg_elevated, active_accent, if p.is_light { 0.22 } else { 0.28 })
+    };
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, active_accent);
     style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
 
-    style.visuals.selection.bg_fill = p.selection_bg;
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, p.accent_cyan);
+    style.visuals.selection.bg_fill = if preset == ButtonAccentPreset::ThemeDefault {
+        p.selection_bg
+    } else {
+        selection_rgba(
+            active_accent.r(),
+            active_accent.g(),
+            active_accent.b(),
+            if p.is_light { 44 } else { 48 },
+        )
+    };
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, active_accent);
 
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 5.0);
@@ -552,49 +705,137 @@ fn srgb_luminance(c: Color32) -> f32 {
     0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
 }
 
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let la = srgb_luminance(a);
+    let lb = srgb_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 pub fn best_text_on_fill(fill: Color32) -> Color32 {
-    let lum = srgb_luminance(fill);
     let dark = Color32::from_rgb(12, 16, 23);
     let light = Color32::from_rgb(248, 250, 252);
-    let dark_c = (lum + 0.05) / (srgb_luminance(dark) + 0.05);
-    let light_c = (srgb_luminance(light) + 0.05) / (lum + 0.05);
+    let dark_c = contrast_ratio(dark, fill);
+    let light_c = contrast_ratio(light, fill);
     if dark_c >= light_c {
-        dark
-    } else {
+        if dark_c >= 4.5 {
+            dark
+        } else {
+            Color32::BLACK
+        }
+    } else if light_c >= 4.5 {
         light
+    } else {
+        Color32::WHITE
     }
 }
 
-pub fn primary_nav_tab_button(
+#[derive(Debug, Clone, Copy)]
+pub struct NavTabColors {
+    pub selected_fill: Color32,
+    pub inactive_fg: Color32,
+}
+
+pub fn nav_home_colors_for(p: &ThemePalette) -> NavTabColors {
+    if p.is_light {
+        NavTabColors {
+            selected_fill: Color32::from_rgb(71, 82, 96),
+            inactive_fg: Color32::from_rgb(71, 82, 96),
+        }
+    } else {
+        NavTabColors {
+            selected_fill: Color32::from_rgb(218, 224, 232),
+            inactive_fg: Color32::from_rgb(226, 232, 240),
+        }
+    }
+}
+
+pub fn nav_sonic_colors_for(p: &ThemePalette) -> NavTabColors {
+    // Per-theme pastel yellow tuned so dark text on selected fill and inactive text on bg_elevated stay >= 4.5:1.
+    let idx = THEMES
+        .iter()
+        .position(|t| t.bg_primary == p.bg_primary)
+        .unwrap_or(0);
+    match idx {
+        // StudioMidnight
+        0 => NavTabColors {
+            selected_fill: Color32::from_rgb(248, 232, 138),
+            inactive_fg: Color32::from_rgb(248, 232, 138),
+        },
+        // AbletonSlate
+        1 => NavTabColors {
+            selected_fill: Color32::from_rgb(232, 217, 138),
+            inactive_fg: Color32::from_rgb(232, 217, 138),
+        },
+        // DaytimeStudio
+        2 => NavTabColors {
+            selected_fill: Color32::from_rgb(246, 226, 124),
+            inactive_fg: Color32::from_rgb(122, 86, 4),
+        },
+        // WarmPaper
+        3 => NavTabColors {
+            selected_fill: Color32::from_rgb(244, 222, 118),
+            inactive_fg: Color32::from_rgb(120, 84, 6),
+        },
+        // CatppuccinMocha
+        4 => NavTabColors {
+            selected_fill: Color32::from_rgb(249, 226, 175),
+            inactive_fg: Color32::from_rgb(249, 226, 175),
+        },
+        // NordBooth
+        5 => NavTabColors {
+            selected_fill: Color32::from_rgb(235, 215, 148),
+            inactive_fg: Color32::from_rgb(235, 215, 148),
+        },
+        // TokyoNight
+        6 => NavTabColors {
+            selected_fill: Color32::from_rgb(245, 228, 146),
+            inactive_fg: Color32::from_rgb(245, 228, 146),
+        },
+        // BoothNight & fallback
+        _ => NavTabColors {
+            selected_fill: Color32::from_rgb(232, 208, 132),
+            inactive_fg: Color32::from_rgb(232, 208, 132),
+        },
+    }
+}
+
+fn nav_selected_ring_and_strip(p: &ThemePalette, fill: Color32) -> (Color32, Color32) {
+    let bright_fill = p.is_light || srgb_luminance(fill) > 0.45;
+    let ring = if bright_fill {
+        blend_color(fill, Color32::BLACK, 0.28)
+    } else {
+        blend_color(fill, Color32::WHITE, 0.42)
+    };
+    let bar = if bright_fill {
+        blend_color(fill, Color32::BLACK, 0.52)
+    } else {
+        Color32::WHITE
+    };
+    (ring, bar)
+}
+
+pub fn primary_nav_tab_button_styled(
     ui: &mut Ui,
     selected: bool,
     label: &str,
-    tab_accent: Color32,
+    colors: NavTabColors,
 ) -> egui::Response {
     let p = palette();
     let pad = Vec2::new(15.0, 8.0);
     if selected {
-        let fg = best_text_on_fill(tab_accent);
-        let ring = if p.is_light {
-            blend_color(tab_accent, Color32::BLACK, 0.28)
-        } else {
-            blend_color(tab_accent, Color32::WHITE, 0.42)
-        };
+        let fg = best_text_on_fill(colors.selected_fill);
+        let (ring, bar_col) = nav_selected_ring_and_strip(p, colors.selected_fill);
         let text = RichText::new(label).size(15.0).strong().color(fg);
         let r = ui.add(
             egui::Button::new(text)
-                .fill(tab_accent)
+                .fill(colors.selected_fill)
                 .stroke(Stroke::new(2.0_f32, ring))
                 .rounding(Rounding::same(8.0))
                 .min_size(Vec2::new(0.0, 34.0))
                 .wrap_mode(TextWrapMode::Extend),
         );
         // Bottom indicator strip makes the active navigation tab unmistakably clear
-        let bar_col = if p.is_light {
-            blend_color(tab_accent, Color32::BLACK, 0.40)
-        } else {
-            Color32::WHITE
-        };
         let bar_rect = egui::Rect::from_min_max(
             egui::pos2(r.rect.left() + 8.0, r.rect.bottom() - 3.5),
             egui::pos2(r.rect.right() - 8.0, r.rect.bottom() - 0.5),
@@ -603,10 +844,10 @@ pub fn primary_nav_tab_button(
             .rect_filled(bar_rect, Rounding::same(2.0), bar_col);
         r
     } else {
-        let fg = if tab_accent == p.text_primary {
+        let fg = if colors.inactive_fg == p.text_primary {
             p.text_primary
         } else {
-            tab_accent
+            colors.inactive_fg
         };
         let text = RichText::new(label).size(14.0).color(fg);
         ui.scope(|ui| {
@@ -624,6 +865,87 @@ pub fn primary_nav_tab_button(
     }
 }
 
+pub fn primary_nav_tab_button(
+    ui: &mut Ui,
+    selected: bool,
+    label: &str,
+    tab_accent: Color32,
+) -> egui::Response {
+    primary_nav_tab_button_styled(
+        ui,
+        selected,
+        label,
+        NavTabColors {
+            selected_fill: tab_accent,
+            inactive_fg: tab_accent,
+        },
+    )
+}
+
+pub fn primary_nav_tab_home_button(ui: &mut Ui, selected: bool) -> egui::Response {
+    let p = palette();
+    let colors = nav_home_colors_for(p);
+    let r = if selected {
+        let (ring, bar_col) = nav_selected_ring_and_strip(p, colors.selected_fill);
+        let resp = ui.add(
+            egui::Button::new("")
+                .fill(colors.selected_fill)
+                .stroke(Stroke::new(2.0_f32, ring))
+                .rounding(Rounding::same(8.0))
+                .min_size(Vec2::new(42.0, 34.0)),
+        );
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(resp.rect.left() + 8.0, resp.rect.bottom() - 3.5),
+            egui::pos2(resp.rect.right() - 8.0, resp.rect.bottom() - 0.5),
+        );
+        ui.painter()
+            .rect_filled(bar_rect, Rounding::same(2.0), bar_col);
+        resp
+    } else {
+        ui.add(
+            egui::Button::new("")
+                .fill(p.bg_elevated)
+                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                .rounding(Rounding::same(8.0))
+                .min_size(Vec2::new(42.0, 34.0)),
+        )
+    };
+
+    if ui.is_rect_visible(r.rect) {
+        let fg = if selected {
+            best_text_on_fill(colors.selected_fill)
+        } else {
+            colors.inactive_fg
+        };
+        let c = r.rect.center() + if selected { egui::vec2(0.0, -1.0) } else { egui::Vec2::ZERO };
+        let painter = ui.painter();
+        // Vector home icon: roof chevron + walls + floor + centered doorway
+        let roof = [
+            egui::pos2(c.x - 8.0, c.y - 0.5),
+            egui::pos2(c.x, c.y - 7.5),
+            egui::pos2(c.x + 8.0, c.y - 0.5),
+        ];
+        painter.line_segment([roof[0], roof[1]], Stroke::new(2.0_f32, fg));
+        painter.line_segment([roof[1], roof[2]], Stroke::new(2.0_f32, fg));
+        let walls = [
+            egui::pos2(c.x - 5.5, c.y - 1.5),
+            egui::pos2(c.x - 5.5, c.y + 6.5),
+            egui::pos2(c.x + 5.5, c.y + 6.5),
+            egui::pos2(c.x + 5.5, c.y - 1.5),
+        ];
+        painter.line_segment([walls[0], walls[1]], Stroke::new(1.75_f32, fg));
+        painter.line_segment([walls[1], walls[2]], Stroke::new(1.75_f32, fg));
+        painter.line_segment([walls[2], walls[3]], Stroke::new(1.75_f32, fg));
+        let door_rect = egui::Rect::from_min_max(
+            egui::pos2(c.x - 2.0, c.y + 1.5),
+            egui::pos2(c.x + 2.0, c.y + 6.5),
+        );
+        painter.rect_stroke(door_rect, Rounding::same(1.0), Stroke::new(1.4_f32, fg));
+    }
+
+    r.on_hover_text("Dashboard")
+}
+
 pub fn styled_tab_button(
     ui: &mut Ui,
     selected: bool,
@@ -631,16 +953,17 @@ pub fn styled_tab_button(
     inactive_color: Color32,
 ) -> egui::Response {
     let p = palette();
+    let primary = accent_cyan();
     let btn = if selected {
-        let fg = best_text_on_fill(p.accent_cyan);
-        let ring = if p.is_light {
-            blend_color(p.accent_cyan, Color32::BLACK, 0.25)
+        let fg = best_text_on_fill(primary);
+        let ring = if p.is_light || srgb_luminance(primary) > 0.45 {
+            blend_color(primary, Color32::BLACK, 0.25)
         } else {
-            blend_color(p.accent_cyan, Color32::WHITE, 0.35)
+            blend_color(primary, Color32::WHITE, 0.35)
         };
         let text = RichText::new(label).size(13.0).strong().color(fg);
         egui::Button::new(text)
-            .fill(p.accent_cyan)
+            .fill(primary)
             .stroke(Stroke::new(1.5_f32, ring))
             .rounding(Rounding::same(7.0))
             .min_size(Vec2::new(0.0, 27.0))
@@ -993,15 +1316,16 @@ pub fn prominent_search_bar(
     };
 
     let p = palette();
+    let primary = accent_cyan();
     let edit_id = ui.make_persistent_id(id_salt);
     let had_focus = ui.memory(|m| m.has_focus(edit_id));
     let active = had_focus || !query.is_empty();
     let stroke_color = if had_focus {
-        p.accent_cyan
+        primary
     } else if active {
-        Color32::from_rgba_unmultiplied(p.accent_cyan.r(), p.accent_cyan.g(), p.accent_cyan.b(), 200)
+        Color32::from_rgba_unmultiplied(primary.r(), primary.g(), primary.b(), 200)
     } else {
-        Color32::from_rgba_unmultiplied(p.accent_cyan.r(), p.accent_cyan.g(), p.accent_cyan.b(), 145)
+        Color32::from_rgba_unmultiplied(primary.r(), primary.g(), primary.b(), 145)
     };
     let stroke_width = if had_focus { 1.5_f32 } else { 1.0_f32 };
 
@@ -1013,7 +1337,7 @@ pub fn prominent_search_bar(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new("🔍").size(14.0).color(p.accent_cyan));
+                ui.label(RichText::new("🔍").size(14.0).color(primary));
 
                 let reserved = if query.is_empty() { 42.0 } else { 66.0 };
                 let input_w = (ui.available_width() - reserved).clamp(min_w, max_w);
@@ -1080,25 +1404,6 @@ pub fn format_bytes(bytes: u64) -> String {
 mod tests {
     use super::*;
 
-    fn relative_luminance(c: Color32) -> f32 {
-        let lin = |v: u8| -> f32 {
-            let s = v as f32 / 255.0;
-            if s <= 0.03928 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-    }
-
-    fn contrast_ratio(a: Color32, b: Color32) -> f32 {
-        let la = relative_luminance(a);
-        let lb = relative_luminance(b);
-        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     #[test]
     fn split_bar_breakpoint_and_hysteresis_prevent_oscillation() {
         assert!(choose_single_row_layout(1200.0, true, 900.0, 24.0));
@@ -1142,6 +1447,68 @@ mod tests {
                     pill_contrast >= 4.5,
                     "Theme {theme:?} pill contrast {pill_contrast:.2} < 4.5 for accent {accent:?}"
                 );
+            }
+
+            // Navigation tabs: Home (white/light grey on dark, neutral charcoal on light) and SONIC (pastel yellow)
+            for (name, nav) in [
+                ("Home", nav_home_colors_for(p)),
+                ("SONIC", nav_sonic_colors_for(p)),
+            ] {
+                let inactive_c = contrast_ratio(nav.inactive_fg, p.bg_elevated);
+                assert!(
+                    inactive_c >= 4.5,
+                    "Theme {theme:?} nav {name} inactive contrast {inactive_c:.2} < 4.5"
+                );
+                let sel_fg = best_text_on_fill(nav.selected_fill);
+                let sel_c = contrast_ratio(sel_fg, nav.selected_fill);
+                assert!(
+                    sel_c >= 4.5,
+                    "Theme {theme:?} nav {name} selected contrast {sel_c:.2} < 4.5"
+                );
+            }
+
+            // Custom button accent presets and extreme custom RGBs across all 8 themes
+            let custom_cases = [
+                [0, 0, 0],
+                [255, 255, 255],
+                [255, 255, 0],
+                [10, 16, 64],
+                [128, 128, 128],
+                [0, 255, 0],
+            ];
+            for &preset in ButtonAccentPreset::ALL {
+                let iter_customs: &[[u8; 3]] = if preset == ButtonAccentPreset::Custom {
+                    &custom_cases
+                } else {
+                    &[[148, 163, 184]]
+                };
+                for &rgb in iter_customs {
+                    let resolved = resolve_button_accent(p, preset, rgb);
+                    let c_surf = contrast_ratio(resolved, p.bg_surface);
+                    let c_elev = contrast_ratio(resolved, p.bg_elevated);
+                    let min_elev = if preset == ButtonAccentPreset::ThemeDefault {
+                        4.0
+                    } else {
+                        4.5
+                    };
+                    assert!(
+                        c_surf >= 4.5 && c_elev >= min_elev,
+                        "Theme {theme:?} preset {preset:?} rgb {rgb:?} contrast surf={c_surf:.2} elev={c_elev:.2} < 4.5"
+                    );
+                    let btn_fg = best_text_on_fill(resolved);
+                    let c_btn = contrast_ratio(btn_fg, resolved);
+                    assert!(
+                        c_btn >= 4.5,
+                        "Theme {theme:?} preset {preset:?} rgb {rgb:?} button text contrast {c_btn:.2} < 4.5"
+                    );
+                    let (pill_fill, _pill_border, pill_text) = status_pill_colors(p, resolved);
+                    assert_eq!(pill_fill.a(), 255);
+                    let c_pill = contrast_ratio(pill_text, pill_fill);
+                    assert!(
+                        c_pill >= 4.5,
+                        "Theme {theme:?} preset {preset:?} rgb {rgb:?} pill contrast {c_pill:.2} < 4.5"
+                    );
+                }
             }
         }
     }

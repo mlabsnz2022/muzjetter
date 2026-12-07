@@ -25,9 +25,9 @@ pub use ai_detect::{
 };
 pub use config::{
     default_genre_families, default_library_visible_columns, normalize_genre_key,
-    AmbiguousZipPolicy, AppConfig, AppTheme, DedupeMode, DuplicateGenreImportPolicy,
-    GenreFamilyRule, LibraryColumn, LibraryMode, LibraryProfile, OutputSwitchBehavior,
-    CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
+    AmbiguousZipPolicy, AppConfig, AppTheme, ButtonAccentPreset, DedupeMode,
+    DuplicateGenreImportPolicy, GenreFamilyRule, LibraryColumn, LibraryMode, LibraryProfile,
+    OutputSwitchBehavior, CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 pub use db::{
     file_mtime_epoch, normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow,

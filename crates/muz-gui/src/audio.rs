@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::RichText;
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -17,6 +17,8 @@ const INITIAL_FADE_IN_MS: u32 = 10;
 const POST_SEEK_DISCARD_MS: u32 = 16;
 const POST_SEEK_FADE_IN_MS: u32 = 14;
 const FADE_OUT_MS: u32 = 8;
+const AUDIO_STALL_TIMEOUT: Duration = Duration::from_millis(650);
+const RECONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 fn ms_to_frames(sample_rate: u32, ms: u32) -> u32 {
     ((sample_rate as u64 * ms as u64) / 1000).max(1) as u32
@@ -26,6 +28,7 @@ fn ms_to_frames(sample_rate: u32, ms: u32) -> u32 {
 struct DeclickControl {
     fade_out_requested: AtomicBool,
     fade_in_requested: AtomicBool,
+    frames_rendered: AtomicU64,
 }
 
 impl DeclickControl {
@@ -55,6 +58,7 @@ pub struct DeclickSource<S> {
     fade_out_frames: u32,
     fade_out_total: u32,
     muted_hold: bool,
+    rendered_frames_local: u64,
 }
 
 impl<S: Source<Item = i16>> DeclickSource<S> {
@@ -75,6 +79,7 @@ impl<S: Source<Item = i16>> DeclickSource<S> {
             fade_out_frames: 0,
             fade_out_total: 0,
             muted_hold: false,
+            rendered_frames_local: 0,
         }
     }
 
@@ -131,6 +136,12 @@ impl<S: Source<Item = i16>> Iterator for DeclickSource<S> {
     fn next(&mut self) -> Option<i16> {
         let sample = self.inner.next()?;
         if self.channel_idx == 0 {
+            self.rendered_frames_local = self.rendered_frames_local.saturating_add(1);
+            if self.rendered_frames_local == 1 || self.rendered_frames_local.is_multiple_of(64) {
+                self.control
+                    .frames_rendered
+                    .store(self.rendered_frames_local, Ordering::Relaxed);
+            }
             self.current_frame_gain = self.advance_frame_gain();
         }
         self.channel_idx = (self.channel_idx + 1) % self.channels;
@@ -224,6 +235,12 @@ pub struct AudioPlayer {
     is_paused: bool,
     muted: bool,
     needle_drop_percent: u8,
+    virtual_pos: Duration,
+    virtual_anchor: Option<Instant>,
+    device_lost: bool,
+    last_render_count: u64,
+    last_render_progress_at: Instant,
+    next_reconnect_attempt: Instant,
     queue: Vec<PlaybackQueueItem>,
     queue_source: Option<PlaybackSource>,
     last_error: Option<String>,
@@ -231,6 +248,7 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     pub fn new(device_name: Option<String>, volume: f32) -> Self {
+        let now = Instant::now();
         Self {
             selected_device: device_name,
             volume: volume.clamp(0.0, 1.0),
@@ -245,6 +263,12 @@ impl AudioPlayer {
             is_paused: false,
             muted: false,
             needle_drop_percent: 25,
+            virtual_pos: Duration::ZERO,
+            virtual_anchor: None,
+            device_lost: false,
+            last_render_count: 0,
+            last_render_progress_at: now,
+            next_reconnect_attempt: now,
             queue: Vec::new(),
             queue_source: None,
             last_error: None,
@@ -291,16 +315,7 @@ impl AudioPlayer {
         self.stream = None;
 
         if let Some((id, path, fallback_dur, pos, was_paused)) = resume_info {
-            self.start_track(id, &path, fallback_dur);
-            if pos > Duration::ZERO {
-                self.seek(pos);
-            }
-            if was_paused {
-                if let Some(ref sink) = self.sink {
-                    sink.pause();
-                }
-                self.is_paused = true;
-            }
+            self.start_track_with_options(id, &path, fallback_dur, Some(pos), false, was_paused);
         }
     }
 
@@ -335,7 +350,7 @@ impl AudioPlayer {
             self.stop();
             return;
         }
-        self.start_track(track_id, path, fallback_duration_secs);
+        self.start_track_with_options(track_id, path, fallback_duration_secs, None, false, false);
     }
 
     /// Always starts playback of `track_id`, optionally jumping to the configured needle-drop percentage for tracks > 20s.
@@ -346,26 +361,29 @@ impl AudioPlayer {
         fallback_duration_secs: Option<f64>,
         needle_drop: bool,
     ) {
-        self.start_track(track_id, path, fallback_duration_secs);
-        if needle_drop
-            && self.current_track_id == Some(track_id)
-            && self.total_duration > Duration::from_secs(20)
-        {
-            let frac = (self.needle_drop_percent.clamp(5, 80) as f64) / 100.0;
-            self.seek_fraction(frac);
-        }
+        self.start_track_with_options(
+            track_id,
+            path,
+            fallback_duration_secs,
+            None,
+            needle_drop,
+            false,
+        );
     }
 
-    fn start_track(&mut self, track_id: i64, path: &Path, fallback_duration_secs: Option<f64>) {
+    fn start_track_with_options(
+        &mut self,
+        track_id: i64,
+        path: &Path,
+        fallback_duration_secs: Option<f64>,
+        explicit_pos: Option<Duration>,
+        needle_drop: bool,
+        start_paused: bool,
+    ) {
         self.stop();
 
         if !path.exists() {
             self.last_error = Some(format!("Audio file not found: {}", path.display()));
-            return;
-        }
-
-        if let Err(err) = self.ensure_stream() {
-            self.last_error = Some(format!("Audio output error: {err}"));
             return;
         }
 
@@ -385,56 +403,109 @@ impl AudioPlayer {
             }
         };
 
-        let total_dur = decoder
-            .total_duration()
-            .or_else(|| {
-                fallback_duration_secs
-                    .filter(|&s| s > 0.0)
-                    .map(Duration::from_secs_f64)
-            })
-            .unwrap_or_else(|| Duration::from_secs(1));
+        let total_dur = fallback_duration_secs
+            .filter(|&s| s.is_finite() && s > 0.0)
+            .map(Duration::from_secs_f64)
+            .or_else(|| decoder.total_duration())
+            .unwrap_or_else(|| Duration::from_secs(1))
+            .max(Duration::from_millis(100));
 
-        let Some((_, ref handle)) = self.stream else {
-            return;
+        let target_pos = if let Some(p) = explicit_pos {
+            p.min(total_dur)
+        } else if needle_drop && total_dur > Duration::from_secs(20) {
+            let frac = (self.needle_drop_percent.clamp(5, 80) as f64) / 100.0;
+            Duration::from_secs_f64((total_dur.as_secs_f64() * frac.clamp(0.0, 0.99)).max(0.0))
+                .min(total_dur)
+        } else {
+            Duration::ZERO
         };
 
-        let sink = match Sink::try_new(handle) {
-            Ok(s) => s,
-            Err(err) => {
-                // Retry once by reopening the default stream in case Windows audio endpoint changed
-                self.stream = None;
-                if let Err(reopen_err) = self.ensure_stream() {
-                    self.last_error = Some(format!("Playback error: {err} ({reopen_err})"));
-                    return;
-                }
-                let Some((_, ref new_handle)) = self.stream else {
-                    return;
-                };
-                match Sink::try_new(new_handle) {
-                    Ok(s) => s,
-                    Err(e2) => {
-                        self.last_error = Some(format!("Playback error: {e2}"));
-                        return;
-                    }
+        self.scrub_preview_secs = None;
+        self.current_track_id = Some(track_id);
+        self.current_path = Some(path.to_path_buf());
+        self.fallback_duration_secs = fallback_duration_secs;
+        self.total_duration = total_dur;
+        self.is_paused = start_paused;
+        self.virtual_pos = target_pos;
+        self.virtual_anchor = if start_paused {
+            None
+        } else {
+            Some(Instant::now())
+        };
+
+        if let Err(_err) = self.attach_live_decoder(decoder, target_pos, start_paused) {
+            // Keep the virtual playhead moving silently (anchored after enumeration latency) so playback resumes seamlessly.
+            let now = Instant::now();
+            self.sink = None;
+            self.declick = None;
+            self.stream = None;
+            self.device_lost = true;
+            self.virtual_anchor = if start_paused { None } else { Some(now) };
+            self.next_reconnect_attempt = now + RECONNECT_RETRY_INTERVAL;
+        }
+    }
+
+    fn attach_live_path(
+        &mut self,
+        path: &Path,
+        target_pos: Duration,
+        paused: bool,
+    ) -> Result<(), String> {
+        self.ensure_stream()?;
+        let file = File::open(path).map_err(|e| format!("Cannot open audio file: {e}"))?;
+        let decoder =
+            Decoder::new(BufReader::new(file)).map_err(|e| format!("Cannot decode audio file: {e}"))?;
+        self.attach_live_decoder(decoder, target_pos, paused)
+    }
+
+    fn attach_live_decoder(
+        &mut self,
+        decoder: Decoder<BufReader<File>>,
+        target_pos: Duration,
+        paused: bool,
+    ) -> Result<(), String> {
+        self.ensure_stream()?;
+        let sink = {
+            let Some((_, ref handle)) = self.stream else {
+                return Err("Audio stream unavailable".to_string());
+            };
+            match Sink::try_new(handle) {
+                Ok(s) => Ok(s),
+                Err(_) => {
+                    self.stream = None;
+                    self.ensure_stream()?;
+                    let Some((_, ref new_handle)) = self.stream else {
+                        return Err("Audio stream unavailable".to_string());
+                    };
+                    Sink::try_new(new_handle).map_err(|e| e.to_string())
                 }
             }
-        };
+        }?;
 
         let declick = Arc::new(DeclickControl::default());
         let wrapped = DeclickSource::new(decoder, Arc::clone(&declick));
 
         sink.set_volume(if self.muted { 0.0 } else { self.volume });
+        if paused {
+            sink.pause();
+        }
         sink.append(wrapped);
-        sink.play();
+        if target_pos > Duration::ZERO {
+            let _ = sink.try_seek(target_pos.min(self.total_duration));
+        }
+        if !paused {
+            sink.play();
+        }
 
+        let now = Instant::now();
         self.sink = Some(sink);
         self.declick = Some(declick);
-        self.scrub_preview_secs = None;
-        self.current_track_id = Some(track_id);
-        self.current_path = Some(path.to_path_buf());
-        self.fallback_duration_secs = fallback_duration_secs;
-        self.total_duration = total_dur.max(Duration::from_millis(100));
-        self.is_paused = false;
+        self.device_lost = false;
+        self.last_render_count = 0;
+        self.last_render_progress_at = now;
+        self.virtual_pos = target_pos.min(self.total_duration);
+        self.virtual_anchor = if paused { None } else { Some(now) };
+        Ok(())
     }
 
     fn ensure_stream(&mut self) -> Result<(), String> {
@@ -443,25 +514,32 @@ impl AudioPlayer {
         }
 
         if let Some(ref target_name) = self.selected_device {
+            let target_trimmed = target_name.trim();
             let host = rodio::cpal::default_host();
-            if let Ok(devices) = host.output_devices() {
-                for dev in devices {
-                    if dev.name().ok().as_deref() == Some(target_name.as_str()) {
-                        match OutputStream::try_from_device(&dev) {
-                            Ok(pair) => {
-                                self.stream = Some(pair);
-                                return Ok(());
-                            }
-                            Err(err) => {
-                                self.last_error = Some(format!(
-                                    "Could not open '{target_name}' ({err}); falling back to System Default"
-                                ));
-                                break;
-                            }
-                        }
+            let devices = host
+                .output_devices()
+                .map_err(|e| format!("Cannot enumerate audio devices: {e}"))?;
+            let mut matched_dev = None;
+            let mut ci_dev = None;
+            for dev in devices {
+                if let Ok(name) = dev.name() {
+                    let trimmed = name.trim();
+                    if trimmed == target_trimmed {
+                        matched_dev = Some(dev);
+                        break;
+                    }
+                    if ci_dev.is_none() && trimmed.eq_ignore_ascii_case(target_trimmed) {
+                        ci_dev = Some(dev);
                     }
                 }
             }
+            let dev = matched_dev.or(ci_dev).ok_or_else(|| {
+                format!("Audio device '{target_name}' is currently disconnected")
+            })?;
+            let pair = OutputStream::try_from_device(&dev)
+                .map_err(|err| format!("Could not open '{target_name}': {err}"))?;
+            self.stream = Some(pair);
+            return Ok(());
         }
 
         let pair = OutputStream::try_default().map_err(|e| e.to_string())?;
@@ -470,47 +548,72 @@ impl AudioPlayer {
     }
 
     pub fn toggle_pause(&mut self) {
-        let Some(ref sink) = self.sink else {
+        if self.current_track_id.is_none() {
             return;
-        };
+        }
         if self.is_paused {
-            if let Some(ref ctrl) = self.declick {
-                ctrl.request_fade_in();
-            }
-            sink.play();
             self.is_paused = false;
-        } else {
-            if let Some(ref ctrl) = self.declick {
-                ctrl.request_fade_out();
-                std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
+            let now = Instant::now();
+            self.virtual_anchor = Some(now);
+            self.last_render_progress_at = now;
+            if let Some(ref declick) = self.declick {
+                self.last_render_count = declick.frames_rendered.load(Ordering::Relaxed);
+                declick.request_fade_in();
             }
-            sink.pause();
+            if let Some(ref sink) = self.sink {
+                sink.play();
+            }
+        } else {
+            self.virtual_pos = self.position();
+            self.virtual_anchor = None;
+            if !self.device_lost {
+                if let Some(ref sink) = self.sink {
+                    if let Some(ref ctrl) = self.declick {
+                        ctrl.request_fade_out();
+                        std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
+                    }
+                    sink.pause();
+                }
+            }
             self.is_paused = true;
         }
     }
 
     pub fn seek(&mut self, target: Duration) {
         self.scrub_preview_secs = None;
-        let Some(ref sink) = self.sink else {
+        if self.current_track_id.is_none() {
             return;
-        };
-        if !self.is_paused {
-            if let Some(ref ctrl) = self.declick {
-                ctrl.request_fade_out();
-                std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
-            }
         }
         let clamped = target.min(self.total_duration);
-        if let Err(err) = sink.try_seek(clamped) {
-            if let Some(ref ctrl) = self.declick {
-                ctrl.fade_out_requested.store(false, Ordering::Release);
+        self.virtual_pos = clamped;
+        let now = Instant::now();
+        self.virtual_anchor = if self.is_paused { None } else { Some(now) };
+
+        if !self.device_lost {
+            if let Some(ref sink) = self.sink {
+                if !self.is_paused {
+                    if let Some(ref ctrl) = self.declick {
+                        ctrl.request_fade_out();
+                        std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
+                    }
+                }
+                if let Err(err) = sink.try_seek(clamped) {
+                    if let Some(ref ctrl) = self.declick {
+                        ctrl.fade_out_requested.store(false, Ordering::Release);
+                    }
+                    self.last_error = Some(format!("Seek not supported on this track: {err}"));
+                } else {
+                    self.last_render_progress_at = now;
+                    if let Some(ref ctrl) = self.declick {
+                        self.last_render_count = ctrl.frames_rendered.load(Ordering::Relaxed);
+                    }
+                }
             }
-            self.last_error = Some(format!("Seek not supported on this track: {err}"));
         }
     }
 
     pub fn seek_relative(&mut self, delta_secs: f64) {
-        if self.sink.is_none() {
+        if self.current_track_id.is_none() {
             return;
         }
         let cur = self.position().as_secs_f64();
@@ -520,7 +623,7 @@ impl AudioPlayer {
     }
 
     pub fn seek_fraction(&mut self, frac: f64) {
-        if self.sink.is_none() {
+        if self.current_track_id.is_none() {
             return;
         }
         let clamped = frac.clamp(0.0, 0.99);
@@ -543,9 +646,22 @@ impl AudioPlayer {
         self.seek(Duration::from_secs_f64(secs.clamp(0.0, max_s)));
     }
 
+    fn enter_silent_recovery(&mut self) {
+        let cur_pos = self.position();
+        let now = Instant::now();
+        self.virtual_pos = cur_pos;
+        self.virtual_anchor = if self.is_paused { None } else { Some(now) };
+        self.sink = None;
+        self.declick = None;
+        self.stream = None;
+        self.device_lost = true;
+        self.last_render_count = 0;
+        self.next_reconnect_attempt = now + Duration::from_millis(300);
+    }
+
     pub fn stop(&mut self) {
         if let Some(sink) = self.sink.take() {
-            if !self.is_paused {
+            if !self.is_paused && !self.device_lost {
                 if let Some(ref ctrl) = self.declick {
                     ctrl.request_fade_out();
                     std::thread::sleep(Duration::from_millis(FADE_OUT_MS as u64 + 2));
@@ -559,6 +675,10 @@ impl AudioPlayer {
         self.current_path = None;
         self.fallback_duration_secs = None;
         self.is_paused = false;
+        self.virtual_pos = Duration::ZERO;
+        self.virtual_anchor = None;
+        self.device_lost = false;
+        self.last_render_count = 0;
     }
 
     pub fn shutdown(&mut self) {
@@ -604,13 +724,61 @@ impl AudioPlayer {
         }
     }
 
-    /// Polls playback completion. Returns `Some(track_id)` only when a track finishes naturally.
+    /// Polls playback completion, hardware stall detection, and same-device recovery.
+    /// Returns `Some(track_id)` only when the active track finishes naturally (either live or on the virtual clock).
     pub fn poll(&mut self) -> Option<i64> {
-        let finished = self.sink.as_ref().is_some_and(|s| s.empty());
-        if finished {
-            let finished_id = self.current_track_id;
-            self.stop();
-            finished_id
+        let active_id = self.current_track_id?;
+
+        if let Some(ref sink) = self.sink {
+            if sink.empty() {
+                self.stop();
+                return Some(active_id);
+            }
+            if !self.is_paused {
+                let cur_frames = self
+                    .declick
+                    .as_ref()
+                    .map(|d| d.frames_rendered.load(Ordering::Relaxed))
+                    .unwrap_or(0);
+                if cur_frames != self.last_render_count {
+                    let now = Instant::now();
+                    self.last_render_count = cur_frames;
+                    self.last_render_progress_at = now;
+                    self.virtual_pos = sink.get_pos().min(self.total_duration);
+                    self.virtual_anchor = Some(now);
+                } else if self.last_render_progress_at.elapsed() >= AUDIO_STALL_TIMEOUT {
+                    self.enter_silent_recovery();
+                }
+            }
+            return None;
+        }
+
+        if self.device_lost {
+            if !self.is_paused && self.position() >= self.total_duration {
+                self.stop();
+                return Some(active_id);
+            }
+
+            let now = Instant::now();
+            if now >= self.next_reconnect_attempt {
+                self.next_reconnect_attempt = now + RECONNECT_RETRY_INTERVAL;
+                let resume_pos = self.position();
+                if let Some(path) = self.current_path.clone() {
+                    let _ = self.attach_live_path(&path, resume_pos, self.is_paused);
+                }
+            }
+        }
+
+        None
+    }
+
+    pub fn reconnecting_device_label(&self) -> Option<String> {
+        if self.device_lost && self.current_track_id.is_some() {
+            Some(
+                self.selected_device
+                    .clone()
+                    .unwrap_or_else(|| "System Default".to_string()),
+            )
         } else {
             None
         }
@@ -629,10 +797,20 @@ impl AudioPlayer {
     }
 
     pub fn position(&self) -> Duration {
-        self.sink
-            .as_ref()
-            .map(|s| s.get_pos().min(self.total_duration))
-            .unwrap_or(Duration::ZERO)
+        if !self.device_lost {
+            if let Some(ref sink) = self.sink {
+                return sink.get_pos().min(self.total_duration);
+            }
+        }
+        if self.is_paused {
+            self.virtual_pos.min(self.total_duration)
+        } else {
+            let elapsed = self
+                .virtual_anchor
+                .map(|t| t.elapsed())
+                .unwrap_or(Duration::ZERO);
+            (self.virtual_pos + elapsed).min(self.total_duration)
+        }
     }
 
     pub fn total_duration(&self) -> Duration {
@@ -858,6 +1036,105 @@ mod tests {
         assert_eq!(src, PlaybackSource::Library);
         assert!(player.next_in_queue_after(30).is_none());
         assert!(player.next_in_queue_after(999).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn declick_source_tracks_rendered_frame_heartbeat() {
+        let ctrl = Arc::new(DeclickControl::default());
+        assert_eq!(ctrl.frames_rendered.load(Ordering::Relaxed), 0);
+        let inner = ConstantSquareSource {
+            sample_rate: 10_000,
+            channels: 2,
+            amp: 1_000,
+            cursor: 0,
+            seek_calls: 0,
+        };
+        let mut src = DeclickSource::new(inner, Arc::clone(&ctrl));
+        let _ = src.next().unwrap();
+        let _ = src.next().unwrap();
+        assert_eq!(ctrl.frames_rendered.load(Ordering::Relaxed), 1);
+
+        for _ in 0..63 {
+            let _ = src.next().unwrap();
+            let _ = src.next().unwrap();
+        }
+        assert_eq!(ctrl.frames_rendered.load(Ordering::Relaxed), 64);
+    }
+
+    #[test]
+    fn audio_player_silent_virtual_clock_continues_seeking_pausing_and_finishing_without_device() {
+        let dir = std::env::temp_dir().join(format!(
+            "muzjetter_silent_clock_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = dir.join("tone.wav");
+
+        // Write a valid 4-second stereo 44.1kHz PCM WAV file
+        let sample_rate: u32 = 44_100;
+        let channels: u16 = 2;
+        let bits_per_sample: u16 = 16;
+        let data_bytes = vec![0u8; sample_rate as usize * 4 * 4];
+        let byte_rate = sample_rate * channels as u32 * (bits_per_sample as u32 / 8);
+        let block_align = channels * (bits_per_sample / 8);
+        let riff_size = 4 + 24 + 8 + data_bytes.len() as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&riff_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&byte_rate.to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_bytes.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data_bytes);
+        std::fs::write(&wav_path, &wav).unwrap();
+
+        let missing_device = "__NonExistent_USB_DAC_For_Test__".to_string();
+        let mut player = AudioPlayer::new(Some(missing_device.clone()), 0.85);
+        player.play_track(77, &wav_path, Some(4.0), false);
+
+        assert_eq!(player.current_track_id(), Some(77));
+        assert_eq!(
+            player.reconnecting_device_label().as_deref(),
+            Some(missing_device.as_str())
+        );
+
+        std::thread::sleep(Duration::from_millis(45));
+        let pos1 = player.position();
+        assert!(pos1 >= Duration::from_millis(25), "expected virtual clock advance, got {pos1:?}");
+
+        // Seek works smoothly in silent mode
+        player.seek_fraction(0.5);
+        let pos_seek = player.position();
+        assert!(
+            pos_seek >= Duration::from_millis(1900) && pos_seek <= Duration::from_millis(2300),
+            "expected seek near 2.0s, got {pos_seek:?}"
+        );
+
+        // Pause freezes virtual clock; resume continues it
+        player.toggle_pause();
+        assert!(player.is_paused());
+        let paused_at = player.position();
+        std::thread::sleep(Duration::from_millis(35));
+        assert_eq!(player.position(), paused_at);
+        player.toggle_pause();
+        assert!(!player.is_paused());
+
+        // Reaching end of track in silent mode signals natural completion so Continuous Auto-Play works
+        player.seek(Duration::from_millis(3975));
+        std::thread::sleep(Duration::from_millis(45));
+        assert_eq!(player.poll(), Some(77));
+        assert_eq!(player.current_track_id(), None);
+        assert!(player.reconnecting_device_label().is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

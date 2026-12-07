@@ -14,7 +14,7 @@ use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_elevated,
     border_subtle, format_bytes, full_width_card, list_text_secondary_size, list_text_size,
     prominent_search_bar, responsive_split_bar, status_pill, text_muted, text_on_accent,
-    text_primary,
+    text_on_primary_accent, text_primary,
 };
 use crate::views::genre_ui::{genre_family_for_config, genre_matches_keyword, group_genres_by_family};
 
@@ -562,7 +562,9 @@ fn render_genre_breakdown_card(
             },
             |ui| {
                 let fam_btn = egui::Button::new(if fam_on {
-                    RichText::new("🌳 Families").strong().color(text_on_accent())
+                    RichText::new("🌳 Families")
+                        .strong()
+                        .color(text_on_primary_accent())
                 } else {
                     RichText::new("🌳 Families").color(text_muted())
                 })

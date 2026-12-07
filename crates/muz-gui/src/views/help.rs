@@ -8,9 +8,9 @@ use muz_core::AppConfig;
 
 use crate::app::ActiveTab;
 use crate::theme::{
-    card_frame, status_pill, accent_amber, accent_cyan, accent_emerald, accent_orange,
-    accent_pink, accent_purple, bg_elevated, bg_surface, border_subtle, text_muted, text_on_accent,
-    text_primary,
+    accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
+    best_text_on_fill, bg_elevated, bg_surface, border_subtle, card_frame, status_pill,
+    text_muted, text_primary,
 };
 
 pub const ONLINE_MANUAL_URL: &str = "https://mlabsnz2022.github.io/muzjetter/manual.html";
@@ -840,7 +840,9 @@ pub fn render_tour_overlay(
                             let is_last = step_idx + 1 >= total;
                             let next_lbl = if is_last { "✓ Finish" } else { "Next →" };
                             let next_btn = egui::Button::new(
-                                RichText::new(next_lbl).strong().color(text_on_accent()),
+                                RichText::new(next_lbl)
+                                    .strong()
+                                    .color(best_text_on_fill(border_accent)),
                             )
                             .fill(border_accent);
                             if ui.add(next_btn).clicked() {
