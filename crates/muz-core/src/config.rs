@@ -584,6 +584,8 @@ pub struct AppConfig {
     #[serde(default = "default_library_visible_columns")]
     pub library_visible_columns: Vec<LibraryColumn>,
     pub playlist_panel_open: bool,
+    #[serde(default)]
+    pub set_builder_show_playlists: bool,
     #[serde(default = "default_true")]
     pub playlist_export_prefix_numbers: bool,
     #[serde(default = "default_true")]
@@ -662,6 +664,7 @@ impl Default for AppConfig {
             last_approved_regene_genre: None,
             library_visible_columns: default_library_visible_columns(),
             playlist_panel_open: false,
+            set_builder_show_playlists: false,
             playlist_export_prefix_numbers: true,
             playlist_export_write_m3u8: true,
             playlist_last_export_dir: None,
@@ -1327,6 +1330,7 @@ mod tests {
         assert_eq!(def.custom_button_accent_rgb, [148, 163, 184]);
         assert!(def.regene_quick_genre_pills.is_empty());
         assert!(!def.regene_show_all_library_tracks);
+        assert!(!def.set_builder_show_playlists);
         assert!(def.last_approved_regene_genre.is_none());
 
         let custom_toml = r#"
@@ -1342,6 +1346,7 @@ mod tests {
             custom_button_accent_rgb = [210, 140, 60]
             regene_quick_genre_pills = ["Tech House", "Minimal"]
             regene_show_all_library_tracks = true
+            set_builder_show_playlists = true
             last_approved_regene_genre = "Deep Tech"
         "#;
         let parsed: AppConfig = toml::from_str(custom_toml).unwrap();
@@ -1360,6 +1365,7 @@ mod tests {
             vec!["Tech House".to_string(), "Minimal".to_string()]
         );
         assert!(parsed.regene_show_all_library_tracks);
+        assert!(parsed.set_builder_show_playlists);
         assert_eq!(
             parsed.last_approved_regene_genre.as_deref(),
             Some("Deep Tech")
@@ -1374,6 +1380,7 @@ mod tests {
             vec!["Tech House".to_string(), "Minimal".to_string()]
         );
         assert!(round_tripped.regene_show_all_library_tracks);
+        assert!(round_tripped.set_builder_show_playlists);
         assert_eq!(
             round_tripped.last_approved_regene_genre.as_deref(),
             Some("Deep Tech")

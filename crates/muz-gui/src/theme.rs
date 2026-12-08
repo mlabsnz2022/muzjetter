@@ -1194,6 +1194,37 @@ pub fn styled_tab_button(
     ui.add(btn)
 }
 
+pub fn compact_icon_toggle_button(
+    ui: &mut Ui,
+    active: bool,
+    glyph: &str,
+    active_color: Color32,
+) -> egui::Response {
+    let p = palette();
+    let btn = if active {
+        let fg = best_text_on_fill(active_color);
+        let ring = if p.is_light || srgb_luminance(active_color) > 0.45 {
+            blend_color(active_color, Color32::BLACK, 0.25)
+        } else {
+            blend_color(active_color, Color32::WHITE, 0.35)
+        };
+        let text = RichText::new(glyph).size(14.5).strong().color(fg);
+        egui::Button::new(text)
+            .fill(active_color)
+            .stroke(Stroke::new(1.5_f32, ring))
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(30.0, 27.0))
+    } else {
+        let text = RichText::new(glyph).size(14.5).color(active_color);
+        egui::Button::new(text)
+            .fill(blend_color(p.bg_surface, p.bg_elevated, 0.7))
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(30.0, 27.0))
+    };
+    ui.add(btn)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TableColumnSpec {
     pub fixed: bool,

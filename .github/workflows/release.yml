@@ -35,7 +35,7 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.1.1"
+            "v1.1.2"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -68,17 +68,13 @@ jobs:
           Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
 
           ### What's New in $tag
-          - **Colored Vector Icon Navigation Bar**: Replaced text tabs with crisp, custom-drawn vector icons (`Dashboard` Home, `Library` Musical Note, `Sonic Map` Ringed Planet, `ZIP Cleanup` Archive Box, `Re-genre Lab` Cycling Arrows, and `AI Detector` Robot Head) complete with live corner count badges, rich tooltips, and `1`–`6` keyboard tab switching.
-          - **50-Step Undo, Redo & Action History (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`)**: Reversible multi-step history with a jumpable top-bar `History` popover covering genre reclassifications, duplicate folder merges, Re-genre decisions & Quick-Assign moves, multi-field tag edits, AI ignores & quarantine moves, and Windows Recycle Bin soft-delete restoration (including direct NTFS `$Recycle.Bin` fallback).
-          - **Re-genre Lab Power Upgrades**:
-            - **`All Library Tracks` Toggle & Genre Filter Dropdown**: Inspect all library tracks alongside Re-genre proposals, filter by any genre or `UNKNOWN`, and instant-assign or analyze unanalyzed tracks directly.
-            - **Customizable Quick-Assign Genre Pill Bar**: Pin any genre buttons to the bar to retag & move tracks in 1 click (with drag/reorder & inline edit controls), plus right-click **`Use Last Approved -> <Genre>`** and immediate type-to-search select-all in the Override modal.
-            - **Live Apply Progress Bar & Cancellation**: Inline progress bar + global Active Tasks progress with track name, counts, and instant `Cancel` while writing tags & relocating tracks.
-          - **Editable Genre Families & Duplicate Folder Merge**: Customize virtual subgenre families on Dashboard/Settings, detect punctuation twins (`Similar` pill + auto-merge on import), and merge duplicate genre folders in 1 click with live progress & optional tag rewrites.
-          - **Resilient Audio Engine & Crate-Digging Flow**: Seamless virtual-clock recovery when an outboard DAC/USB audio interface disconnects or restarts, glitch-free `DeclickSource` scrubbing, `Auto-Play Next on Delete`, configurable `Needle-drop %` (`Shift+0`–`9`), continuous autoplay, and integrated **Set Builder** inside AI Detector.
-          - **Custom Button/Border Accent & Tabbed Searchable Settings**: Pick your own default button/border accent color across all 8 WCAG-checked themes, toggle Settings open/closed back to your previous tab, adjust global list text size, toggle tooltips, and enjoy compact top-bar Watch/Output folder pickers with `Active Library` aligned underneath Output Folder.
+          - **Direct Track Drag-and-Drop to Set Builder**: Drag single or multi-selected tracks straight from Library, Sonic Map (dots plus Inspector Lasso and Closest Sonic Neighbors rows), Re-genre Lab, and AI Detector into Set Builder playlists. The Set Builder side panel is now also available directly inside Re-genre Lab.
+          - **Always Auto-Persisting Playlists & Instant Inline Rename**: Every playlist edit (adding, reordering, removing, creating, and renaming) automatically saves to SQLite and restores on startup. Clicking the `Name` field selects all text for immediate overwrite and pressing `Enter` commits right away.
+          - **`Tracks` | `Playlists` Dual View in Set Builder**: Switch to `Playlists` view to see saved playlists as two-line drop-target cards (plus a `+ Drop here to create a new playlist` drop target) and drop tracks onto any playlist card without leaving `Playlists` view.
+          - **Compact Icon Toolbar Controls**: Replaced text `Rescan DB` and `Set Builder` / `Hide Set` buttons with compact `↻` and `🎧` icon-only toggle buttons with tooltips across Library, Sonic Map, Re-genre Lab, and AI Detector.
+          - **Cleaner Status Bars**: Removed the `LOOPS hidden (Settings)` badge in Library and the `Ready` model badges in Re-genre Lab and AI Detector (model status pills now appear only when a model is not downloaded).
 
-          *Also includes the Interactive Sonic Map (`Sound Map` Galaxy & Axes lenses), DJ Tag-Only in-place mode, CRC32 ZIP verification & `ERRORED\` salvage, interactive spotlight tours (`F1`) & PDF manual, and SHA-256-verified in-app self-updater.*
+          *Also includes everything from v1.1.1: colored vector icon nav bar, 50-step Undo/Redo history, Re-genre All Tracks & Quick-Assign bar with Apply progress bar, Interactive Sonic Map, DJ Tag-Only in-place mode, PDF user manual, and SHA-256-verified in-app self-updater.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release

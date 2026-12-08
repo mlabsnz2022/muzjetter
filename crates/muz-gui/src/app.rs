@@ -36,7 +36,9 @@ use crate::views::library::{
     open_tag_editor, render_shared_tag_editor_modal, render_library, LibraryViewState,
     TagEditorState,
 };
-use crate::views::playlist::{render_playlist_panel, PlaylistViewState};
+use crate::views::playlist::{
+    render_playlist_panel, render_track_drag_ghost, PlaylistViewState,
+};
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
 use crate::views::sonic_map::{render_sonic_map, SonicMapViewState};
@@ -299,13 +301,36 @@ impl MuzJetterApp {
 
     fn refresh_playlists_only(&mut self) {
         self.playlists = self.db.list_playlists().unwrap_or_default();
-        self.playlist_draft_tracks = self
-            .db
-            .get_tracks_by_ids(&self.playlist_state.draft_track_ids)
-            .unwrap_or_default();
-        if self.playlist_draft_tracks.len() != self.playlist_state.draft_track_ids.len() {
+        if let Some(pid) = self.playlist_state.active_playlist_id {
+            if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
+                if self.playlist_state.active_name != pl.name {
+                    self.playlist_state.active_name = pl.name.clone();
+                    self.playlist_state.name_edit_buf = pl.name.clone();
+                }
+                self.playlist_draft_tracks = self.db.get_playlist_tracks(pid).unwrap_or_default();
+                self.playlist_state.draft_track_ids =
+                    self.playlist_draft_tracks.iter().map(|t| t.id).collect();
+                return;
+            }
+            self.playlist_state.active_playlist_id = None;
+            self.playlist_state.draft_track_ids.clear();
+            self.playlist_state.auto_loaded = false;
+        }
+        self.playlist_state
+            .ensure_loaded_from_db(&self.db, &self.playlists);
+        if let Some(pid) = self.playlist_state.active_playlist_id {
+            self.playlist_draft_tracks = self.db.get_playlist_tracks(pid).unwrap_or_default();
             self.playlist_state.draft_track_ids =
                 self.playlist_draft_tracks.iter().map(|t| t.id).collect();
+        } else {
+            self.playlist_draft_tracks = self
+                .db
+                .get_tracks_by_ids(&self.playlist_state.draft_track_ids)
+                .unwrap_or_default();
+            if self.playlist_draft_tracks.len() != self.playlist_state.draft_track_ids.len() {
+                self.playlist_state.draft_track_ids =
+                    self.playlist_draft_tracks.iter().map(|t| t.id).collect();
+            }
         }
     }
 
@@ -1108,11 +1133,14 @@ impl MuzJetterApp {
         }
 
         if add_to_set {
-            let (added, _skipped) = self.playlist_state.add_tracks(&[track_id]);
+            let (added, _skipped) =
+                self.playlist_state
+                    .add_tracks_and_persist(&self.db, &self.playlists, &[track_id]);
+            let target_name = &self.playlist_state.active_name;
             let msg = if added > 0 {
-                format!("Added \"{display_name}\" -> \"{active_set_name}\"")
+                format!("Added \"{display_name}\" -> \"{target_name}\"")
             } else {
-                format!("Already in \"{active_set_name}\": {display_name}")
+                format!("Already in \"{target_name}\": {display_name}")
             };
             self.playlist_state.status_banner = Some(msg.clone());
             self.last_summary_text = Some(msg);
@@ -1121,11 +1149,6 @@ impl MuzJetterApp {
         if let Some((pl_id, pl_name)) = add_to_playlist {
             match self.db.append_tracks_to_playlist(pl_id, &[track_id]) {
                 Ok((added, _)) => {
-                    if self.playlist_state.active_playlist_id == Some(pl_id) && added > 0 {
-                        let was_dirty = self.playlist_state.dirty;
-                        self.playlist_state.add_tracks(&[track_id]);
-                        self.playlist_state.dirty = was_dirty;
-                    }
                     let msg = if added > 0 {
                         format!("Added \"{display_name}\" -> \"{pl_name}\"")
                     } else {
@@ -3552,8 +3575,11 @@ impl eframe::App for MuzJetterApp {
                         }
                     }
                     if !outcome.add_to_playlist_ids.is_empty() {
-                        let (added, skipped) =
-                            self.playlist_state.add_tracks(&outcome.add_to_playlist_ids);
+                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
+                            &self.db,
+                            &self.playlists,
+                            &outcome.add_to_playlist_ids,
+                        );
                         let msg = match (added, skipped) {
                             (0, _) => "Track(s) already in current set".to_string(),
                             (a, 0) => format!("Added {a} track(s) to set"),
@@ -3728,8 +3754,11 @@ impl eframe::App for MuzJetterApp {
                         } else {
                             None
                         };
-                        let (added, skipped) =
-                            self.playlist_state.add_tracks(&outcome.add_to_current_playlist_ids);
+                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
+                            &self.db,
+                            &self.playlists,
+                            &outcome.add_to_current_playlist_ids,
+                        );
                         let target_name = &self.playlist_state.active_name;
                         let msg = match (added, skipped, single_name) {
                             (0, _, Some(name)) => format!("Already in \"{target_name}\": {name}"),
@@ -3751,13 +3780,6 @@ impl eframe::App for MuzJetterApp {
                     if let Some((pl_id, pl_name, ids)) = outcome.add_to_existing_playlist {
                         match self.db.append_tracks_to_playlist(pl_id, &ids) {
                             Ok((added, skipped)) => {
-                                if self.playlist_state.active_playlist_id == Some(pl_id)
-                                    && added > 0
-                                {
-                                    let was_dirty = self.playlist_state.dirty;
-                                    self.playlist_state.add_tracks(&ids);
-                                    self.playlist_state.dirty = was_dirty;
-                                }
                                 let msg = match (added, skipped) {
                                     (0, _) => format!("Already in \"{pl_name}\""),
                                     (a, 0) => format!("Added {a} track(s) -> \"{pl_name}\""),
@@ -3929,7 +3951,6 @@ impl eframe::App for MuzJetterApp {
                     }
                 }
                 ActiveTab::ReGenre => {
-                    let active_set_name = self.playlist_state.active_name.clone();
                     let is_analyzing_audio = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::AnalyzingAudio));
@@ -3937,31 +3958,115 @@ impl eframe::App for MuzJetterApp {
                         .tasks
                         .get(&task_kind_key(TaskKind::ApplyingReGenre))
                         .cloned();
-                    let rg_scope = ui.scope(|ui| {
-                        render_regene_tab(
-                            ui,
-                            &mut self.config,
-                            self.regene_model_installed,
-                            self.is_scanning || !self.tasks.is_empty(),
-                            is_analyzing_audio,
-                            apply_progress.as_ref(),
-                            &self.regene_counts,
-                            &self.regene_proposals,
-                            &self.genres,
-                            &self.playlists,
-                            &active_set_name,
-                            &mut self.regene_state,
-                            &mut self.audio,
-                            &self.engine,
-                        )
-                    });
-                    self.tour_anchors
-                        .record(TourAnchor::ReGenreControls, rg_scope.response.rect);
-                    let rg_outcome = rg_scope.inner;
+                    let is_exporting_playlist = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::ExportingPlaylist));
+                    let panel_was_open = self.config.playlist_panel_open;
+                    let mut panel_cfg_changed = false;
+                    let mut reload_playlists = false;
+
+                    let screen_w = ctx.screen_rect().width();
+                    let suspend_playlist_for_help =
+                        self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
+                    let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
+
+                    if show_playlist_panel {
+                        let avail_w = ui.available_width();
+                        let max_w = (avail_w - 500.0).clamp(240.0, 460.0);
+                        let min_w = 240.0_f32.min(max_w);
+                        let default_w = 320.0_f32.min(max_w);
+                        egui::SidePanel::right("regene_playlist_panel")
+                            .resizable(true)
+                            .default_width(default_w)
+                            .min_width(min_w)
+                            .max_width(max_w)
+                            .show_inside(ui, |ui| {
+                                let p_out = render_playlist_panel(
+                                    ui,
+                                    &mut self.config,
+                                    &self.db,
+                                    &self.playlists,
+                                    &self.playlist_draft_tracks,
+                                    is_exporting_playlist,
+                                    &mut self.playlist_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                );
+                                panel_cfg_changed |= p_out.config_changed;
+                                reload_playlists |= p_out.reload_playlists;
+                            });
+                    }
+
+                    let active_set_name = self.playlist_state.active_name.clone();
+                    let is_busy = self.is_scanning || !self.tasks.is_empty();
+                    let rg_outcome = if show_playlist_panel {
+                        let cp_resp = egui::CentralPanel::default()
+                            .frame(egui::Frame::none())
+                            .show_inside(ui, |ui| {
+                                render_regene_tab(
+                                    ui,
+                                    &mut self.config,
+                                    self.regene_model_installed,
+                                    is_busy,
+                                    is_analyzing_audio,
+                                    apply_progress.as_ref(),
+                                    &self.regene_counts,
+                                    &self.regene_proposals,
+                                    &self.genres,
+                                    &self.playlists,
+                                    &active_set_name,
+                                    show_playlist_panel,
+                                    &mut self.regene_state,
+                                    &mut self.audio,
+                                    &self.engine,
+                                )
+                            });
+                        self.tour_anchors
+                            .record(TourAnchor::ReGenreControls, cp_resp.response.rect);
+                        cp_resp.inner
+                    } else {
+                        let rg_scope = ui.scope(|ui| {
+                            render_regene_tab(
+                                ui,
+                                &mut self.config,
+                                self.regene_model_installed,
+                                is_busy,
+                                is_analyzing_audio,
+                                apply_progress.as_ref(),
+                                &self.regene_counts,
+                                &self.regene_proposals,
+                                &self.genres,
+                                &self.playlists,
+                                &active_set_name,
+                                show_playlist_panel,
+                                &mut self.regene_state,
+                                &mut self.audio,
+                                &self.engine,
+                            )
+                        });
+                        self.tour_anchors
+                            .record(TourAnchor::ReGenreControls, rg_scope.response.rect);
+                        rg_scope.inner
+                    };
+
+                    if rg_outcome.toggle_playlist_panel {
+                        if suspend_playlist_for_help && panel_was_open {
+                            self.help_state.open = false;
+                        } else {
+                            self.config.playlist_panel_open = !self.config.playlist_panel_open;
+                            if self.config.playlist_panel_open
+                                && self.help_state.open
+                                && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH
+                            {
+                                self.help_state.open = false;
+                            }
+                            panel_cfg_changed = true;
+                        }
+                    }
                     if rg_outcome.filter_changed {
                         self.refresh_regene_only();
                     }
-                    if rg_outcome.config_changed {
+                    if rg_outcome.config_changed || panel_cfg_changed {
                         self.engine
                             .send(EngineCommand::UpdateConfig(self.config.clone()));
                     }
@@ -3977,9 +4082,11 @@ impl eframe::App for MuzJetterApp {
                         );
                     }
                     if !rg_outcome.add_to_playlist_ids.is_empty() {
-                        let (added, skipped) = self
-                            .playlist_state
-                            .add_tracks(&rg_outcome.add_to_playlist_ids);
+                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
+                            &self.db,
+                            &self.playlists,
+                            &rg_outcome.add_to_playlist_ids,
+                        );
                         let target_name = &self.playlist_state.active_name;
                         let msg = match (added, skipped) {
                             (0, _) => format!("Track(s) already in \"{target_name}\""),
@@ -3990,18 +4097,16 @@ impl eframe::App for MuzJetterApp {
                         };
                         self.playlist_state.status_banner = Some(msg.clone());
                         self.last_summary_text = Some(msg);
-                        self.refresh_playlists_only();
+                        if !self.config.playlist_panel_open {
+                            self.config.playlist_panel_open = true;
+                            self.engine
+                                .send(EngineCommand::UpdateConfig(self.config.clone()));
+                        }
+                        reload_playlists = true;
                     }
                     if let Some((pl_id, pl_name, ids)) = rg_outcome.add_to_existing_playlist {
                         match self.db.append_tracks_to_playlist(pl_id, &ids) {
                             Ok((added, skipped)) => {
-                                if self.playlist_state.active_playlist_id == Some(pl_id)
-                                    && added > 0
-                                {
-                                    let was_dirty = self.playlist_state.dirty;
-                                    self.playlist_state.add_tracks(&ids);
-                                    self.playlist_state.dirty = was_dirty;
-                                }
                                 let msg = match (added, skipped) {
                                     (0, _) => format!("Already in \"{pl_name}\""),
                                     (a, 0) => format!("Added {a} track(s) -> \"{pl_name}\""),
@@ -4010,7 +4115,7 @@ impl eframe::App for MuzJetterApp {
                                     ),
                                 };
                                 self.last_summary_text = Some(msg);
-                                self.refresh_playlists_only();
+                                reload_playlists = true;
                             }
                             Err(err) => {
                                 self.last_error = Some(format!(
@@ -4026,7 +4131,7 @@ impl eframe::App for MuzJetterApp {
                                     "Created playlist \"{pl_name}\" ({} track(s))",
                                     ids.len()
                                 ));
-                                self.refresh_playlists_only();
+                                reload_playlists = true;
                             }
                             Err(err) => {
                                 self.last_error = Some(format!(
@@ -4034,6 +4139,9 @@ impl eframe::App for MuzJetterApp {
                                 ));
                             }
                         }
+                    }
+                    if reload_playlists {
+                        self.refresh_playlists_only();
                     }
                     if !rg_outcome.analyze_ai_track_ids.is_empty() {
                         if self.ai_model_installed {
@@ -4155,8 +4263,11 @@ impl eframe::App for MuzJetterApp {
                         }
                     }
                     if !ai_outcome.add_to_playlist_ids.is_empty() {
-                        let (added, skipped) =
-                            self.playlist_state.add_tracks(&ai_outcome.add_to_playlist_ids);
+                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
+                            &self.db,
+                            &self.playlists,
+                            &ai_outcome.add_to_playlist_ids,
+                        );
                         let msg = match (added, skipped) {
                             (0, _) => "Track(s) already in current set".to_string(),
                             (a, 0) => format!("Added {a} track(s) to set"),
@@ -4182,6 +4293,8 @@ impl eframe::App for MuzJetterApp {
                 }
             }
         });
+
+        render_track_drag_ghost(ctx);
 
         if render_shared_tag_editor_modal(
             ctx,

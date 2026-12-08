@@ -16,14 +16,15 @@ use crate::audio::{
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple, accent_red,
     adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
-    full_width_card, list_header_height, list_text_secondary_size, list_text_size,
-    list_two_line_row_height, palette, prominent_search_bar, responsive_split_bar, status_pill,
-    status_pill_colors, styled_tab_button, text_muted, text_primary, toolbar_wrapped,
+    compact_icon_toggle_button, full_width_card, list_header_height, list_text_secondary_size,
+    list_text_size, list_two_line_row_height, palette, prominent_search_bar, responsive_split_bar,
+    status_pill, status_pill_colors, styled_tab_button, text_muted, text_primary, toolbar_wrapped,
     TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
 use crate::views::library::{render_shared_tag_editor_modal, TagEditorState};
+use crate::views::playlist::start_track_drag;
 use crate::views::selection::MultiSelectState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,6 +350,7 @@ fn render_regene_sort_header(
 pub struct ReGenreRenderOutcome {
     pub filter_changed: bool,
     pub config_changed: bool,
+    pub toggle_playlist_panel: bool,
     pub add_to_playlist_ids: Vec<i64>,
     pub add_to_existing_playlist: Option<(i64, String, Vec<i64>)>,
     pub create_playlist_with_tracks: Option<(String, Vec<i64>)>,
@@ -556,6 +558,7 @@ pub fn render_regene_tab(
     library_genres: &[GenreCount],
     playlists: &[PlaylistSummary],
     active_playlist_name: &str,
+    playlist_panel_visible: bool,
     state: &mut ReGenreViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
@@ -584,9 +587,7 @@ pub fn render_regene_tab(
                 if in_place {
                     status_pill(ui, "🔒 In-Place: Files stay in place", accent_emerald());
                 }
-                if model_installed {
-                    status_pill(ui, "✓ Discogs-EffNet400 Ready (Local ONNX)", accent_emerald());
-                } else {
+                if !model_installed {
                     status_pill(ui, "Model Not Downloaded (~18 MB)", accent_amber());
                 }
             },
@@ -617,6 +618,16 @@ pub fn render_regene_tab(
                             analyze_clicked = true;
                         }
                     });
+                }
+                if compact_icon_toggle_button(ui, playlist_panel_visible, "🎧", accent_cyan())
+                    .on_hover_text(if playlist_panel_visible {
+                        "Hide Set Builder"
+                    } else {
+                        "Open Set Builder"
+                    })
+                    .clicked()
+                {
+                    outcome.toggle_playlist_panel = true;
                 }
             },
         );
@@ -1654,14 +1665,43 @@ pub fn render_regene_tab(
                                         let resp = ui
                                             .add(
                                                 egui::Label::new(track_text)
-                                                    .sense(egui::Sense::click()),
+                                                    .sense(egui::Sense::click_and_drag()),
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .on_hover_text(if is_playing_row {
-                                                format!("Click to stop • {}", p.file_path)
+                                                format!(
+                                                    "Click to stop • Drag to Set Builder • {}",
+                                                    p.file_path
+                                                )
                                             } else {
-                                                format!("Click to play • {}", p.file_path)
+                                                format!(
+                                                    "Click to play • Drag to Set Builder • {}",
+                                                    p.file_path
+                                                )
                                             });
+
+                                        if resp.drag_started() {
+                                            let drag_ids = if state.selection.is_checked(p.track_id)
+                                                && state.selection.checked_ids.len() > 1
+                                            {
+                                                visible_track_ids
+                                                    .iter()
+                                                    .copied()
+                                                    .filter(|id| state.selection.is_checked(*id))
+                                                    .collect()
+                                            } else if state.selection.is_highlighted(p.track_id)
+                                                && state.selection.highlighted_ids.len() > 1
+                                            {
+                                                visible_track_ids
+                                                    .iter()
+                                                    .copied()
+                                                    .filter(|id| state.selection.is_highlighted(*id))
+                                                    .collect()
+                                            } else {
+                                                vec![p.track_id]
+                                            };
+                                            start_track_drag(ui.ctx(), drag_ids, &label);
+                                        }
 
                                         if resp.clicked() {
                                             state.selection.handle_row_click(

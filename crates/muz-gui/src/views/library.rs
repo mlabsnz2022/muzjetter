@@ -16,12 +16,14 @@ use crate::audio::{
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_pink, accent_purple, accent_red,
     adaptive_table_prepare, adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
-    format_bytes, full_width_card, list_header_height, list_row_height, list_text_secondary_size,
-    list_text_size, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
-    text_muted, text_on_accent, text_primary, toolbar_wrapped, TableColumnSpec,
+    compact_icon_toggle_button, format_bytes, full_width_card, list_header_height,
+    list_row_height, list_text_secondary_size, list_text_size, prominent_search_bar,
+    responsive_split_bar, status_pill, styled_tab_button, text_muted, text_on_accent,
+    text_primary, toolbar_wrapped, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
+use crate::views::playlist::start_track_drag;
 use crate::views::selection::MultiSelectState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +223,6 @@ pub fn render_library(
     let in_place = config.is_in_place_mode();
 
     full_width_card(ui, |ui| {
-        let hide_loops = config.hide_loops_in_library;
         let shown_count = tracks.len();
         let mut rescan_clicked = false;
         let mut toggle_set_clicked = false;
@@ -269,37 +270,29 @@ pub fn render_library(
                 }
             },
             |ui| {
-                if hide_loops {
-                    status_pill(ui, "LOOPS hidden (Settings)", accent_amber());
-                }
                 ui.label(
                     RichText::new(format!("Showing {shown_count} track(s)"))
                         .size(12.0)
                         .color(text_muted()),
                 );
                 ui.add_enabled_ui(!is_rescanning_db, |ui| {
-                    let btn_label = if is_rescanning_db {
-                        "↻ Rescanning…"
-                    } else {
-                        "↻ Rescan DB"
-                    };
-                    if ui
-                        .button(RichText::new(btn_label).color(accent_cyan()))
-                        .on_hover_text(
-                            "Verify all database track references on disk, remove missing files, and index any new files in the output folder",
-                        )
+                    if compact_icon_toggle_button(ui, false, "↻", accent_cyan())
+                        .on_hover_text(if is_rescanning_db {
+                            "Rescanning database…"
+                        } else {
+                            "Rescan DB: verify database track references on disk, remove missing files, and index any new files in the output folder"
+                        })
                         .clicked()
                     {
                         rescan_clicked = true;
                     }
                 });
-                let set_btn_label = if playlist_panel_visible {
-                    "🎧 Hide Set"
-                } else {
-                    "🎧 Set Builder"
-                };
-                if styled_tab_button(ui, playlist_panel_visible, set_btn_label, accent_cyan())
-                    .on_hover_text("Toggle the Set / Playlist Builder panel on the right")
+                if compact_icon_toggle_button(ui, playlist_panel_visible, "🎧", accent_cyan())
+                    .on_hover_text(if playlist_panel_visible {
+                        "Hide Set Builder"
+                    } else {
+                        "Open Set Builder"
+                    })
                     .clicked()
                 {
                     toggle_set_clicked = true;
@@ -1054,19 +1047,45 @@ pub fn render_library(
                                 };
 
                                 let resp = ui
-                                    .add(egui::Label::new(track_text).sense(egui::Sense::click()))
+                                    .add(
+                                        egui::Label::new(track_text)
+                                            .sense(egui::Sense::click_and_drag()),
+                                    )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text(if is_playing_row {
                                         format!(
-                                            "Click to stop • Shift/Ctrl+click to select • Right-click for menu • {}",
+                                            "Click to stop • Drag to Set Builder • Shift/Ctrl+click to select • Right-click for menu • {}",
                                             t.file_path
                                         )
                                     } else {
                                         format!(
-                                            "Click to play • Shift/Ctrl+click to select • Right-click for menu • {}",
+                                            "Click to play • Drag to Set Builder • Shift/Ctrl+click to select • Right-click for menu • {}",
                                             t.file_path
                                         )
                                     });
+
+                                if resp.drag_started() {
+                                    let drag_ids = if state.selection.is_checked(t.id)
+                                        && state.selection.checked_ids.len() > 1
+                                    {
+                                        sorted_ids
+                                            .iter()
+                                            .copied()
+                                            .filter(|id| state.selection.is_checked(*id))
+                                            .collect()
+                                    } else if state.selection.is_highlighted(t.id)
+                                        && state.selection.highlighted_ids.len() > 1
+                                    {
+                                        sorted_ids
+                                            .iter()
+                                            .copied()
+                                            .filter(|id| state.selection.is_highlighted(*id))
+                                            .collect()
+                                    } else {
+                                        vec![t.id]
+                                    };
+                                    start_track_drag(ui.ctx(), drag_ids, &label);
+                                }
 
                                 if resp.clicked() {
                                     if shift || ctrl {

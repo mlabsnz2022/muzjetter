@@ -14,12 +14,13 @@ use crate::audio::{
 };
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_red, adaptive_table_prepare,
-    adaptive_table_record_widths, bg_elevated, border_subtle, format_bytes, full_width_card,
-    list_header_height, list_row_height, list_text_secondary_size, list_text_size,
-    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
-    text_primary, TableColumnSpec,
+    adaptive_table_record_widths, bg_elevated, border_subtle, compact_icon_toggle_button,
+    format_bytes, full_width_card, list_header_height, list_row_height, list_text_secondary_size,
+    list_text_size, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
+    text_muted, text_primary, TableColumnSpec,
 };
 use crate::views::dashboard::open_in_explorer;
+use crate::views::playlist::start_track_drag;
 use crate::views::selection::MultiSelectState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -351,13 +352,7 @@ pub fn render_ai_detect_tab(
                         .strong()
                         .color(text_primary()),
                 );
-                if model_installed {
-                    status_pill(
-                        ui,
-                        "✓ Fakeprint ONNX Ready (Suno/Udio)",
-                        accent_emerald(),
-                    );
-                } else {
+                if !model_installed {
                     status_pill(ui, "Model Not Downloaded (~15 KB)", accent_amber());
                 }
             },
@@ -545,13 +540,12 @@ pub fn render_ai_detect_tab(
                 }
             },
             |ui| {
-                let set_btn_label = if playlist_panel_visible {
-                    "🎧 Hide Set"
-                } else {
-                    "🎧 Set Builder"
-                };
-                if styled_tab_button(ui, playlist_panel_visible, set_btn_label, accent_cyan())
-                    .on_hover_text("Toggle Set Builder & playlist export panel on the right")
+                if compact_icon_toggle_button(ui, playlist_panel_visible, "🎧", accent_cyan())
+                    .on_hover_text(if playlist_panel_visible {
+                        "Hide Set Builder"
+                    } else {
+                        "Open Set Builder"
+                    })
                     .clicked()
                 {
                     outcome.toggle_playlist_panel = true;
@@ -908,19 +902,44 @@ pub fn render_ai_detect_tab(
                                 RichText::new(&label).size(row_font).color(text_primary())
                             };
                             let resp = ui
-                                .add(egui::Label::new(track_text).sense(egui::Sense::click()))
+                                .add(
+                                    egui::Label::new(track_text)
+                                        .sense(egui::Sense::click_and_drag()),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(if is_playing_row {
                                     format!(
-                                        "Click to stop • Shift/Ctrl+click to select • {}",
+                                        "Click to stop • Drag to Set Builder • Shift/Ctrl+click to select • {}",
                                         r.file_path
                                     )
                                 } else {
                                     format!(
-                                        "Click to play • Shift/Ctrl+click to select • {}",
+                                        "Click to play • Drag to Set Builder • Shift/Ctrl+click to select • {}",
                                         r.file_path
                                     )
                                 });
+                            if resp.drag_started() {
+                                let drag_ids = if state.selection.is_checked(r.track_id)
+                                    && state.selection.checked_ids.len() > 1
+                                {
+                                    visible_track_ids
+                                        .iter()
+                                        .copied()
+                                        .filter(|id| state.selection.is_checked(*id))
+                                        .collect()
+                                } else if state.selection.is_highlighted(r.track_id)
+                                    && state.selection.highlighted_ids.len() > 1
+                                {
+                                    visible_track_ids
+                                        .iter()
+                                        .copied()
+                                        .filter(|id| state.selection.is_highlighted(*id))
+                                        .collect()
+                                } else {
+                                    vec![r.track_id]
+                                };
+                                start_track_drag(ui.ctx(), drag_ids, &label);
+                            }
                             if resp.clicked() {
                                 if shift || ctrl {
                                     state.selection.handle_row_click(

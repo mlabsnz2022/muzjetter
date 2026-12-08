@@ -15,15 +15,17 @@ use crate::audio::{
 };
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
-    accent_red, bg_elevated, bg_surface, border_subtle, list_text_secondary_size,
-    list_text_size, palette, prominent_search_bar, responsive_split_bar, status_pill, text_muted,
-    text_on_accent, text_on_primary_accent, text_primary, tint_surface, toolbar_wrapped,
+    accent_red, bg_elevated, bg_surface, border_subtle, compact_icon_toggle_button,
+    list_text_secondary_size, list_text_size, palette, prominent_search_bar, responsive_split_bar,
+    status_pill, text_muted, text_on_accent, text_on_primary_accent, text_primary, tint_surface,
+    toolbar_wrapped,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
 use crate::views::library::{
     collect_all_genres, filter_genres_by_query, render_shared_tag_editor_modal, TagEditorState,
 };
+use crate::views::playlist::start_track_drag;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MapLens {
@@ -149,6 +151,7 @@ pub struct SonicMapViewState {
     pub confirm_permanent_ids: Option<Vec<i64>>,
     pub tag_editor: Option<TagEditorState>,
     pub toast: Option<(String, Instant)>,
+    pub dot_drag_active: bool,
 }
 
 impl Default for SonicMapViewState {
@@ -180,6 +183,7 @@ impl Default for SonicMapViewState {
             confirm_permanent_ids: None,
             tag_editor: None,
             toast: None,
+            dot_drag_active: false,
         }
     }
 }
@@ -543,12 +547,14 @@ pub fn render_sonic_map(
                         });
                     }
 
-                    let set_lbl = if playlist_panel_open {
-                        "Hide Set Builder"
-                    } else {
-                        "Set Builder"
-                    };
-                    if ui.button(set_lbl).clicked() {
+                    if compact_icon_toggle_button(ui, playlist_panel_open, "🎧", accent_cyan())
+                        .on_hover_text(if playlist_panel_open {
+                            "Hide Set Builder"
+                        } else {
+                            "Open Set Builder"
+                        })
+                        .clicked()
+                    {
                         outcome.toggle_playlist_panel = true;
                     }
                 },
@@ -910,16 +916,54 @@ pub fn render_sonic_map(
                         state.pan = Vec2::ZERO;
                     }
 
-                    // Shift + Drag = Freehand Lasso, Plain Drag = Pan
+                    // Shift + Drag = Freehand Lasso, Drag on Dot = Drag to Set Builder, Plain Drag = Pan
                     if !modal_open && response.drag_started() {
                         if shift_held {
                             state.lasso_active = true;
+                            state.dot_drag_active = false;
                             state.lasso_screen_pts.clear();
                             if let Some(pos) = response.interact_pointer_pos() {
                                 state.lasso_screen_pts.push(pos);
                             }
                         } else {
                             state.lasso_active = false;
+                            state.dot_drag_active = false;
+                            let grab_pos = ui
+                                .input(|i| i.pointer.press_origin())
+                                .or_else(|| response.interact_pointer_pos())
+                                .filter(|pos| rect.contains(*pos));
+                            if let Some(mpos) = grab_pos {
+                                let hit_r = (7.5 + state.zoom.sqrt() * 2.0).clamp(8.0, 16.0);
+                                let hit_r2 = hit_r * hit_r;
+                                let mut best: Option<(usize, f32)> = None;
+                                for (idx, pt) in points.iter().enumerate() {
+                                    let (wx, wy) = match state.lens {
+                                        MapLens::SonicGalaxy => (pt.galaxy_x, pt.galaxy_y),
+                                        MapLens::SoundAxes => (
+                                            axis_value(pt, state.x_axis),
+                                            axis_value(pt, state.y_axis),
+                                        ),
+                                    };
+                                    let sp = world_to_screen(wx, wy, rect, state.zoom, state.pan);
+                                    let d2 = sp.distance_sq(mpos);
+                                    if d2 <= hit_r2 && best.is_none_or(|(_, bd)| d2 < bd) {
+                                        best = Some((idx, d2));
+                                    }
+                                }
+                                if let Some((idx, _)) = best {
+                                    let pt = &points[idx];
+                                    state.dot_drag_active = true;
+                                    state.focused_track_id = Some(pt.track_id);
+                                    let drag_ids = if state.lasso_selected_ids.len() > 1
+                                        && state.lasso_selected_ids.contains(&pt.track_id)
+                                    {
+                                        state.lasso_selected_ids.clone()
+                                    } else {
+                                        vec![pt.track_id]
+                                    };
+                                    start_track_drag(ui.ctx(), drag_ids, &display_title(pt));
+                                }
+                            }
                         }
                     }
                     if !modal_open && response.dragged() {
@@ -933,9 +977,12 @@ pub fn render_sonic_map(
                                     state.lasso_screen_pts.push(pos);
                                 }
                             }
-                        } else {
+                        } else if !state.dot_drag_active {
                             state.pan += response.drag_delta();
                         }
+                    }
+                    if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                        state.dot_drag_active = false;
                     }
 
                     // Compute screen positions, filter state & spatial hash for visible dots
@@ -1038,7 +1085,7 @@ pub fn render_sonic_map(
 
                     // O(1) spatial-hash hover lookup
                     let pointer_pos = ui.ctx().pointer_hover_pos().filter(|pos| rect.contains(*pos));
-                    let hovered_idx = if state.lasso_active || modal_open {
+                    let hovered_idx = if state.lasso_active || state.dot_drag_active || modal_open {
                         None
                     } else if let Some(mpos) = pointer_pos {
                         let gx = (mpos.x / cell_px).floor() as i32;
@@ -1695,14 +1742,29 @@ pub fn render_sonic_map(
                                         if let Some(&p_idx) = id_to_idx.get(&tid) {
                                             let pt = &points[p_idx];
                                             ui.horizontal(|ui| {
-                                                let lbl_resp = ui.selectable_label(
-                                                    false,
-                                                    RichText::new(truncate_label(
+                                                let lbl_resp = ui
+                                                    .add(
+                                                        egui::Label::new(
+                                                            RichText::new(truncate_label(
+                                                                &display_title(pt),
+                                                                26,
+                                                            ))
+                                                            .size(row_font)
+                                                            .color(text_primary()),
+                                                        )
+                                                        .sense(egui::Sense::click_and_drag()),
+                                                    )
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(
+                                                        "Click to play • Drag to Set Builder • Right-click for menu",
+                                                    );
+                                                if lbl_resp.drag_started() {
+                                                    start_track_drag(
+                                                        ui.ctx(),
+                                                        vec![pt.track_id],
                                                         &display_title(pt),
-                                                        26,
-                                                    ))
-                                                    .size(row_font),
-                                                );
+                                                    );
+                                                }
                                                 if lbl_resp.clicked() {
                                                     state.focused_track_id = Some(pt.track_id);
                                                     audio.play_track(
@@ -1851,16 +1913,20 @@ pub fn render_sonic_map(
                                                     .color(accent_cyan()),
                                             );
                                             let row_resp = ui
-                                                .selectable_label(
-                                                    false,
-                                                    RichText::new(truncate_label(
-                                                        &display_title(nb),
-                                                        22,
-                                                    ))
-                                                    .size(row_font),
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(truncate_label(
+                                                            &display_title(nb),
+                                                            22,
+                                                        ))
+                                                        .size(row_font)
+                                                        .color(text_primary()),
+                                                    )
+                                                    .sense(egui::Sense::click_and_drag()),
                                                 )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .on_hover_text(format!(
-                                                    "{}\nGenre: {} | BPM: {} | Key: {}\n(Right-click for track actions)",
+                                                    "{}\nGenre: {} | BPM: {} | Key: {}\n(Click to play • Drag to Set Builder • Right-click for actions)",
                                                     display_title(nb),
                                                     nb.genre,
                                                     nb.bpm
@@ -1868,6 +1934,13 @@ pub fn render_sonic_map(
                                                         .unwrap_or_else(|| "-".into()),
                                                     nb.musical_key.as_deref().unwrap_or("-")
                                                 ));
+                                            if row_resp.drag_started() {
+                                                start_track_drag(
+                                                    ui.ctx(),
+                                                    vec![nb.track_id],
+                                                    &display_title(nb),
+                                                );
+                                            }
                                             if row_resp.clicked() {
                                                 state.focused_track_id = Some(nb.track_id);
                                                 let mut q = Vec::with_capacity(state.cached_neighbors.len() + 1);
