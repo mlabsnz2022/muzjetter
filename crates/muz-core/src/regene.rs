@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use lofty::config::WriteOptions;
@@ -15,7 +16,7 @@ use tract_onnx::prelude::*;
 use tract_onnx::tract_hir::infer::Factoid;
 
 use crate::audio_dsp::{
-    decode_audio_to_mono_16khz, extract_effnet_mel_patches, NUM_MEL_BANDS, PATCH_FRAMES,
+    decode_audio_window_to_mono_16khz, extract_effnet_mel_patches, NUM_MEL_BANDS, PATCH_FRAMES,
 };
 use crate::config::AppConfig;
 use crate::db::{file_mtime_epoch, CatalogDb};
@@ -277,12 +278,28 @@ struct DiscogsMetadataJson {
     classes: Vec<String>,
 }
 
+#[derive(Clone)]
+struct CachedEffNetCore {
+    onnx_path: PathBuf,
+    json_path: PathBuf,
+    onnx_len: u64,
+    onnx_mtime: Option<i64>,
+    model: Arc<TypedSimplePlan>,
+    classes: Arc<Vec<String>>,
+    input_rank: usize,
+    prediction_output_idx: usize,
+    supports_dynamic_batch: bool,
+}
+
+static EFFNET_MODEL_CACHE: OnceLock<Mutex<Option<CachedEffNetCore>>> = OnceLock::new();
+
 /// Pure-Rust local ONNX genre classifier using MTG Essentia's `discogs-effnet-bsdynamic-1.onnx`.
 pub struct DiscogsEffNetAnalyzer {
     model: Arc<TypedSimplePlan>,
-    classes: Vec<String>,
+    classes: Arc<Vec<String>>,
     input_rank: usize,
     prediction_output_idx: usize,
+    supports_dynamic_batch: bool,
     genre_engine: GenreEngine,
 }
 
@@ -290,6 +307,44 @@ impl DiscogsEffNetAnalyzer {
     pub fn load_default(genre_engine: GenreEngine) -> Result<Self> {
         let (onnx_path, json_path) = model_paths();
         Self::load_from_paths(&onnx_path, &json_path, genre_engine)
+    }
+
+    pub fn load_default_cached(genre_engine: GenreEngine) -> Result<Self> {
+        let (onnx_path, json_path) = model_paths();
+        let onnx_len = fs::metadata(&onnx_path).map(|m| m.len()).unwrap_or(0);
+        let onnx_mtime = file_mtime_epoch(&onnx_path);
+
+        let lock = EFFNET_MODEL_CACHE.get_or_init(|| Mutex::new(None));
+        if let Some(cached) = lock.lock().unwrap().as_ref() {
+            if cached.onnx_path == onnx_path
+                && cached.json_path == json_path
+                && cached.onnx_len == onnx_len
+                && cached.onnx_mtime == onnx_mtime
+            {
+                return Ok(Self {
+                    model: cached.model.clone(),
+                    classes: cached.classes.clone(),
+                    input_rank: cached.input_rank,
+                    prediction_output_idx: cached.prediction_output_idx,
+                    supports_dynamic_batch: cached.supports_dynamic_batch,
+                    genre_engine,
+                });
+            }
+        }
+
+        let loaded = Self::load_from_paths(&onnx_path, &json_path, genre_engine.clone())?;
+        *lock.lock().unwrap() = Some(CachedEffNetCore {
+            onnx_path,
+            json_path,
+            onnx_len,
+            onnx_mtime,
+            model: loaded.model.clone(),
+            classes: loaded.classes.clone(),
+            input_rank: loaded.input_rank,
+            prediction_output_idx: loaded.prediction_output_idx,
+            supports_dynamic_batch: loaded.supports_dynamic_batch,
+        });
+        Ok(loaded)
     }
 
     pub fn load_from_paths(
@@ -318,8 +373,16 @@ impl DiscogsEffNetAnalyzer {
 
         // Preserve any existing symbolic batch dimension (e.g. `Sym(batch_size)`) during type
         // inference; only force a static input fact if the model has underspecified input dims.
+        let mut supports_dynamic_batch = false;
         let typed = match inf_model.clone().into_typed() {
-            Ok(t) => t,
+            Ok(t) => {
+                supports_dynamic_batch = t
+                    .input_fact(0)
+                    .ok()
+                    .and_then(|f| f.shape.first().map(|d| d.to_i64().is_err()))
+                    .unwrap_or(false);
+                t
+            }
             Err(_) => {
                 let input_fact = if input_rank == 4 {
                     InferenceFact::dt_shape(
@@ -359,9 +422,10 @@ impl DiscogsEffNetAnalyzer {
 
         Ok(Self {
             model: runnable,
-            classes: meta.classes,
+            classes: Arc::new(meta.classes),
             input_rank,
             prediction_output_idx,
+            supports_dynamic_batch,
             genre_engine,
         })
     }
@@ -390,6 +454,61 @@ impl DiscogsEffNetAnalyzer {
         Ok(slice.to_vec())
     }
 
+    fn infer_patches_batch(&self, patches: &[Vec<f32>]) -> Result<Vec<Vec<f32>>> {
+        if patches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let batch_len = patches.len();
+        let expected_patch_elems = PATCH_FRAMES * NUM_MEL_BANDS;
+        if self.supports_dynamic_batch
+            && batch_len > 1
+            && patches.iter().all(|p| p.len() == expected_patch_elems)
+        {
+            let mut packed = Vec::with_capacity(batch_len * expected_patch_elems);
+            for p in patches {
+                packed.extend_from_slice(p);
+            }
+            let tensor_res: Result<Tensor> = if self.input_rank == 4 {
+                tract_ndarray::Array4::from_shape_vec(
+                    (batch_len, 1, PATCH_FRAMES, NUM_MEL_BANDS),
+                    packed,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+            } else {
+                tract_ndarray::Array3::from_shape_vec(
+                    (batch_len, PATCH_FRAMES, NUM_MEL_BANDS),
+                    packed,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+            };
+            if let Ok(tensor) = tensor_res {
+                if let Ok(outputs) = self.model.run(tvec!(tensor.into())) {
+                    if let Some(out_tensor) = outputs.get(self.prediction_output_idx) {
+                        if let Ok(plain) = out_tensor.try_as_plain_ram() {
+                            if let Ok(slice) = plain.as_slice::<f32>() {
+                                let num_classes = self.classes.len();
+                                if slice.len() == batch_len * num_classes {
+                                    return Ok(slice
+                                        .chunks_exact(num_classes)
+                                        .map(|row| row.to_vec())
+                                        .collect());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut rows = Vec::with_capacity(batch_len);
+        for p in patches {
+            rows.push(self.infer_patch(p.clone())?);
+        }
+        Ok(rows)
+    }
+
     /// Extracts the top 16 raw Discogs-EffNet400 class activations `(class_idx, avg_score)`
     /// from an already-decoded 16 kHz mono buffer.
     pub fn extract_style_profile_from_16k(
@@ -406,8 +525,7 @@ impl DiscogsEffNetAnalyzer {
         let mut accum = vec![0.0f64; num_classes];
         let mut ran_patches = 0usize;
 
-        for patch in patches {
-            let scores = self.infer_patch(patch)?;
+        for scores in self.infer_patches_batch(&patches)? {
             if scores.len() == num_classes {
                 for (i, &s) in scores.iter().enumerate() {
                     accum[i] += s as f64;
@@ -445,7 +563,7 @@ impl GenreAnalyzer for DiscogsEffNetAnalyzer {
     }
 
     fn analyze_audio(&self, audio_path: &Path) -> Result<Vec<GenrePrediction>> {
-        let (samples_16k, _duration) = decode_audio_to_mono_16khz(audio_path)?;
+        let (samples_16k, _duration) = decode_audio_window_to_mono_16khz(audio_path, 55.0)?;
         let patches = extract_effnet_mel_patches(&samples_16k, 20);
         if patches.is_empty() {
             return Err(anyhow!("Could not extract mel patches from audio"));
@@ -455,8 +573,7 @@ impl GenreAnalyzer for DiscogsEffNetAnalyzer {
         let mut accum = vec![0.0f64; num_classes];
         let mut ran_patches = 0usize;
 
-        for patch in patches {
-            let scores = self.infer_patch(patch)?;
+        for scores in self.infer_patches_batch(&patches)? {
             if scores.len() == num_classes {
                 for (i, &s) in scores.iter().enumerate() {
                     accum[i] += s as f64;
@@ -564,7 +681,8 @@ where
     F: FnMut(EngineEvent),
 {
     let tracks = db.list_tracks_for_regene(&scope, force_reanalyze)?;
-    let total = tracks.len() as u64;
+    let total_usize = tracks.len();
+    let total = total_usize as u64;
     let mut summary = ReGenreAnalysisSummary::default();
 
     if tracks.is_empty() {
@@ -572,94 +690,179 @@ where
         return Ok(summary);
     }
 
-    for (idx, track) in tracks.iter().enumerate() {
-        if cancel_flag.load(Ordering::Relaxed) {
-            summary.cancelled = true;
-            break;
+    let model_name = analyzer.model_name().to_string();
+    emit(EngineEvent::TaskUpdated(TaskProgress {
+        kind: TaskKind::AnalyzingAudio,
+        completed: 0,
+        total,
+        current_item: tracks
+            .first()
+            .map(|t| t.file_name.clone())
+            .unwrap_or_default(),
+        detail: format!("Analyzing audio (1/{total}) with {model_name}"),
+    }));
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).clamp(1, 6))
+        .unwrap_or(2)
+        .min(total_usize);
+    let next_idx = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel::<(usize, std::result::Result<Vec<GenrePrediction>, String>)>();
+
+    let mut pending_batch: Vec<ReGenreProposal> = Vec::with_capacity(8);
+
+    std::thread::scope(|scope| -> Result<()> {
+        for _ in 0..worker_count {
+            let idx_ref = &next_idx;
+            let tracks_ref = &tracks;
+            let tx_w = tx.clone();
+            scope.spawn(move || loop {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let i = idx_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= tracks_ref.len() {
+                    break;
+                }
+                let track = &tracks_ref[i];
+                let path = PathBuf::from(&track.file_path);
+                let res = if !path.exists() {
+                    Err("File not found on disk".to_string())
+                } else {
+                    analyzer
+                        .analyze_audio(&path)
+                        .map_err(|err| format!("{err}"))
+                };
+                let _ = tx_w.send((i, res));
+            });
         }
+        drop(tx);
 
-        emit(EngineEvent::TaskUpdated(TaskProgress {
-            kind: TaskKind::AnalyzingAudio,
-            completed: idx as u64,
-            total,
-            current_item: track.file_name.clone(),
-            detail: format!("Analyzing audio ({}/{total}) with {}", idx + 1, analyzer.model_name()),
-        }));
+        let mut done_count = 0usize;
+        let mut last_emit = Instant::now();
 
-        let path = PathBuf::from(&track.file_path);
-        if !path.exists() {
-            summary.error_count += 1;
-            continue;
-        }
+        while let Ok(first_msg) = rx.recv() {
+            let mut ready = vec![first_msg];
+            ready.extend(rx.try_iter());
+            let mut last_item_name = String::new();
+            let mut created_proposals_in_chunk = 0usize;
 
-        let preds = match analyzer.analyze_audio(&path) {
-            Ok(p) => p,
-            Err(err) => {
-                summary.error_count += 1;
-                let _ = db.log_activity(
-                    "warn",
-                    "regene_analyze_error",
-                    &format!("Could not analyze {}: {err}", track.file_name),
-                    Some(&path),
-                    None,
-                    None,
-                );
-                continue;
+            for (idx, res) in ready {
+                done_count += 1;
+                let track = &tracks[idx];
+                last_item_name = track.file_name.clone();
+
+                let preds = match res {
+                    Ok(p) => p,
+                    Err(err_msg) => {
+                        summary.error_count += 1;
+                        let path = PathBuf::from(&track.file_path);
+                        let _ = db.log_activity(
+                            "warn",
+                            "regene_analyze_error",
+                            &format!("Could not analyze {}: {err_msg}", track.file_name),
+                            Some(&path),
+                            None,
+                            None,
+                        );
+                        continue;
+                    }
+                };
+
+                summary.analyzed_count += 1;
+                let Some(top) = preds.first().cloned() else {
+                    summary.low_confidence_skipped += 1;
+                    continue;
+                };
+
+                let normalized_current = if track.genre == "UNKNOWN" {
+                    "UNKNOWN".to_string()
+                } else {
+                    genre_engine
+                        .resolve_tag_genre(&track.genre)
+                        .unwrap_or_else(|| track.genre.clone())
+                };
+
+                let is_match = !normalized_current.eq_ignore_ascii_case("UNKNOWN")
+                    && normalized_current.eq_ignore_ascii_case(&top.genre);
+
+                if is_match {
+                    summary.matched_count += 1;
+                    let runner_ups = preds.into_iter().skip(1).take(3).collect();
+                    pending_batch.push(ReGenreProposal {
+                        track_id: track.id,
+                        current_genre: track.genre.clone(),
+                        proposed_genre: top.genre,
+                        confidence: top.confidence,
+                        runner_ups,
+                        analyzer_model: model_name.clone(),
+                        decision: ReGenreDecision::Matched,
+                    });
+                    created_proposals_in_chunk += 1;
+                } else if top.confidence >= min_confidence {
+                    summary.flagged_count += 1;
+                    let runner_ups = preds.into_iter().skip(1).take(3).collect();
+                    pending_batch.push(ReGenreProposal {
+                        track_id: track.id,
+                        current_genre: track.genre.clone(),
+                        proposed_genre: top.genre,
+                        confidence: top.confidence,
+                        runner_ups,
+                        analyzer_model: model_name.clone(),
+                        decision: ReGenreDecision::Pending,
+                    });
+                    created_proposals_in_chunk += 1;
+                } else {
+                    summary.low_confidence_skipped += 1;
+                }
             }
-        };
 
-        summary.analyzed_count += 1;
-        let Some(top) = preds.first().cloned() else {
-            summary.low_confidence_skipped += 1;
-            continue;
-        };
+            if !pending_batch.is_empty() {
+                db.upsert_regene_proposals_batch(&pending_batch)?;
+                pending_batch.clear();
+                for _ in 0..created_proposals_in_chunk {
+                    emit(EngineEvent::ReGenreProposalUpdated);
+                }
+            }
 
-        let normalized_current = if track.genre == "UNKNOWN" {
-            "UNKNOWN".to_string()
-        } else {
-            genre_engine
-                .resolve_tag_genre(&track.genre)
-                .unwrap_or_else(|| track.genre.clone())
-        };
-
-        let is_match = !normalized_current.eq_ignore_ascii_case("UNKNOWN")
-            && normalized_current.eq_ignore_ascii_case(&top.genre);
-
-        if is_match {
-            summary.matched_count += 1;
-            let runner_ups = preds.into_iter().skip(1).take(3).collect();
-            db.upsert_regene_proposal(&ReGenreProposal {
-                track_id: track.id,
-                current_genre: track.genre.clone(),
-                proposed_genre: top.genre,
-                confidence: top.confidence,
-                runner_ups,
-                analyzer_model: analyzer.model_name().to_string(),
-                decision: ReGenreDecision::Matched,
-            })?;
-            emit(EngineEvent::ReGenreProposalUpdated);
-        } else if top.confidence >= min_confidence {
-            summary.flagged_count += 1;
-            let runner_ups = preds.into_iter().skip(1).take(3).collect();
-            db.upsert_regene_proposal(&ReGenreProposal {
-                track_id: track.id,
-                current_genre: track.genre.clone(),
-                proposed_genre: top.genre,
-                confidence: top.confidence,
-                runner_ups,
-                analyzer_model: analyzer.model_name().to_string(),
-                decision: ReGenreDecision::Pending,
-            })?;
-            emit(EngineEvent::ReGenreProposalUpdated);
-        } else {
-            summary.low_confidence_skipped += 1;
+            if done_count == total_usize || last_emit.elapsed() >= Duration::from_millis(80) {
+                emit(EngineEvent::TaskUpdated(TaskProgress {
+                    kind: TaskKind::AnalyzingAudio,
+                    completed: done_count as u64,
+                    total,
+                    current_item: last_item_name,
+                    detail: format!(
+                        "Analyzing audio ({}/{total}) with {model_name} ({} workers)",
+                        done_count, worker_count
+                    ),
+                }));
+                last_emit = Instant::now();
+            }
         }
+
+        if !pending_batch.is_empty() {
+            let count = pending_batch.len();
+            db.upsert_regene_proposals_batch(&pending_batch)?;
+            pending_batch.clear();
+            for _ in 0..count {
+                emit(EngineEvent::ReGenreProposalUpdated);
+            }
+        }
+        Ok(())
+    })?;
+
+    if cancel_flag.load(Ordering::Relaxed) && done_all_incomplete(total_usize, &summary) {
+        summary.cancelled = true;
     }
 
     emit(EngineEvent::TaskCleared(TaskKind::AnalyzingAudio));
     emit(EngineEvent::CatalogChanged);
     emit(EngineEvent::ReGenreAnalysisFinished(summary.clone()));
     Ok(summary)
+}
+
+fn done_all_incomplete(total: usize, summary: &ReGenreAnalysisSummary) -> bool {
+    (summary.analyzed_count + summary.error_count) < total
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

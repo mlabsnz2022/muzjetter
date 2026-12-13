@@ -1186,7 +1186,7 @@ pub fn run_sonic_map_build(
 
     let effnet: Option<Arc<DiscogsEffNetAnalyzer>> = if use_neural_fusion && is_model_installed() {
         let genre_engine = GenreEngine::new(aliases);
-        match DiscogsEffNetAnalyzer::load_default(genre_engine) {
+        match DiscogsEffNetAnalyzer::load_default_cached(genre_engine) {
             Ok(a) => Some(Arc::new(a)),
             Err(err) => {
                 warn!("Could not load Discogs-EffNet for Sonic Map fusion: {err}");

@@ -1194,35 +1194,543 @@ pub fn styled_tab_button(
     ui.add(btn)
 }
 
-pub fn compact_icon_toggle_button(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiIcon {
+    ArrowUp,
+    ArrowDown,
+    Trash,
+    Close,
+    OpenFolder,
+    Export,
+    Refresh,
+    Headphones,
+    Undo,
+    Redo,
+    Play,
+    Pause,
+    Stop,
+    VolumeOn,
+    VolumeMuted,
+    Search,
+    Tag,
+    Plus,
+}
+
+pub fn paint_ui_icon(
+    painter: &egui::Painter,
+    icon: UiIcon,
+    c: egui::Pos2,
+    s: f32,
+    fg: Color32,
+) {
+    let sw = (1.65 * s).clamp(1.2, 2.4);
+    match icon {
+        UiIcon::ArrowUp => {
+            let pts = [
+                egui::pos2(c.x - 4.0 * s, c.y + 2.0 * s),
+                egui::pos2(c.x, c.y - 2.6 * s),
+                egui::pos2(c.x + 4.0 * s, c.y + 2.0 * s),
+            ];
+            painter.line_segment([pts[0], pts[1]], Stroke::new(sw, fg));
+            painter.line_segment([pts[1], pts[2]], Stroke::new(sw, fg));
+        }
+        UiIcon::ArrowDown => {
+            let pts = [
+                egui::pos2(c.x - 4.0 * s, c.y - 2.0 * s),
+                egui::pos2(c.x, c.y + 2.6 * s),
+                egui::pos2(c.x + 4.0 * s, c.y - 2.0 * s),
+            ];
+            painter.line_segment([pts[0], pts[1]], Stroke::new(sw, fg));
+            painter.line_segment([pts[1], pts[2]], Stroke::new(sw, fg));
+        }
+        UiIcon::Trash => {
+            // Lid + handle
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 2.0 * s, c.y - 5.2 * s),
+                    egui::pos2(c.x + 2.0 * s, c.y - 5.2 * s),
+                ],
+                Stroke::new(sw * 0.9, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 5.2 * s, c.y - 3.6 * s),
+                    egui::pos2(c.x + 5.2 * s, c.y - 3.6 * s),
+                ],
+                Stroke::new(sw, fg),
+            );
+            // Bin trapezoid outline
+            let tl = egui::pos2(c.x - 4.0 * s, c.y - 3.2 * s);
+            let tr = egui::pos2(c.x + 4.0 * s, c.y - 3.2 * s);
+            let bl = egui::pos2(c.x - 3.1 * s, c.y + 5.0 * s);
+            let br = egui::pos2(c.x + 3.1 * s, c.y + 5.0 * s);
+            painter.line_segment([tl, bl], Stroke::new(sw * 0.9, fg));
+            painter.line_segment([bl, br], Stroke::new(sw * 0.9, fg));
+            painter.line_segment([br, tr], Stroke::new(sw * 0.9, fg));
+            // Vertical ribs
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 1.3 * s, c.y - 1.0 * s),
+                    egui::pos2(c.x - 1.0 * s, c.y + 3.2 * s),
+                ],
+                Stroke::new(sw * 0.8, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 1.3 * s, c.y - 1.0 * s),
+                    egui::pos2(c.x + 1.0 * s, c.y + 3.2 * s),
+                ],
+                Stroke::new(sw * 0.8, fg),
+            );
+        }
+        UiIcon::Close => {
+            let d = 3.8 * s;
+            painter.line_segment(
+                [egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)],
+                Stroke::new(sw, fg),
+            );
+            painter.line_segment(
+                [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
+                Stroke::new(sw, fg),
+            );
+        }
+        UiIcon::OpenFolder => {
+            let folder_pts = vec![
+                egui::pos2(c.x - 5.5 * s, c.y - 4.0 * s),
+                egui::pos2(c.x - 1.5 * s, c.y - 4.0 * s),
+                egui::pos2(c.x - 0.2 * s, c.y - 2.3 * s),
+                egui::pos2(c.x + 5.5 * s, c.y - 2.3 * s),
+                egui::pos2(c.x + 5.5 * s, c.y + 4.2 * s),
+                egui::pos2(c.x - 5.5 * s, c.y + 4.2 * s),
+            ];
+            painter.add(egui::Shape::closed_line(
+                folder_pts,
+                Stroke::new(sw * 0.9, fg),
+            ));
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 4.2 * s, c.y + 0.3 * s),
+                    egui::pos2(c.x + 4.8 * s, c.y + 0.3 * s),
+                ],
+                Stroke::new(sw * 0.8, fg),
+            );
+        }
+        UiIcon::Export => {
+            // Up arrow out of tray
+            painter.line_segment(
+                [
+                    egui::pos2(c.x, c.y + 1.2 * s),
+                    egui::pos2(c.x, c.y - 5.0 * s),
+                ],
+                Stroke::new(sw, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 2.8 * s, c.y - 2.2 * s),
+                    egui::pos2(c.x, c.y - 5.0 * s),
+                ],
+                Stroke::new(sw, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 2.8 * s, c.y - 2.2 * s),
+                    egui::pos2(c.x, c.y - 5.0 * s),
+                ],
+                Stroke::new(sw, fg),
+            );
+            let tray = [
+                egui::pos2(c.x - 5.0 * s, c.y + 1.5 * s),
+                egui::pos2(c.x - 5.0 * s, c.y + 4.6 * s),
+                egui::pos2(c.x + 5.0 * s, c.y + 4.6 * s),
+                egui::pos2(c.x + 5.0 * s, c.y + 1.5 * s),
+            ];
+            painter.line_segment([tray[0], tray[1]], Stroke::new(sw, fg));
+            painter.line_segment([tray[1], tray[2]], Stroke::new(sw, fg));
+            painter.line_segment([tray[2], tray[3]], Stroke::new(sw, fg));
+        }
+        UiIcon::Refresh => {
+            paint_cycle_arc_arrow(painter, c, 4.9 * s, -45.0, 250.0, fg);
+        }
+        UiIcon::Headphones => {
+            let steps = 12usize;
+            let r = 5.2 * s;
+            let mut arch = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let t = std::f32::consts::PI + (std::f32::consts::PI * (i as f32 / steps as f32));
+                arch.push(egui::pos2(
+                    c.x + r * t.cos(),
+                    c.y + 0.6 * s + r * t.sin(),
+                ));
+            }
+            painter.add(egui::Shape::line(arch, Stroke::new(sw, fg)));
+            let left_cup = egui::Rect::from_center_size(
+                egui::pos2(c.x - 4.8 * s, c.y + 2.2 * s),
+                egui::vec2(2.6 * s, 4.8 * s),
+            );
+            let right_cup = egui::Rect::from_center_size(
+                egui::pos2(c.x + 4.8 * s, c.y + 2.2 * s),
+                egui::vec2(2.6 * s, 4.8 * s),
+            );
+            painter.rect_filled(left_cup, Rounding::same(1.2 * s), fg);
+            painter.rect_filled(right_cup, Rounding::same(1.2 * s), fg);
+        }
+        UiIcon::Undo => {
+            paint_cycle_arc_arrow(painter, egui::pos2(c.x + 0.5 * s, c.y + 1.2 * s), 4.6 * s, 25.0, -155.0, fg);
+        }
+        UiIcon::Redo => {
+            paint_cycle_arc_arrow(painter, egui::pos2(c.x - 0.5 * s, c.y + 1.2 * s), 4.6 * s, 155.0, 335.0, fg);
+        }
+        UiIcon::Play => {
+            let tri = vec![
+                egui::pos2(c.x - 3.2 * s, c.y - 4.4 * s),
+                egui::pos2(c.x + 4.4 * s, c.y),
+                egui::pos2(c.x - 3.2 * s, c.y + 4.4 * s),
+            ];
+            painter.add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
+        }
+        UiIcon::Pause => {
+            let left = egui::Rect::from_center_size(
+                egui::pos2(c.x - 2.3 * s, c.y),
+                egui::vec2(2.2 * s, 8.2 * s),
+            );
+            let right = egui::Rect::from_center_size(
+                egui::pos2(c.x + 2.3 * s, c.y),
+                egui::vec2(2.2 * s, 8.2 * s),
+            );
+            painter.rect_filled(left, Rounding::same(0.8 * s), fg);
+            painter.rect_filled(right, Rounding::same(0.8 * s), fg);
+        }
+        UiIcon::Stop => {
+            let box_rect = egui::Rect::from_center_size(c, egui::vec2(7.6 * s, 7.6 * s));
+            painter.rect_filled(box_rect, Rounding::same(1.4 * s), fg);
+        }
+        UiIcon::VolumeOn => {
+            let cone = vec![
+                egui::pos2(c.x - 5.0 * s, c.y - 2.0 * s),
+                egui::pos2(c.x - 2.4 * s, c.y - 2.0 * s),
+                egui::pos2(c.x + 0.4 * s, c.y - 4.4 * s),
+                egui::pos2(c.x + 0.4 * s, c.y + 4.4 * s),
+                egui::pos2(c.x - 2.4 * s, c.y + 2.0 * s),
+                egui::pos2(c.x - 5.0 * s, c.y + 2.0 * s),
+            ];
+            painter.add(egui::Shape::convex_polygon(cone, fg, Stroke::NONE));
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 2.6 * s, c.y - 2.2 * s),
+                    egui::pos2(c.x + 2.6 * s, c.y + 2.2 * s),
+                ],
+                Stroke::new(sw * 0.85, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 4.8 * s, c.y - 3.8 * s),
+                    egui::pos2(c.x + 4.8 * s, c.y + 3.8 * s),
+                ],
+                Stroke::new(sw * 0.85, fg),
+            );
+        }
+        UiIcon::VolumeMuted => {
+            let cone = vec![
+                egui::pos2(c.x - 5.0 * s, c.y - 2.0 * s),
+                egui::pos2(c.x - 2.4 * s, c.y - 2.0 * s),
+                egui::pos2(c.x + 0.4 * s, c.y - 4.4 * s),
+                egui::pos2(c.x + 0.4 * s, c.y + 4.4 * s),
+                egui::pos2(c.x - 2.4 * s, c.y + 2.0 * s),
+                egui::pos2(c.x - 5.0 * s, c.y + 2.0 * s),
+            ];
+            painter.add(egui::Shape::convex_polygon(cone, fg, Stroke::NONE));
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 2.2 * s, c.y - 2.4 * s),
+                    egui::pos2(c.x + 5.6 * s, c.y + 2.4 * s),
+                ],
+                Stroke::new(sw * 0.9, fg),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 5.6 * s, c.y - 2.4 * s),
+                    egui::pos2(c.x + 2.2 * s, c.y + 2.4 * s),
+                ],
+                Stroke::new(sw * 0.9, fg),
+            );
+        }
+        UiIcon::Search => {
+            let center = egui::pos2(c.x - 1.2 * s, c.y - 1.2 * s);
+            painter.circle_stroke(center, 3.6 * s, Stroke::new(sw, fg));
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 1.4 * s, c.y + 1.4 * s),
+                    egui::pos2(c.x + 4.8 * s, c.y + 4.8 * s),
+                ],
+                Stroke::new(sw, fg),
+            );
+        }
+        UiIcon::Tag => {
+            let pts = vec![
+                egui::pos2(c.x - 4.8 * s, c.y - 4.5 * s),
+                egui::pos2(c.x + 0.2 * s, c.y - 4.5 * s),
+                egui::pos2(c.x + 5.0 * s, c.y + 0.3 * s),
+                egui::pos2(c.x + 0.3 * s, c.y + 5.0 * s),
+                egui::pos2(c.x - 4.8 * s, c.y + 0.1 * s),
+            ];
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(sw * 0.9, fg)));
+            painter.circle_filled(egui::pos2(c.x - 2.3 * s, c.y - 2.2 * s), 1.1 * s, fg);
+        }
+        UiIcon::Plus => {
+            let d = 4.2 * s;
+            painter.line_segment(
+                [egui::pos2(c.x - d, c.y), egui::pos2(c.x + d, c.y)],
+                Stroke::new(sw, fg),
+            );
+            painter.line_segment(
+                [egui::pos2(c.x, c.y - d), egui::pos2(c.x, c.y + d)],
+                Stroke::new(sw, fg),
+            );
+        }
+    }
+}
+
+pub fn ui_icon_button(ui: &mut Ui, icon: UiIcon, size: Vec2, color: Color32) -> egui::Response {
+    let p = palette();
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    if ui.is_rect_visible(rect) {
+        let fg = if !enabled {
+            p.text_muted.gamma_multiply(0.55)
+        } else {
+            color
+        };
+        let fill = if enabled && resp.is_pointer_button_down_on() {
+            p.active_bg
+        } else if enabled && resp.hovered() {
+            p.hovered_bg
+        } else {
+            blend_color(p.bg_surface, p.bg_elevated, 0.7)
+        };
+        let stroke_col = if enabled && resp.hovered() {
+            blend_color(p.border_subtle, color, 0.35)
+        } else {
+            p.border_subtle
+        };
+        ui.painter().rect(
+            rect,
+            Rounding::same(5.0),
+            fill,
+            Stroke::new(1.0_f32, stroke_col),
+        );
+        let scale = (size.x.min(size.y) / 22.0).clamp(0.78, 1.3);
+        paint_ui_icon(ui.painter(), icon, rect.center(), scale, fg);
+    }
+    resp
+}
+
+pub fn compact_vector_toggle_button(
     ui: &mut Ui,
     active: bool,
-    glyph: &str,
+    icon: UiIcon,
     active_color: Color32,
 ) -> egui::Response {
     let p = palette();
-    let btn = if active {
-        let fg = best_text_on_fill(active_color);
-        let ring = if p.is_light || srgb_luminance(active_color) > 0.45 {
-            blend_color(active_color, Color32::BLACK, 0.25)
-        } else {
-            blend_color(active_color, Color32::WHITE, 0.35)
-        };
-        let text = RichText::new(glyph).size(14.5).strong().color(fg);
-        egui::Button::new(text)
-            .fill(active_color)
-            .stroke(Stroke::new(1.5_f32, ring))
-            .rounding(Rounding::same(7.0))
-            .min_size(Vec2::new(30.0, 27.0))
+    let size = Vec2::new(30.0, 27.0);
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        egui::Sense::click()
     } else {
-        let text = RichText::new(glyph).size(14.5).color(active_color);
-        egui::Button::new(text)
-            .fill(blend_color(p.bg_surface, p.bg_elevated, 0.7))
-            .stroke(Stroke::new(1.0_f32, p.border_subtle))
-            .rounding(Rounding::same(7.0))
-            .min_size(Vec2::new(30.0, 27.0))
+        egui::Sense::hover()
     };
-    ui.add(btn)
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    if ui.is_rect_visible(rect) {
+        let (fill, border, fg) = if active {
+            let ring = if p.is_light || srgb_luminance(active_color) > 0.45 {
+                blend_color(active_color, Color32::BLACK, 0.25)
+            } else {
+                blend_color(active_color, Color32::WHITE, 0.35)
+            };
+            (active_color, ring, best_text_on_fill(active_color))
+        } else {
+            let base = if enabled && resp.hovered() {
+                p.hovered_bg
+            } else {
+                blend_color(p.bg_surface, p.bg_elevated, 0.7)
+            };
+            let fg_col = if enabled {
+                active_color
+            } else {
+                p.text_muted.gamma_multiply(0.55)
+            };
+            (base, p.border_subtle, fg_col)
+        };
+        ui.painter().rect(
+            rect,
+            Rounding::same(7.0),
+            fill,
+            Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, border),
+        );
+        paint_ui_icon(ui.painter(), icon, rect.center(), 1.05, fg);
+    }
+    resp
+}
+
+pub fn is_set_builder_focused(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new("muz_panel_focus_set_builder")))
+        .unwrap_or(false)
+}
+
+pub fn set_set_builder_focused(ctx: &egui::Context, focused: bool) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::new("muz_panel_focus_set_builder"), focused);
+    });
+}
+
+pub fn context_menu_frame() -> egui::Frame {
+    let p = palette();
+    egui::Frame::none()
+        .fill(p.bg_surface)
+        .stroke(Stroke::new(1.0_f32, p.border_subtle))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::same(10.0))
+        .shadow(egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 6.0),
+            blur: 14.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(150),
+        })
+}
+
+fn format_scrubber_time(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let m = total / 60;
+    let s = total % 60;
+    format!("{m:02}:{s:02}")
+}
+
+/// High-contrast DJ playhead scrubber. Returns `(dragged, committed, clicked)`.
+pub fn render_playhead_scrubber(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    pos_secs: &mut f64,
+    total_secs: f64,
+    needle_drop_pct: Option<u8>,
+) -> (bool, bool, bool) {
+    let p = palette();
+    let total = total_secs.max(0.1);
+    let (rect, mut resp) =
+        ui.allocate_exact_size(Vec2::new(width.max(70.0), height.max(16.0)), egui::Sense::click_and_drag());
+    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    let horizontal_pad = 6.0_f32;
+    let bar_left = rect.left() + horizontal_pad;
+    let bar_right = (rect.right() - horizontal_pad).max(bar_left + 10.0);
+    let bar_w = (bar_right - bar_left).max(1.0);
+
+    if let Some(px) = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.dragged() || resp.clicked())
+        .map(|pt| pt.x)
+    {
+        let new_frac = ((px - bar_left) / bar_w).clamp(0.0, 1.0) as f64;
+        *pos_secs = new_frac * total;
+    } else if resp.drag_stopped() {
+        if let Some(px) = ui.ctx().input(|i| i.pointer.interact_pos()).map(|pt| pt.x) {
+            let new_frac = ((px - bar_left) / bar_w).clamp(0.0, 1.0) as f64;
+            *pos_secs = new_frac * total;
+        }
+    }
+
+    let frac = (*pos_secs / total).clamp(0.0, 1.0) as f32;
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let cy = rect.center().y;
+        let track_h = if resp.hovered() || resp.dragged() {
+            7.5
+        } else {
+            6.5
+        };
+        let track_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_left, cy - track_h * 0.5),
+            egui::pos2(bar_right, cy + track_h * 0.5),
+        );
+        let channel_fill = if p.is_light {
+            blend_color(p.bg_extreme, p.border_subtle, 0.35)
+        } else {
+            p.bg_extreme
+        };
+        let channel_stroke = blend_color(p.border_subtle, p.text_muted, 0.25);
+        painter.rect(
+            track_rect,
+            Rounding::same(track_h * 0.5),
+            channel_fill,
+            Stroke::new(1.0_f32, channel_stroke),
+        );
+
+        let accent = accent_cyan();
+        let play_x = bar_left + bar_w * frac;
+        if frac > 0.002 {
+            let filled_rect = egui::Rect::from_min_max(
+                egui::pos2(bar_left, track_rect.top()),
+                egui::pos2(play_x.max(bar_left + track_h * 0.5), track_rect.bottom()),
+            );
+            painter.rect_filled(filled_rect, Rounding::same(track_h * 0.5), accent);
+        }
+
+        if let Some(pct) = needle_drop_pct.filter(|&v| v > 0 && v < 100) {
+            let nx = bar_left + bar_w * (pct as f32 / 100.0);
+            painter.line_segment(
+                [
+                    egui::pos2(nx, track_rect.top() - 2.0),
+                    egui::pos2(nx, track_rect.bottom() + 2.0),
+                ],
+                Stroke::new(1.25_f32, p.accent_amber.gamma_multiply(0.8)),
+            );
+        }
+
+        let active_hover = resp.hovered() || resp.dragged();
+        let thumb_r = if resp.dragged() {
+            7.6
+        } else if active_hover {
+            6.8
+        } else {
+            5.4
+        };
+        let thumb_pos = egui::pos2(play_x, cy);
+        let thumb_core = if p.is_light { p.bg_elevated } else { Color32::WHITE };
+        painter.circle_filled(thumb_pos, thumb_r + 1.5, accent.gamma_multiply(0.32));
+        painter.circle(
+            thumb_pos,
+            thumb_r,
+            thumb_core,
+            Stroke::new(2.0_f32, accent),
+        );
+    }
+
+    if resp.hovered() || resp.dragged() {
+        if let Some(hpos) = ui.ctx().pointer_hover_pos() {
+            let hover_frac = ((hpos.x - bar_left) / bar_w).clamp(0.0, 1.0) as f64;
+            let hover_secs = hover_frac * total;
+            resp = resp.on_hover_text(format!("Seek to {}", format_scrubber_time(hover_secs)));
+        }
+    }
+
+    let dragged = resp.dragged();
+    let committed = resp.drag_stopped() || (resp.clicked() && !dragged);
+    let clicked = resp.clicked();
+    (dragged, committed, clicked)
 }
 
 #[derive(Debug, Clone, Copy)]

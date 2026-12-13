@@ -14,7 +14,7 @@ use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, bg_elevated,
     border_subtle, format_bytes, full_width_card, list_text_secondary_size, list_text_size,
     prominent_search_bar, responsive_split_bar, status_pill, text_muted, text_on_accent,
-    text_on_primary_accent, text_primary,
+    text_on_primary_accent, text_primary, ui_icon_button, UiIcon,
 };
 use crate::views::genre_ui::{genre_family_for_config, genre_matches_keyword, group_genres_by_family};
 
@@ -1168,10 +1168,14 @@ fn render_genre_row(
             if !in_place {
                 if let Some(ref out) = output_dir {
                     let folder = resolve_existing_genre_dir(out, &g.genre);
-                    if ui
-                        .small_button("📁")
-                        .on_hover_text(format!("Open {}", folder.display()))
-                        .clicked()
+                    if ui_icon_button(
+                        ui,
+                        UiIcon::OpenFolder,
+                        egui::Vec2::splat(20.0),
+                        text_muted(),
+                    )
+                    .on_hover_text(format!("Open {}", folder.display()))
+                    .clicked()
                     {
                         open_in_explorer(&folder);
                     }
@@ -1342,12 +1346,14 @@ fn render_family_manager_modal(
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui
-                                                .small_button(
-                                                    RichText::new("🗑").color(accent_red()),
-                                                )
-                                                .on_hover_text("Delete family")
-                                                .clicked()
+                                            if ui_icon_button(
+                                                ui,
+                                                UiIcon::Trash,
+                                                egui::Vec2::splat(20.0),
+                                                accent_red(),
+                                            )
+                                            .on_hover_text("Delete family")
+                                            .clicked()
                                             {
                                                 pending_delete = Some(rule.name.clone());
                                             }

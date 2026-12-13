@@ -19,9 +19,10 @@ use crate::audio::{format_mm_ss, AudioPlayer, PlaybackSource};
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, apply_theme,
     apply_ui_preferences, bg_elevated, bg_surface, border_subtle, format_bytes, full_width_card,
-    palette, primary_nav_tab_icon_button, responsive_split_bar, status_pill, text_muted,
-    text_on_accent, text_on_primary_accent, text_primary, tint_surface, toolbar_wrapped,
-    NavTabIcon,
+    is_set_builder_focused, palette, primary_nav_tab_icon_button, render_playhead_scrubber,
+    responsive_split_bar, set_set_builder_focused, status_pill, text_muted, text_on_accent,
+    text_on_primary_accent, text_primary, tint_surface, toolbar_wrapped, ui_icon_button,
+    NavTabIcon, UiIcon,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{
@@ -37,7 +38,8 @@ use crate::views::library::{
     TagEditorState,
 };
 use crate::views::playlist::{
-    render_playlist_panel, render_track_drag_ghost, PlaylistViewState,
+    playlist_display_color, render_playlist_panel, render_track_drag_ghost, PlaylistPanelOutcome,
+    PlaylistViewState,
 };
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
@@ -824,29 +826,39 @@ impl MuzJetterApp {
                 let mut render_card_contents = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
-                    // 1. Transport controls & compact scrubber
-                    let pause_lbl = if is_paused { "▶" } else { "||" };
-                    if ui
-                        .small_button(RichText::new(pause_lbl).strong().color(accent_cyan()))
+                    // 1. Transport controls & high-contrast DJ playhead scrubber
+                    let pause_icon = if is_paused {
+                        UiIcon::Play
+                    } else {
+                        UiIcon::Pause
+                    };
+                    if ui_icon_button(ui, pause_icon, egui::vec2(26.0, 22.0), accent_cyan())
                         .on_hover_text(if is_paused {
-                            "Resume playback"
+                            "Resume playback (Space)"
                         } else {
-                            "Pause playback"
+                            "Pause playback (Space)"
                         })
                         .clicked()
                     {
                         toggle_pause = true;
                     }
-                    if ui
-                        .small_button(RichText::new("■").color(accent_red()))
+                    if ui_icon_button(ui, UiIcon::Stop, egui::vec2(24.0, 22.0), accent_red())
                         .on_hover_text("Stop playback")
                         .clicked()
                     {
                         stop_clicked = true;
                     }
-                    let mute_lbl = if is_muted { "🔇" } else { "🔊" };
-                    if ui
-                        .small_button(mute_lbl)
+                    let mute_icon = if is_muted {
+                        UiIcon::VolumeMuted
+                    } else {
+                        UiIcon::VolumeOn
+                    };
+                    let mute_col = if is_muted {
+                        accent_amber()
+                    } else {
+                        text_primary()
+                    };
+                    if ui_icon_button(ui, mute_icon, egui::vec2(24.0, 22.0), mute_col)
                         .on_hover_text("Toggle mute (M)")
                         .clicked()
                     {
@@ -854,21 +866,21 @@ impl MuzJetterApp {
                     }
                     if ui
                         .small_button("-10s")
-                        .on_hover_text("Skip back 10 seconds")
+                        .on_hover_text("Skip back 10 seconds (Left / A)")
                         .clicked()
                     {
                         seek_back_10 = true;
                     }
                     if ui
                         .small_button(format!("{needle_pct}%"))
-                        .on_hover_text(format!("Jump to {needle_pct}% needle drop position"))
+                        .on_hover_text(format!("Jump to {needle_pct}% needle drop cue"))
                         .clicked()
                     {
                         seek_needle = true;
                     }
                     if ui
                         .small_button("+10s")
-                        .on_hover_text("Skip forward 10 seconds")
+                        .on_hover_text("Skip forward 10 seconds (Right / D)")
                         .clicked()
                     {
                         seek_fwd_10 = true;
@@ -898,26 +910,32 @@ impl MuzJetterApp {
                         toggle_autoplay = true;
                     }
 
-                    ui.push_id("now_playing_bottom_scrubber", |ui| {
-                        ui.style_mut().spacing.slider_width = 135.0;
-                        let slider = ui.add(
-                            egui::Slider::new(&mut pos_secs, 0.0..=total_secs).show_value(false),
-                        );
-                        if slider.dragged() {
-                            scrub_preview = Some(pos_secs);
-                        } else if slider.drag_stopped() || slider.changed() {
-                            scrub_commit = Some(pos_secs);
-                        }
-                    });
+                    let scrubber_w = (avail_w * 0.22).clamp(170.0, 320.0);
                     ui.label(
-                        RichText::new(format!(
-                            "{} / {}",
-                            format_mm_ss(pos_secs),
-                            format_mm_ss(total_secs)
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(accent_cyan()),
+                        RichText::new(format_mm_ss(pos_secs))
+                            .monospace()
+                            .size(12.0)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    let (dragged, committed, _) = render_playhead_scrubber(
+                        ui,
+                        scrubber_w,
+                        22.0,
+                        &mut pos_secs,
+                        total_secs,
+                        Some(needle_pct),
+                    );
+                    if dragged {
+                        scrub_preview = Some(pos_secs);
+                    } else if committed {
+                        scrub_commit = Some(pos_secs);
+                    }
+                    ui.label(
+                        RichText::new(format_mm_ss(total_secs))
+                            .monospace()
+                            .size(11.5)
+                            .color(text_muted()),
                     );
                     if !is_paused || reconnecting_dev.is_some() {
                         ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -1057,15 +1075,13 @@ impl MuzJetterApp {
                     );
 
                     if track_opt.is_some() {
-                        if ui
-                            .small_button("🔍")
+                        if ui_icon_button(ui, UiIcon::Search, egui::vec2(24.0, 22.0), text_primary())
                             .on_hover_text("Show playing track in Library")
                             .clicked()
                         {
                             locate_in_library = true;
                         }
-                        if ui
-                            .small_button("🏷")
+                        if ui_icon_button(ui, UiIcon::Tag, egui::vec2(24.0, 22.0), text_primary())
                             .on_hover_text("Edit tags / genre for playing track")
                             .clicked()
                         {
@@ -1559,7 +1575,10 @@ impl MuzJetterApp {
                         .map(|item| format!("Undo: {} (Ctrl+Z)", item.label))
                         .unwrap_or_else(|| "Nothing to undo (Ctrl+Z)".to_string());
                     if ui
-                        .add_enabled(can_undo, egui::Button::new("↶").small())
+                        .add_enabled_ui(can_undo, |ui| {
+                            ui_icon_button(ui, UiIcon::Undo, egui::vec2(24.0, 22.0), text_primary())
+                        })
+                        .inner
                         .on_hover_text(undo_tip)
                         .clicked()
                     {
@@ -1576,7 +1595,10 @@ impl MuzJetterApp {
                             "Nothing to redo (Ctrl+Y / Ctrl+Shift+Z)".to_string()
                         });
                     if ui
-                        .add_enabled(can_redo, egui::Button::new("↷").small())
+                        .add_enabled_ui(can_redo, |ui| {
+                            ui_icon_button(ui, UiIcon::Redo, egui::vec2(24.0, 22.0), text_primary())
+                        })
+                        .inner
                         .on_hover_text(redo_tip)
                         .clicked()
                     {
@@ -3225,7 +3247,12 @@ impl eframe::App for MuzJetterApp {
             || self.regene_state.add_quick_pill_open
             || self.regene_state.tag_editor.is_some()
             || self.regene_state.context_menu.is_some()
-            || self.ai_state.confirm_permanent_ids.is_some();
+            || self.ai_state.confirm_permanent_ids.is_some()
+            || self.playlist_state.track_context_menu.is_some()
+            || self.playlist_state.overview_context_menu.is_some()
+            || self.playlist_state.save_as_open
+            || self.playlist_state.export_modal_open
+            || self.playlist_state.confirm_delete_id.is_some();
 
         if !ctx.wants_keyboard_input() && !any_modal_or_menu_open {
             let switched_tab = ctx.input(|i| {
@@ -3254,16 +3281,35 @@ impl eframe::App for MuzJetterApp {
                 self.active_tab = target_tab;
             }
 
-            let (undo_shortcut, redo_shortcut) = ctx.input(|i| {
+            let (undo_shortcut, redo_shortcut, toggle_split_focus) = ctx.input(|i| {
                 let ctrl = i.modifiers.ctrl || i.modifiers.command;
-                if !ctrl || i.modifiers.alt {
-                    return (false, false);
-                }
-                let undo = !i.modifiers.shift && i.key_pressed(egui::Key::Z);
-                let redo = i.key_pressed(egui::Key::Y)
-                    || (i.modifiers.shift && i.key_pressed(egui::Key::Z));
-                (undo, redo)
+                let undo = ctrl
+                    && !i.modifiers.alt
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::Z);
+                let redo = ctrl
+                    && !i.modifiers.alt
+                    && (i.key_pressed(egui::Key::Y)
+                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
+                let no_mods = !i.modifiers.ctrl
+                    && !i.modifiers.command
+                    && !i.modifiers.alt
+                    && !i.modifiers.shift;
+                let cycle_focus = no_mods
+                    && (i.key_pressed(egui::Key::F6) || i.key_pressed(egui::Key::Tab))
+                    && self.config.playlist_panel_open
+                    && matches!(
+                        self.active_tab,
+                        ActiveTab::Library
+                            | ActiveTab::SonicMap
+                            | ActiveTab::ReGenre
+                            | ActiveTab::AiDetector
+                    );
+                (undo, redo, cycle_focus)
             });
+            if toggle_split_focus {
+                set_set_builder_focused(ctx, !is_set_builder_focused(ctx));
+            }
             if undo_shortcut && !self.history.undo_stack.is_empty() {
                 self.trigger_undo_steps(1);
             } else if redo_shortcut && !self.history.redo_stack.is_empty() {
@@ -3304,7 +3350,9 @@ impl eframe::App for MuzJetterApp {
                         PlaybackSource::SonicMap => {
                             self.sonic_map_state.pending_autoplay_focus_id = Some(next_id);
                         }
-                        PlaybackSource::Playlist => {}
+                        PlaybackSource::Playlist => {
+                            self.playlist_state.pending_autoplay_focus_id = Some(next_id);
+                        }
                     }
                 }
             }
@@ -3490,18 +3538,18 @@ impl eframe::App for MuzJetterApp {
                         self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
                     let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
 
+                    let mut side_rect: Option<egui::Rect> = None;
+                    let mut p_outcome: Option<PlaylistPanelOutcome> = None;
                     if show_playlist_panel {
-                        let avail_w = ui.available_width();
-                        let max_w = (avail_w - 460.0).clamp(240.0, 480.0);
-                        let min_w = 240.0_f32.min(max_w);
-                        let default_w = 330.0_f32.min(max_w);
-                        egui::SidePanel::right("library_playlist_panel")
+                        let (min_w, max_w, default_w) =
+                            playlist_side_panel_bounds(ui.available_width(), 340.0, 380.0);
+                        let sp_resp = egui::SidePanel::right("library_playlist_panel")
                             .resizable(true)
                             .default_width(default_w)
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
-                                let p_out = render_playlist_panel(
+                                render_playlist_panel(
                                     ui,
                                     &mut self.config,
                                     &self.db,
@@ -3511,10 +3559,14 @@ impl eframe::App for MuzJetterApp {
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
-                                );
-                                panel_cfg_changed |= p_out.config_changed;
-                                reload_playlists |= p_out.reload_playlists;
+                                )
                             });
+                        side_rect = Some(sp_resp.response.rect);
+                        panel_cfg_changed |= sp_resp.inner.config_changed;
+                        reload_playlists |= sp_resp.inner.reload_playlists;
+                        p_outcome = Some(sp_resp.inner);
+                    } else if is_set_builder_focused(ctx) {
+                        set_set_builder_focused(ctx, false);
                     }
 
                     let active_set_name = self.playlist_state.active_name.clone();
@@ -3538,6 +3590,12 @@ impl eframe::App for MuzJetterApp {
                             });
                         self.tour_anchors
                             .record(TourAnchor::LibraryControls, cp_resp.response.rect);
+                        if let Some(s_rect) = side_rect {
+                            self.update_split_panel_focus(ctx, s_rect, cp_resp.response.rect);
+                        }
+                        if let Some(p_out) = p_outcome {
+                            self.handle_playlist_panel_outcome(ctx, p_out, &mut reload_playlists);
+                        }
                         cp_resp.inner
                     } else {
                         let lib_scope = ui.scope(|ui| {
@@ -3658,18 +3716,18 @@ impl eframe::App for MuzJetterApp {
                         self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
                     let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
 
+                    let mut side_rect: Option<egui::Rect> = None;
+                    let mut p_outcome: Option<PlaylistPanelOutcome> = None;
                     if show_playlist_panel {
-                        let avail_w = ui.available_width();
-                        let max_w = (avail_w - 460.0).clamp(240.0, 480.0);
-                        let min_w = 240.0_f32.min(max_w);
-                        let default_w = 330.0_f32.min(max_w);
-                        egui::SidePanel::right("sonic_map_playlist_panel")
+                        let (min_w, max_w, default_w) =
+                            playlist_side_panel_bounds(ui.available_width(), 340.0, 380.0);
+                        let sp_resp = egui::SidePanel::right("sonic_map_playlist_panel")
                             .resizable(true)
                             .default_width(default_w)
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
-                                let p_out = render_playlist_panel(
+                                render_playlist_panel(
                                     ui,
                                     &mut self.config,
                                     &self.db,
@@ -3679,15 +3737,20 @@ impl eframe::App for MuzJetterApp {
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
-                                );
-                                panel_cfg_changed |= p_out.config_changed;
-                                reload_playlists |= p_out.reload_playlists;
+                                )
                             });
+                        side_rect = Some(sp_resp.response.rect);
+                        panel_cfg_changed |= sp_resp.inner.config_changed;
+                        reload_playlists |= sp_resp.inner.reload_playlists;
+                        p_outcome = Some(sp_resp.inner);
+                    } else if is_set_builder_focused(ctx) {
+                        set_set_builder_focused(ctx, false);
                     }
 
                     let active_set_name = self.playlist_state.active_name.clone();
+                    let active_set_color = self.active_playlist_color();
                     let outcome = if show_playlist_panel {
-                        egui::CentralPanel::default()
+                        let cp_resp = egui::CentralPanel::default()
                             .frame(egui::Frame::none())
                             .show_inside(ui, |ui| {
                                 render_sonic_map(
@@ -3698,6 +3761,8 @@ impl eframe::App for MuzJetterApp {
                                     &self.genres,
                                     &self.playlists,
                                     &active_set_name,
+                                    &self.playlist_state.draft_track_ids,
+                                    active_set_color,
                                     self.regene_model_installed,
                                     show_playlist_panel,
                                     is_building_map,
@@ -3705,8 +3770,14 @@ impl eframe::App for MuzJetterApp {
                                     &mut self.audio,
                                     &self.engine,
                                 )
-                            })
-                            .inner
+                            });
+                        if let Some(s_rect) = side_rect {
+                            self.update_split_panel_focus(ctx, s_rect, cp_resp.response.rect);
+                        }
+                        if let Some(p_out) = p_outcome {
+                            self.handle_playlist_panel_outcome(ctx, p_out, &mut reload_playlists);
+                        }
+                        cp_resp.inner
                     } else {
                         render_sonic_map(
                             ui,
@@ -3716,6 +3787,8 @@ impl eframe::App for MuzJetterApp {
                             &self.genres,
                             &self.playlists,
                             &active_set_name,
+                            &self.playlist_state.draft_track_ids,
+                            active_set_color,
                             self.regene_model_installed,
                             show_playlist_panel,
                             is_building_map,
@@ -3970,18 +4043,18 @@ impl eframe::App for MuzJetterApp {
                         self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
                     let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
 
+                    let mut side_rect: Option<egui::Rect> = None;
+                    let mut p_outcome: Option<PlaylistPanelOutcome> = None;
                     if show_playlist_panel {
-                        let avail_w = ui.available_width();
-                        let max_w = (avail_w - 500.0).clamp(240.0, 460.0);
-                        let min_w = 240.0_f32.min(max_w);
-                        let default_w = 320.0_f32.min(max_w);
-                        egui::SidePanel::right("regene_playlist_panel")
+                        let (min_w, max_w, default_w) =
+                            playlist_side_panel_bounds(ui.available_width(), 340.0, 400.0);
+                        let sp_resp = egui::SidePanel::right("regene_playlist_panel")
                             .resizable(true)
                             .default_width(default_w)
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
-                                let p_out = render_playlist_panel(
+                                render_playlist_panel(
                                     ui,
                                     &mut self.config,
                                     &self.db,
@@ -3991,14 +4064,23 @@ impl eframe::App for MuzJetterApp {
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
-                                );
-                                panel_cfg_changed |= p_out.config_changed;
-                                reload_playlists |= p_out.reload_playlists;
+                                )
                             });
+                        side_rect = Some(sp_resp.response.rect);
+                        panel_cfg_changed |= sp_resp.inner.config_changed;
+                        reload_playlists |= sp_resp.inner.reload_playlists;
+                        p_outcome = Some(sp_resp.inner);
+                    } else if is_set_builder_focused(ctx) {
+                        set_set_builder_focused(ctx, false);
                     }
 
                     let active_set_name = self.playlist_state.active_name.clone();
-                    let is_busy = self.is_scanning || !self.tasks.is_empty();
+                    let is_busy = self.is_scanning
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::AnalyzingAudio))
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::DownloadingModel))
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::ApplyingReGenre))
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::MergingGenreFolders))
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::TidyingFolders));
                     let rg_outcome = if show_playlist_panel {
                         let cp_resp = egui::CentralPanel::default()
                             .frame(egui::Frame::none())
@@ -4023,6 +4105,12 @@ impl eframe::App for MuzJetterApp {
                             });
                         self.tour_anchors
                             .record(TourAnchor::ReGenreControls, cp_resp.response.rect);
+                        if let Some(s_rect) = side_rect {
+                            self.update_split_panel_focus(ctx, s_rect, cp_resp.response.rect);
+                        }
+                        if let Some(p_out) = p_outcome {
+                            self.handle_playlist_panel_outcome(ctx, p_out, &mut reload_playlists);
+                        }
                         cp_resp.inner
                     } else {
                         let rg_scope = ui.scope(|ui| {
@@ -4175,18 +4263,18 @@ impl eframe::App for MuzJetterApp {
                         self.help_state.open && screen_w < DUAL_RIGHT_PANEL_MIN_WIDTH;
                     let show_playlist_panel = panel_was_open && !suspend_playlist_for_help;
 
+                    let mut side_rect: Option<egui::Rect> = None;
+                    let mut p_outcome: Option<PlaylistPanelOutcome> = None;
                     if show_playlist_panel {
-                        let avail_w = ui.available_width();
-                        let max_w = (avail_w - 500.0).clamp(240.0, 460.0);
-                        let min_w = 240.0_f32.min(max_w);
-                        let default_w = 320.0_f32.min(max_w);
-                        egui::SidePanel::right("ai_detect_playlist_panel")
+                        let (min_w, max_w, default_w) =
+                            playlist_side_panel_bounds(ui.available_width(), 340.0, 400.0);
+                        let sp_resp = egui::SidePanel::right("ai_detect_playlist_panel")
                             .resizable(true)
                             .default_width(default_w)
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
-                                let p_out = render_playlist_panel(
+                                render_playlist_panel(
                                     ui,
                                     &mut self.config,
                                     &self.db,
@@ -4196,14 +4284,21 @@ impl eframe::App for MuzJetterApp {
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
-                                );
-                                panel_cfg_changed |= p_out.config_changed;
-                                reload_playlists |= p_out.reload_playlists;
+                                )
                             });
+                        side_rect = Some(sp_resp.response.rect);
+                        panel_cfg_changed |= sp_resp.inner.config_changed;
+                        reload_playlists |= sp_resp.inner.reload_playlists;
+                        p_outcome = Some(sp_resp.inner);
+                    } else if is_set_builder_focused(ctx) {
+                        set_set_builder_focused(ctx, false);
                     }
 
                     let active_set_name = self.playlist_state.active_name.clone();
-                    let is_busy = self.is_scanning || !self.tasks.is_empty();
+                    let is_busy = self.is_scanning
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::DetectingAi))
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::DownloadingAiModel))
+                        || self.tasks.contains_key(&task_kind_key(TaskKind::ApplyingReGenre));
                     let ai_outcome = if show_playlist_panel {
                         let cp_resp = egui::CentralPanel::default()
                             .frame(egui::Frame::none())
@@ -4225,6 +4320,12 @@ impl eframe::App for MuzJetterApp {
                             });
                         self.tour_anchors
                             .record(TourAnchor::AiDetectorControls, cp_resp.response.rect);
+                        if let Some(s_rect) = side_rect {
+                            self.update_split_panel_focus(ctx, s_rect, cp_resp.response.rect);
+                        }
+                        if let Some(p_out) = p_outcome {
+                            self.handle_playlist_panel_outcome(ctx, p_out, &mut reload_playlists);
+                        }
                         cp_resp.inner
                     } else {
                         let ai_scope = ui.scope(|ui| {
@@ -4385,7 +4486,10 @@ fn folder_picker_row(
             }
         }
         if let Some(ref path) = slot {
-            if ui.small_button("📁").on_hover_text("Open in Explorer").clicked() {
+            if ui_icon_button(ui, UiIcon::OpenFolder, egui::Vec2::splat(20.0), text_muted())
+                .on_hover_text("Open in Explorer")
+                .clicked()
+            {
                 open_in_explorer(path);
             }
         }
@@ -4650,6 +4754,85 @@ impl MuzJetterApp {
             self.trigger_redo_steps(n);
         }
     }
+
+    fn active_playlist_color(&self) -> Color32 {
+        if let Some(pid) = self.playlist_state.active_playlist_id {
+            if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
+                return playlist_display_color(pl);
+            }
+        }
+        accent_cyan()
+    }
+
+    fn update_split_panel_focus(
+        &self,
+        ctx: &egui::Context,
+        side_rect: egui::Rect,
+        main_rect: egui::Rect,
+    ) {
+        if let Some(pos) = ctx.input(|i| {
+            if i.pointer.primary_clicked() {
+                i.pointer.interact_pos()
+            } else {
+                None
+            }
+        }) {
+            if side_rect.contains(pos) {
+                set_set_builder_focused(ctx, true);
+            } else if main_rect.contains(pos) {
+                set_set_builder_focused(ctx, false);
+            }
+        }
+    }
+
+    fn handle_playlist_panel_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        out: PlaylistPanelOutcome,
+        reload_playlists: &mut bool,
+    ) {
+        if out.reload_playlists {
+            *reload_playlists = true;
+        }
+        if let Some(tid) = out.locate_on_sonic_map {
+            self.sonic_map_state.focused_track_id = Some(tid);
+            self.sonic_map_state.cached_neighbors_for = None;
+            self.sonic_map_state.pending_autoplay_focus_id = Some(tid);
+            self.sonic_map_state.show_playlist_overlay = true;
+            set_set_builder_focused(ctx, false);
+            self.active_tab = ActiveTab::SonicMap;
+        }
+        if !out.edit_tags_track_ids.is_empty() {
+            let mut list = Vec::new();
+            for &id in &out.edit_tags_track_ids {
+                if let Some(t) = self
+                    .playlist_draft_tracks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .or_else(|| self.tracks.iter().find(|t| t.id == id))
+                    .cloned()
+                {
+                    list.push(t);
+                } else if let Ok(fetched) = self.db.get_tracks_by_ids(&[id]) {
+                    list.extend(fetched);
+                }
+            }
+            if !list.is_empty() {
+                open_tag_editor(&mut self.now_playing_tag_editor, &list, &out.edit_tags_track_ids);
+            }
+        }
+    }
+}
+
+pub(crate) fn playlist_side_panel_bounds(
+    avail_w: f32,
+    default_w: f32,
+    min_main_w: f32,
+) -> (f32, f32, f32) {
+    let min_w = 240.0_f32;
+    let max_by_main = (avail_w - min_main_w).max(min_w);
+    let max_w = max_by_main.min((avail_w * 0.65).max(680.0)).max(min_w);
+    (min_w.min(max_w), max_w, default_w.min(max_w))
 }
 
 pub(crate) fn tab_for_number_key(num: u8, is_in_place: bool) -> Option<ActiveTab> {
@@ -4724,5 +4907,20 @@ mod tests {
             resolve_settings_return_tab(ActiveTab::Settings, false),
             ActiveTab::Dashboard
         );
+    }
+
+    #[test]
+    fn playlist_side_panel_allows_wider_expansion_while_protecting_main_view() {
+        let (min_1280, max_1280, def_1280) = playlist_side_panel_bounds(1280.0, 340.0, 380.0);
+        assert_eq!(min_1280, 240.0);
+        assert_eq!(def_1280, 340.0);
+        assert!(max_1280 >= 800.0 && 1280.0 - max_1280 >= 380.0);
+
+        let (_, max_1920, _) = playlist_side_panel_bounds(1920.0, 340.0, 400.0);
+        assert!(max_1920 >= 1200.0 && 1920.0 - max_1920 >= 400.0);
+
+        let (min_small, max_small, _) = playlist_side_panel_bounds(600.0, 340.0, 400.0);
+        assert_eq!(min_small, 240.0);
+        assert_eq!(max_small, 240.0);
     }
 }

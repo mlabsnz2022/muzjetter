@@ -499,6 +499,21 @@ impl LibraryColumn {
     }
 }
 
+/// Optional metadata columns from the Library that can also be shown in Re-genre Lab & AI Detector.
+pub const EXTRA_METADATA_COLUMNS: &[LibraryColumn] = &[
+    LibraryColumn::Bpm,
+    LibraryColumn::Key,
+    LibraryColumn::Duration,
+    LibraryColumn::Format,
+    LibraryColumn::Album,
+    LibraryColumn::Comment,
+    LibraryColumn::Folder,
+    LibraryColumn::Source,
+    LibraryColumn::Size,
+    LibraryColumn::DateAdded,
+    LibraryColumn::Status,
+];
+
 pub fn default_library_visible_columns() -> Vec<LibraryColumn> {
     vec![
         LibraryColumn::Genre,
@@ -583,6 +598,10 @@ pub struct AppConfig {
     pub last_approved_regene_genre: Option<String>,
     #[serde(default = "default_library_visible_columns")]
     pub library_visible_columns: Vec<LibraryColumn>,
+    #[serde(default)]
+    pub regene_extra_columns: Vec<LibraryColumn>,
+    #[serde(default)]
+    pub ai_extra_columns: Vec<LibraryColumn>,
     pub playlist_panel_open: bool,
     #[serde(default)]
     pub set_builder_show_playlists: bool,
@@ -663,6 +682,8 @@ impl Default for AppConfig {
             regene_show_all_library_tracks: false,
             last_approved_regene_genre: None,
             library_visible_columns: default_library_visible_columns(),
+            regene_extra_columns: Vec::new(),
+            ai_extra_columns: Vec::new(),
             playlist_panel_open: false,
             set_builder_show_playlists: false,
             playlist_export_prefix_numbers: true,
@@ -985,6 +1006,46 @@ impl AppConfig {
         self.library_visible_columns = default_library_visible_columns();
     }
 
+    pub fn is_regene_extra_column_visible(&self, col: LibraryColumn) -> bool {
+        self.regene_extra_columns.contains(&col)
+    }
+
+    pub fn set_regene_extra_column_visible(&mut self, col: LibraryColumn, visible: bool) {
+        set_extra_column(&mut self.regene_extra_columns, col, visible);
+    }
+
+    pub fn visible_regene_extra_columns(&self) -> Vec<LibraryColumn> {
+        filter_extra_columns(&self.regene_extra_columns)
+    }
+
+    pub fn reset_regene_extra_columns(&mut self) {
+        self.regene_extra_columns.clear();
+    }
+
+    pub fn show_all_regene_extra_columns(&mut self) {
+        self.regene_extra_columns = EXTRA_METADATA_COLUMNS.to_vec();
+    }
+
+    pub fn is_ai_extra_column_visible(&self, col: LibraryColumn) -> bool {
+        self.ai_extra_columns.contains(&col)
+    }
+
+    pub fn set_ai_extra_column_visible(&mut self, col: LibraryColumn, visible: bool) {
+        set_extra_column(&mut self.ai_extra_columns, col, visible);
+    }
+
+    pub fn visible_ai_extra_columns(&self) -> Vec<LibraryColumn> {
+        filter_extra_columns(&self.ai_extra_columns)
+    }
+
+    pub fn reset_ai_extra_columns(&mut self) {
+        self.ai_extra_columns.clear();
+    }
+
+    pub fn show_all_ai_extra_columns(&mut self) {
+        self.ai_extra_columns = EXTRA_METADATA_COLUMNS.to_vec();
+    }
+
     pub fn set_genre_family_override(&mut self, genre: &str, family_name: &str) {
         let key = normalize_genre_key(genre);
         let fam = family_name.trim();
@@ -1208,6 +1269,28 @@ fn folder_display_name(path: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+fn filter_extra_columns(stored: &[LibraryColumn]) -> Vec<LibraryColumn> {
+    EXTRA_METADATA_COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| stored.contains(c))
+        .collect()
+}
+
+fn set_extra_column(stored: &mut Vec<LibraryColumn>, col: LibraryColumn, visible: bool) {
+    if !EXTRA_METADATA_COLUMNS.contains(&col) {
+        return;
+    }
+    if visible {
+        if !stored.contains(&col) {
+            stored.push(col);
+        }
+    } else {
+        stored.retain(|&c| c != col);
+    }
+    *stored = filter_extra_columns(stored);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1421,5 +1504,28 @@ mod tests {
         cfg.reset_genre_families_to_defaults();
         assert!(!cfg.genre_families.is_empty());
         assert!(cfg.genre_family_overrides.is_empty());
+    }
+
+    #[test]
+    fn extra_metadata_columns_for_regene_and_ai_toggle_and_roundtrip() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.visible_regene_extra_columns().is_empty());
+        assert!(cfg.visible_ai_extra_columns().is_empty());
+
+        cfg.set_regene_extra_column_visible(LibraryColumn::Size, true);
+        cfg.set_regene_extra_column_visible(LibraryColumn::Bpm, true);
+        // Ignores Genre/Actions in extra metadata list
+        cfg.set_regene_extra_column_visible(LibraryColumn::Genre, true);
+        assert_eq!(
+            cfg.visible_regene_extra_columns(),
+            vec![LibraryColumn::Bpm, LibraryColumn::Size]
+        );
+        cfg.set_regene_extra_column_visible(LibraryColumn::Bpm, false);
+        assert_eq!(cfg.visible_regene_extra_columns(), vec![LibraryColumn::Size]);
+
+        cfg.show_all_ai_extra_columns();
+        assert_eq!(cfg.visible_ai_extra_columns(), EXTRA_METADATA_COLUMNS);
+        cfg.reset_ai_extra_columns();
+        assert!(cfg.visible_ai_extra_columns().is_empty());
     }
 }

@@ -25,9 +25,9 @@ pub fn render_active_tasks_drawer(
                     .color(accent_cyan()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if (is_scanning || !tasks.is_empty())
+                if (is_scanning || tasks.len() > 1)
                     && ui
-                        .button(RichText::new("Cancel Task").color(accent_red()))
+                        .button(RichText::new("Cancel All").color(accent_red()))
                         .clicked()
                 {
                     engine.send(EngineCommand::CancelCurrentPass);
@@ -63,6 +63,15 @@ pub fn render_active_tasks_drawer(
                             .color(text_muted()),
                     );
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button(RichText::new("Cancel").color(accent_red()))
+                        .on_hover_text(format!("Cancel {}", task.kind.label()))
+                        .clicked()
+                    {
+                        engine.send(EngineCommand::CancelTask(task.kind));
+                    }
+                });
             });
 
             if task.total > 0 {

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use lofty::file::TaggedFileExt;
@@ -14,7 +15,7 @@ use crate::audio_dsp::{
     decode_audio_to_mono_native, extract_fakeprint_features, sinc_resample_hann,
     FAKEPRINT_FEATURES, TARGET_SAMPLE_RATE,
 };
-use crate::db::CatalogDb;
+use crate::db::{file_mtime_epoch, CatalogDb};
 use crate::events::{EngineEvent, TaskKind, TaskProgress};
 use crate::organizer::{
     edit_tracks_tags, reassign_tracks_genre, TrackReassignResult, TrackTagEditResult,
@@ -133,6 +134,16 @@ where
 
 pub type AiTypedPlan = TypedSimplePlan;
 
+struct CachedAiModel {
+    onnx_path: PathBuf,
+    onnx_len: u64,
+    onnx_mtime: Option<i64>,
+    model: Arc<AiTypedPlan>,
+    model_id: String,
+}
+
+static AI_MODEL_CACHE: OnceLock<Mutex<Option<CachedAiModel>>> = OnceLock::new();
+
 /// Pure-Rust ONNX fakeprint classifier (`lofcz/ai-music-detector`) built on `tract-onnx`.
 pub struct FakeprintOnnxAnalyzer {
     model: std::sync::Arc<AiTypedPlan>,
@@ -142,6 +153,35 @@ pub struct FakeprintOnnxAnalyzer {
 impl FakeprintOnnxAnalyzer {
     pub fn load_default() -> Result<Self> {
         Self::load_from_path(&ai_detector_model_path())
+    }
+
+    pub fn load_default_cached() -> Result<Self> {
+        let onnx_path = ai_detector_model_path();
+        let onnx_len = std::fs::metadata(&onnx_path).map(|m| m.len()).unwrap_or(0);
+        let onnx_mtime = file_mtime_epoch(&onnx_path);
+
+        let lock = AI_MODEL_CACHE.get_or_init(|| Mutex::new(None));
+        if let Some(cached) = lock.lock().unwrap().as_ref() {
+            if cached.onnx_path == onnx_path
+                && cached.onnx_len == onnx_len
+                && cached.onnx_mtime == onnx_mtime
+            {
+                return Ok(Self {
+                    model: cached.model.clone(),
+                    model_id: cached.model_id.clone(),
+                });
+            }
+        }
+
+        let loaded = Self::load_from_path(&onnx_path)?;
+        *lock.lock().unwrap() = Some(CachedAiModel {
+            onnx_path,
+            onnx_len,
+            onnx_mtime,
+            model: loaded.model.clone(),
+            model_id: loaded.model_id.clone(),
+        });
+        Ok(loaded)
     }
 
     pub fn load_from_path(onnx_path: &Path) -> Result<Self> {
@@ -365,7 +405,8 @@ where
     F: FnMut(EngineEvent),
 {
     let candidates = db.list_tracks_for_ai_scan(scope, force_rescan, hide_loops)?;
-    let total = candidates.len() as u64;
+    let total_usize = candidates.len();
+    let total = total_usize as u64;
     let mut summary = AiScanSummary::default();
 
     if candidates.is_empty() {
@@ -381,42 +422,117 @@ where
     }
 
     let model_name = analyzer.model_name();
+    on_event(EngineEvent::TaskUpdated(TaskProgress {
+        kind: TaskKind::DetectingAi,
+        completed: 0,
+        total,
+        current_item: candidates
+            .first()
+            .map(|c| c.file_name.clone())
+            .unwrap_or_default(),
+        detail: format!("Analyzing fakeprints (1/{total})"),
+    }));
 
-    for (idx, track) in candidates.iter().enumerate() {
-        if cancel_flag.load(Ordering::Relaxed) {
-            summary.cancelled = true;
-            break;
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).clamp(1, 6))
+        .unwrap_or(2)
+        .min(total_usize);
+    let next_idx = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel::<(usize, std::result::Result<AiTrackAnalysis, ()>)>();
+
+    let mut pending_batch: Vec<(i64, AiTrackAnalysis, AiVerdict, String)> = Vec::with_capacity(8);
+
+    std::thread::scope(|scope_ctx| -> Result<()> {
+        for _ in 0..worker_count {
+            let idx_ref = &next_idx;
+            let cand_ref = &candidates;
+            let tx_w = tx.clone();
+            scope_ctx.spawn(move || loop {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                let i = idx_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= cand_ref.len() {
+                    break;
+                }
+                let track = &cand_ref[i];
+                let p = Path::new(&track.file_path);
+                let res = if !p.is_file() {
+                    Err(())
+                } else {
+                    analyzer.analyze_audio(p).map_err(|_| ())
+                };
+                let _ = tx_w.send((i, res));
+            });
         }
+        drop(tx);
 
-        on_event(EngineEvent::TaskUpdated(TaskProgress {
-            kind: TaskKind::DetectingAi,
-            completed: idx as u64,
-            total,
-            current_item: track.file_name.clone(),
-            detail: format!("Analyzing fakeprints ({}/{total})", idx + 1),
-        }));
+        let mut done_count = 0usize;
+        let mut last_emit = Instant::now();
 
-        let p = Path::new(&track.file_path);
-        if !p.is_file() {
-            summary.error_count += 1;
-            continue;
-        }
+        while let Ok(first_msg) = rx.recv() {
+            let mut ready = vec![first_msg];
+            ready.extend(rx.try_iter());
+            let mut last_item_name = String::new();
 
-        match analyzer.analyze_audio(p) {
-            Ok(analysis) => {
-                let verdict = AiVerdict::from_probability(analysis.ai_probability);
-                db.upsert_ai_detection(track.id, &analysis, verdict, model_name)?;
-                summary.analyzed_count += 1;
-                match verdict {
-                    AiVerdict::LikelyAi => summary.likely_ai_count += 1,
-                    AiVerdict::Uncertain => summary.uncertain_count += 1,
-                    AiVerdict::LikelyHuman => summary.likely_human_count += 1,
+            for (idx, res) in ready {
+                done_count += 1;
+                let track = &candidates[idx];
+                last_item_name = track.file_name.clone();
+
+                match res {
+                    Ok(analysis) => {
+                        let verdict = AiVerdict::from_probability(analysis.ai_probability);
+                        summary.analyzed_count += 1;
+                        match verdict {
+                            AiVerdict::LikelyAi => summary.likely_ai_count += 1,
+                            AiVerdict::Uncertain => summary.uncertain_count += 1,
+                            AiVerdict::LikelyHuman => summary.likely_human_count += 1,
+                        }
+                        pending_batch.push((
+                            track.id,
+                            analysis,
+                            verdict,
+                            model_name.to_string(),
+                        ));
+                    }
+                    Err(()) => {
+                        summary.error_count += 1;
+                    }
                 }
             }
-            Err(_) => {
-                summary.error_count += 1;
+
+            if !pending_batch.is_empty() {
+                db.upsert_ai_detections_batch(&pending_batch)?;
+                pending_batch.clear();
+            }
+
+            if done_count == total_usize || last_emit.elapsed() >= Duration::from_millis(80) {
+                on_event(EngineEvent::TaskUpdated(TaskProgress {
+                    kind: TaskKind::DetectingAi,
+                    completed: done_count as u64,
+                    total,
+                    current_item: last_item_name,
+                    detail: format!(
+                        "Analyzing fakeprints ({}/{total}, {worker_count} workers)",
+                        done_count
+                    ),
+                }));
+                last_emit = Instant::now();
             }
         }
+
+        if !pending_batch.is_empty() {
+            db.upsert_ai_detections_batch(&pending_batch)?;
+            pending_batch.clear();
+        }
+        Ok(())
+    })?;
+
+    if cancel_flag.load(Ordering::Relaxed)
+        && (summary.analyzed_count + summary.error_count) < total_usize
+    {
+        summary.cancelled = true;
     }
 
     on_event(EngineEvent::TaskCleared(TaskKind::DetectingAi));

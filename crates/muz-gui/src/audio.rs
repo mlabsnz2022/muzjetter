@@ -11,7 +11,9 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
-use crate::theme::accent_cyan;
+use crate::theme::{
+    accent_cyan, render_playhead_scrubber, text_muted, text_primary, ui_icon_button, UiIcon,
+};
 
 const INITIAL_FADE_IN_MS: u32 = 10;
 const POST_SEEK_DISCARD_MS: u32 = 16;
@@ -834,16 +836,19 @@ pub fn format_mm_ss(secs: f64) -> String {
 /// `try_seek` upon release, eliminating mid-drag audio stuttering.
 pub fn render_inline_scrubber(
     ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash,
+    _id_salt: impl std::hash::Hash,
     slider_width: f32,
     audio: &mut AudioPlayer,
 ) -> bool {
     let mut interacted = false;
 
     ui.add_space(6.0);
-    let pause_icon = if audio.is_paused() { "▶" } else { "||" };
-    if ui
-        .small_button(pause_icon)
+    let pause_icon = if audio.is_paused() {
+        UiIcon::Play
+    } else {
+        UiIcon::Pause
+    };
+    if ui_icon_button(ui, pause_icon, egui::vec2(22.0, 20.0), accent_cyan())
         .on_hover_text(if audio.is_paused() {
             "Resume"
         } else {
@@ -858,30 +863,36 @@ pub fn render_inline_scrubber(
     let total_secs = audio.total_duration().as_secs_f64().max(0.1);
     let mut pos_secs = audio.display_position_secs().clamp(0.0, total_secs);
 
-    ui.push_id(id_salt, |ui| {
-        ui.style_mut().spacing.slider_width = slider_width;
-        let slider = ui.add(egui::Slider::new(&mut pos_secs, 0.0..=total_secs).show_value(false));
-        if slider.dragged() {
-            audio.set_scrub_preview(pos_secs);
-            interacted = true;
-        } else if slider.drag_stopped() || slider.changed() {
-            audio.commit_scrub(pos_secs);
-            interacted = true;
-        }
-        if slider.clicked() {
-            interacted = true;
-        }
-    });
+    let (dragged, committed, clicked) = render_playhead_scrubber(
+        ui,
+        slider_width.max(120.0),
+        20.0,
+        &mut pos_secs,
+        total_secs,
+        None,
+    );
+    if dragged {
+        audio.set_scrub_preview(pos_secs);
+        interacted = true;
+    } else if committed {
+        audio.commit_scrub(pos_secs);
+        interacted = true;
+    } else if clicked {
+        interacted = true;
+    }
 
     ui.label(
-        RichText::new(format!(
-            "{} / {}",
-            format_mm_ss(pos_secs),
-            format_mm_ss(total_secs)
-        ))
-        .monospace()
-        .size(11.0)
-        .color(accent_cyan()),
+        RichText::new(format_mm_ss(pos_secs))
+            .monospace()
+            .size(11.0)
+            .strong()
+            .color(text_primary()),
+    );
+    ui.label(
+        RichText::new(format!("/ {}", format_mm_ss(total_secs)))
+            .monospace()
+            .size(11.0)
+            .color(text_muted()),
     );
 
     if !audio.is_paused() {

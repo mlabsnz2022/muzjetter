@@ -176,11 +176,43 @@ fn run_install_update_blocking(
     res
 }
 
+/// Per-task cancellation registry so independent background passes (e.g. Re-genre + AI Detection)
+/// can run concurrently and be cancelled individually or together.
+#[derive(Clone, Default)]
+struct CancelRegistry {
+    flags: Arc<Mutex<HashMap<TaskKind, Arc<AtomicBool>>>>,
+}
+
+impl CancelRegistry {
+    fn begin(&self, kind: TaskKind) -> Arc<AtomicBool> {
+        let mut guard = self.flags.lock().unwrap();
+        if let Some(prev) = guard.get(&kind) {
+            prev.store(true, Ordering::Relaxed);
+        }
+        let fresh = Arc::new(AtomicBool::new(false));
+        guard.insert(kind, fresh.clone());
+        fresh
+    }
+
+    fn cancel_kind(&self, kind: TaskKind) {
+        if let Some(flag) = self.flags.lock().unwrap().get(&kind).cloned() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_all(&self) {
+        let guard = self.flags.lock().unwrap();
+        for flag in guard.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Handle used by the GUI to send commands and receive live events from the background engine.
 pub struct EngineHandle {
     cmd_tx: UnboundedSender<EngineCommand>,
     event_rx: UnboundedReceiver<EngineEvent>,
-    cancel_flag: Arc<AtomicBool>,
+    cancels: CancelRegistry,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -192,8 +224,8 @@ impl EngineHandle {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let repaint = Arc::new(on_repaint);
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let loop_cancel = cancel_flag.clone();
+        let cancels = CancelRegistry::default();
+        let loop_cancels = cancels.clone();
 
         let thread = std::thread::Builder::new()
             .name("muz-engine".to_string())
@@ -209,7 +241,7 @@ impl EngineHandle {
                     cmd_rx,
                     event_tx,
                     repaint,
-                    loop_cancel,
+                    loop_cancels,
                 ));
 
                 // Bound waiting on any background blocking tasks during app exit.
@@ -220,21 +252,23 @@ impl EngineHandle {
         Self {
             cmd_tx,
             event_rx,
-            cancel_flag,
+            cancels,
             thread: Some(thread),
         }
     }
 
     pub fn send(&self, cmd: EngineCommand) {
-        if matches!(cmd, EngineCommand::CancelCurrentPass | EngineCommand::Shutdown) {
-            self.cancel_flag.store(true, Ordering::Relaxed);
+        match cmd {
+            EngineCommand::CancelTask(kind) => self.cancels.cancel_kind(kind),
+            EngineCommand::CancelCurrentPass | EngineCommand::Shutdown => self.cancels.cancel_all(),
+            _ => {}
         }
         let _ = self.cmd_tx.send(cmd);
     }
 
     /// Signals background work to stop and waits up to `wait_timeout` for the engine thread to exit.
     pub fn shutdown(&mut self, wait_timeout: Duration) {
-        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancels.cancel_all();
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
         if let Some(handle) = self.thread.take() {
             let start = std::time::Instant::now();
@@ -254,7 +288,7 @@ impl EngineHandle {
 
 impl Drop for EngineHandle {
     fn drop(&mut self) {
-        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancels.cancel_all();
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
     }
 }
@@ -269,7 +303,7 @@ async fn run_engine_loop(
     mut cmd_rx: UnboundedReceiver<EngineCommand>,
     event_tx: UnboundedSender<EngineEvent>,
     repaint: Arc<dyn Fn() + Send + Sync>,
-    cancel_flag: Arc<AtomicBool>,
+    cancels: CancelRegistry,
 ) {
     let emit = |evt: EngineEvent| {
         let _ = event_tx.send(evt);
@@ -308,16 +342,19 @@ async fn run_engine_loop(
         tokio::select! {
             cmd_opt = cmd_rx.recv() => {
                 let Some(cmd) = cmd_opt else {
-                    cancel_flag.store(true, Ordering::Relaxed);
+                    cancels.cancel_all();
                     break;
                 };
                 match cmd {
                     EngineCommand::Shutdown => {
-                        cancel_flag.store(true, Ordering::Relaxed);
+                        cancels.cancel_all();
                         break;
                     }
                     EngineCommand::CancelCurrentPass => {
-                        cancel_flag.store(true, Ordering::Relaxed);
+                        cancels.cancel_all();
+                    }
+                    EngineCommand::CancelTask(kind) => {
+                        cancels.cancel_kind(kind);
                     }
                     EngineCommand::RefreshDiskStatus => {
                         emit_disk_status(&config, &emit);
@@ -356,8 +393,8 @@ async fn run_engine_loop(
                             seconds_until_scan = config.scan_interval_secs.max(10);
                         }
                         if auto_watch_just_enabled && should_run_catchup_scan(&config) {
-                            cancel_flag.store(false, Ordering::Relaxed);
-                            run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                            let cancel = cancels.begin(TaskKind::Scanning);
+                            run_pass_in_blocking(&config, &db, &mut stability, &cancel, None, &event_tx, &repaint).await;
                             emit_disk_status(&config, &emit);
                             if config.scan_interval_secs > 0 {
                                 seconds_until_scan = config.scan_interval_secs.max(10);
@@ -438,12 +475,12 @@ async fn run_engine_loop(
                             );
                             continue;
                         }
-                        cancel_flag.store(false, Ordering::Relaxed);
+                        let cancel = cancels.begin(TaskKind::Scanning);
                         let summary_opt = run_pass_in_blocking(
                             &config,
                             &db,
                             &mut stability,
-                            &cancel_flag,
+                            &cancel,
                             dry_run_override,
                             &event_tx,
                             &repaint,
@@ -493,10 +530,9 @@ async fn run_engine_loop(
                     EngineCommand::ResolveAmbiguousZip { id, chosen_kind } => {
                         let cfg = config.clone();
                         let db_clone = db.clone();
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::ExtractingZip);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
-                        cancel.store(false, Ordering::Relaxed);
                         let res = tokio::task::spawn_blocking(move || {
                             resolve_ambiguous_zip(id, chosen_kind, &cfg, &db_clone, &cancel, |evt| {
                                 let _ = tx.send(evt);
@@ -798,11 +834,10 @@ async fn run_engine_loop(
                                 .unwrap_or_default();
                             let before_map: HashMap<i64, TrackRecord> =
                                 before_list.into_iter().map(|t| (t.id, t)).collect();
-                            cancel_flag.store(false, Ordering::Relaxed);
+                            let cancel = cancels.begin(TaskKind::MergingGenreFolders);
                             let db_clone = db.clone();
                             let out_clone = config.output_dir.clone();
                             let mode = config.library_mode;
-                            let cancel = cancel_flag.clone();
                             let tx = event_tx.clone();
                             let rp = repaint.clone();
                             let src_lbl = source_genre.clone();
@@ -926,8 +961,7 @@ async fn run_engine_loop(
                         }
                     }
                     EngineCommand::DownloadReGenreModel => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::DownloadingModel);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         let db_log = db.clone();
@@ -951,8 +985,7 @@ async fn run_engine_loop(
                         min_confidence,
                         force_reanalyze,
                     } => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::AnalyzingAudio);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         let db_clone = db.clone();
@@ -969,7 +1002,7 @@ async fn run_engine_loop(
                                 }));
                                 (rp)();
 
-                                match DiscogsEffNetAnalyzer::load_default(genre_engine.clone()) {
+                                match DiscogsEffNetAnalyzer::load_default_cached(genre_engine.clone()) {
                                     Ok(analyzer) => {
                                         if let Err(err) = run_regene_analysis(
                                             &analyzer,
@@ -1011,8 +1044,7 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::DownloadAiDetectorModel => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::DownloadingAiModel);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         let db_log = db.clone();
@@ -1032,8 +1064,7 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::DownloadAllModels => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::DownloadingModel);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         let db_log = db.clone();
@@ -1090,8 +1121,7 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::InstallUpdate(info) => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::DownloadingUpdate);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         tokio::spawn(async move {
@@ -1122,8 +1152,7 @@ async fn run_engine_loop(
                         force_reanalyze,
                         use_neural_fusion,
                     } => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::AnalyzingSonicMap);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         let db_clone = db.clone();
@@ -1159,8 +1188,7 @@ async fn run_engine_loop(
                         });
                     }
                     EngineCommand::RunAiDetection { scope, force_rescan } => {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        let cancel = cancel_flag.clone();
+                        let cancel = cancels.begin(TaskKind::DetectingAi);
                         let tx = event_tx.clone();
                         let rp = repaint.clone();
                         let db_clone = db.clone();
@@ -1176,7 +1204,7 @@ async fn run_engine_loop(
                                 }));
                                 (rp)();
 
-                                match FakeprintOnnxAnalyzer::load_default() {
+                                match FakeprintOnnxAnalyzer::load_default_cached() {
                                     Ok(analyzer) => {
                                         match run_ai_detection_scan(
                                             &db_clone,
@@ -1531,7 +1559,7 @@ async fn run_engine_loop(
                                 .into_iter()
                                 .map(|(pid, _, dec, genre)| (pid, (dec, genre)))
                                 .collect();
-                            cancel_flag.store(false, Ordering::Relaxed);
+                            let cancel = cancels.begin(TaskKind::ApplyingReGenre);
                             let total_planned = track_ids.len() as u64;
                             let detail_lbl = if move_files {
                                 "Writing tags & moving tracks...".to_string()
@@ -1549,7 +1577,6 @@ async fn run_engine_loop(
                             }
                             let db_clone = db.clone();
                             let out_clone = config.output_dir.clone();
-                            let cancel = cancel_flag.clone();
                             let tx = event_tx.clone();
                             let rp = repaint.clone();
                             let res = tokio::task::spawn_blocking(move || {
@@ -1942,8 +1969,8 @@ async fn run_engine_loop(
 
                     if ready_count > 0 {
                         if config.disclaimer_accepted_version >= CURRENT_DISCLAIMER_VERSION {
-                            cancel_flag.store(false, Ordering::Relaxed);
-                            run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                            let cancel = cancels.begin(TaskKind::Scanning);
+                            run_pass_in_blocking(&config, &db, &mut stability, &cancel, None, &event_tx, &repaint).await;
                             emit_disk_status(&config, &emit);
                         }
                         if config.scan_interval_secs > 0 {
@@ -1955,8 +1982,8 @@ async fn run_engine_loop(
                 if catchup_pending && !rescan_in_progress.load(Ordering::Relaxed) {
                     catchup_pending = false;
                     if should_run_catchup_scan(&config) {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                        let cancel = cancels.begin(TaskKind::Scanning);
+                        run_pass_in_blocking(&config, &db, &mut stability, &cancel, None, &event_tx, &repaint).await;
                         emit_disk_status(&config, &emit);
                         if config.scan_interval_secs > 0 {
                             seconds_until_scan = config.scan_interval_secs.max(10);
@@ -1971,8 +1998,8 @@ async fn run_engine_loop(
                         auto_scan_enabled: true,
                     });
                     if seconds_until_scan == 0 {
-                        cancel_flag.store(false, Ordering::Relaxed);
-                        run_pass_in_blocking(&config, &db, &mut stability, &cancel_flag, None, &event_tx, &repaint).await;
+                        let cancel = cancels.begin(TaskKind::Scanning);
+                        run_pass_in_blocking(&config, &db, &mut stability, &cancel, None, &event_tx, &repaint).await;
                         emit_disk_status(&config, &emit);
                         seconds_until_scan = config.scan_interval_secs.max(10);
                     }

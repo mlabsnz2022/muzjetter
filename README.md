@@ -42,16 +42,16 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 ![MuzJetter AI Detector](docs/screenshot-ai-detector.jpg)
 
 ### Planned Screenshots (Drop Files in `docs/` to Auto-Embed in Website & Manual)
-- `docs/screenshot-sonic-map.jpg` - Interactive **Sonic Map** (`Sonic Galaxy`, `Sound Axes`, Top 10 Sonic Neighbors & `BPM Lock`)
-- `docs/screenshot-regene-power.jpg` - Re-genre Lab **Quick-Assign Pills**, `All Library Tracks` toggle + Genre dropdown & live Apply progress bar
+- `docs/screenshot-sonic-map.jpg` - Interactive **Sonic Map** (`Sonic Galaxy`, `Sound Axes`, Top 10 Sonic Neighbors, `BPM Lock` & **Active Playlist `#1..#N` Journey Overlay**)
+- `docs/screenshot-regene-power.jpg` - Re-genre Lab **Quick-Assign Pills**, `All Library Tracks` toggle + Genre dropdown, **Metadata Columns/Sort**, & live Apply progress bar
 - `docs/screenshot-undo-history.jpg` - **50-Step Undo / Redo** & jumpable `Action History` popover
 - `docs/screenshot-genre-families.jpg` - Dashboard **Editable Genre Families**, `Similar` duplicate detector & folder merge progress
-- `docs/screenshot-themes-icons.jpg` - **Colored Vector Icon Nav Bar**, **8 Color Themes** & custom button accent Settings
+- `docs/screenshot-themes-icons.jpg` - **Colored Vector Icon Nav Bar & UI Icons**, **High-Contrast Playhead Scrubber**, **8 Color Themes** & custom button accent Settings
 - `docs/screenshot-dj-tag-only.jpg` - DJ Tag-Only mode top bar (`Files Never Moved`) + `Untagged` filter in `LIBRARY`
 - `docs/screenshot-edit-tags.jpg` - Multi-field `Edit Audio Tags (In-Place)` modal (`E`)
-- `docs/screenshot-set-builder.jpg` - `Set / Playlist Builder` side panel & export options
+- `docs/screenshot-set-builder.jpg` - **Pro DJ Set / Playlist Builder** (`Tracks` / colored `Playlists` overview, drag-reorder, custom swatches, Camelot/Smart Flow sorting & export options)
 - `docs/screenshot-guided-tour.jpg` - Live interactive Spotlight Tour & `Context Help (F1)` drawer
-- `docs/screenshot-settings.jpg` - Tabbed searchable Settings, Multi-Library Profiles, Audio Device selector & Genre Aliases
+- `docs/screenshot-settings.jpg` - **Left-Sidebar Searchable Settings**, Multi-Library Profiles, Audio Device selector & Genre Aliases
 
 ## Key Features
 
@@ -62,8 +62,8 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
   - Engine-level block on moving/renaming files or running Organizer/ZIP extraction while in DJ Tag-Only mode.
   - Preserves cover artwork, Serato `GEOB` cue/beatgrid frames, and Traktor `PRIV` frames; writes both `ID3v2` and `RIFF INFO` on WAV files for cross-compatibility across Rekordbox, Serato, Traktor, and Windows Explorer.
 - **Interactive Sonic Map (`Sound Map`, Key `3`):**
-  - Pure-Rust **Elemental Audio DNA** (Sub-Bass, Bass Body, Kick Punch, Energy, Air & Shimmer, Organic vs. Electronic, Major/Minor, BPM, Camelot Key) fused optionally with Discogs-EffNet400 subcultures.
-  - Switch between **Sonic Galaxy** and **Sound Axes** lenses, color by `Sonic Energy`, `Genre`, `BPM Heatmap`, or `Key Match`, enable **Hover Audition**, inspect **Top 10 Sonic Neighbors**, narrow by **BPM Lock** / **Harmonic Key Match**, **Shift+Drag Lasso** to Set Builder, or use full DJ right-click actions.
+  - Pure-Rust **Elemental Audio DNA** (Sub-Bass, Bass Body, Kick Punch, Energy, Air & Shimmer, Organic vs. Electronic, Major/Minor brightness, onset BPM, Camelot Key) fused optionally with Discogs-EffNet400 subcultures.
+  - Switch between **Sonic Galaxy** and **Sound Axes** lenses, color by `Sonic Energy`, `Genre`, `BPM Heatmap`, or `Key Match`, enable **Hover Audition**, inspect **Top 10 Sonic Neighbors**, narrow by **BPM Lock** / **Harmonic Key Match**, overlay your **Active Playlist `#1..#N` Journey**, **Shift+Drag Lasso** to Set Builder, or use full DJ right-click actions.
 - **50-Step Undo, Redo & Action History (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`):**
   - Top-bar Undo, Redo, and jumpable `History` popover across both Organizer and DJ Tag-Only modes.
   - Reverses and re-applies genre reclassifications, duplicate folder merges, Quick-Assign moves, multi-field tag edits, Re-genre decisions & applies, AI Detector ignores/quarantine moves, and Windows Recycle Bin soft deletes (with direct NTFS `$Recycle.Bin` fallback).
@@ -79,16 +79,16 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 - **Duplicate Protection & Persistent Scan Ledger:**
   - Routes identical tracks to `<Output>\DUPES\` using **Size + BLAKE3** (or optional **Strict Size-Only**).
   - Tracks processed source files & ZIP entries per watch folder in SQLite, holds active browser downloads (`.crdownload`, `.part`, Windows file locks) until settled, and includes Copy Mode, Dry Run, Undo Last Batch, and **Clear Log**.
-- **Crate Prep `LIBRARY`, Resilient Audio Player & DJ Set Builder:**
+- **Crate Prep `LIBRARY`, Resilient Audio Player & Pro DJ Set Builder:**
   - Sortable, right-click customizable columns (`Genre`, `BPM`, `Key`, `Duration`, `Format`, `Album`, `Comment`, `Folder`, `Source`, `Size`, `Date Added`, `Status`, `Actions`), multi-select colored genre pills (`Solo` / `Exclude` / `Pin`), and prominent `F3` search across tags, comments, keys, and folder paths.
-  - Glitch-free `DeclickSource` scrubbing, seamless silent virtual-clock recovery when an outboard DAC/audio device disconnects temporarily, `W`/`S` or `Up`/`Down`, `Space`, `Enter`, `Shift+0`-`9` configurable needle-drop, continuous autoplay, and **Auto-play Next on Delete**.
-  - Integrated **Set Builder** (`P` / available inside **LIBRARY** and **AI Detector**) storing multiple named playlists in SQLite and exporting numbered audio tracks + `.m3u8` into `<Output>\SETS\` or any USB/CDJ folder.
-- **Offline ONNX Re-genre Lab & AI-Generated Music Detector:**
-  - **Re-genre Lab (Key `5`):** Pure-Rust Discogs-EffNet400 (~18 MB download) with live streaming proposals, **`All Library Tracks` toggle + Genre filter dropdown**, customizable **Quick-Assign Genre Pill Bar**, right-click **`Use Last Approved`**, `Y`/`K`/`O`/`G` auto-advance, and live **Apply Approved Changes** progress bar with cancellation.
-  - **AI Detector (Key `6`):** Pure-Rust ISMIR 2025 spectral deconvolution fakeprint ONNX model (~15 KB download) + tag hints to spot Suno / Udio tracks (`Likely AI` / `Uncertain` / `Likely Human`), hides clean 0% tracks, `Ignore` false positives, integrated **Set Builder**, **Move to `AI_GENERATED`**, or **Tag Comment `[AI?]`**.
-- **Colored Vector Icon Tabs, 8 Themes, Live Tours & Context Help (`F1`):**
-  - Clean colored vector icon nav bar (`Dashboard`, `Library`, `Sonic Map`, `ZIP Cleanup`, `Re-genre Lab`, `AI Detector` on keys `1`-`6`) with actionable corner count badges and tooltips.
-  - 8 curated WCAG-checked dark & light themes + customizable default button/border accent color, global list text size, tooltips toggle, tabbed searchable Settings (click gear again to return), compact top folder pickers, interactive spotlight tours (`F1`), and isolated multi-library profiles.
+  - Glitch-free `DeclickSource` scrubbing with a **high-contrast playhead scrubber**, seamless silent virtual-clock recovery when an outboard DAC/audio device disconnects temporarily, **panel-aware keyboard focus** (`Tab` / `F6` switches `Up`/`Down`/`Enter`/`Space`/`Delete` cleanly between main views and Set Builder), configurable needle-drop, continuous autoplay, and **Auto-play Next on Delete**.
+  - **Pro DJ Set Builder** (drag tracks straight from Library, Sonic Map, Re-genre Lab, or AI Detector, drag-to-reorder inside sets, spring-loaded `Playlists` hover drops, custom playlist colors via swatches/RGB picker, `Copy`/`Move` between playlists, `Show on Sound Map`, Camelot `Key` & `Smart Flow` sorting, instant `Enter` rename, and numbered `.m3u8` export into `<Output>\SETS\` or USB).
+- **Parallel Offline ONNX Re-genre Lab & AI-Generated Music Detector (Full Column Parity):**
+  - **Multi-Core Simultaneous Analysis (~33 MB ThinLTO Binary):** Re-genre Lab and AI Detector run multi-threaded workers with cached DSP/sinc kernels, cached ONNX models, batched EffNet inference, and WAL SQLite writes—and both can execute simultaneously with independent per-task `Cancel` buttons.
+  - **Re-genre Lab (Key `5`):** Discogs-EffNet400 (~18 MB download) with live streaming proposals, **`All Library Tracks` toggle + Genre filter dropdown**, customizable **Quick-Assign Genre Pill Bar**, right-click **`Use Last Approved`**, full **13-category Metadata Columns & Sorting** (`Sort` / `Columns` menus), `Y`/`K`/`O`/`G` auto-advance, and live **Apply Approved Changes** progress bar.
+  - **AI Detector (Key `6`):** ISMIR 2025 spectral deconvolution fakeprint ONNX model (~15 KB download) + tag hints to spot Suno / Udio tracks, hides clean 0% tracks, `Ignore` false positives, full **13-category Metadata Columns & Sorting**, integrated **Set Builder**, **Move to `AI_GENERATED`**, or **Tag Comment `[AI?]`**.
+- **Vector Icons Everywhere, 8 Themes, Left-Sidebar Settings & Live Tours (`F1`):**
+  - Crisp vector icons across navigation tabs (`1`-`6`), Set Builder controls, audio transport, and action buttons; neutral uncolored context menus; 8 WCAG-checked dark & light themes + custom accent color; Settings organized with a left vertical category sidebar + search; interactive spotlight tours (`F1`); and isolated multi-library profiles.
 
 ## Workspace Layout
 

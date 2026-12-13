@@ -288,6 +288,7 @@ pub struct GenreCount {
 pub struct PlaylistSummary {
     pub id: i64,
     pub name: String,
+    pub color_hex: Option<String>,
     pub track_count: usize,
     pub total_duration_secs: f64,
     pub total_bytes: u64,
@@ -312,10 +313,18 @@ pub struct ReGenreProposalRow {
     pub has_proposal: bool,
     pub file_path: String,
     pub file_name: String,
+    pub extension: String,
     pub artist: Option<String>,
     pub title: Option<String>,
+    pub album: Option<String>,
+    pub bpm: Option<f64>,
     pub duration_secs: Option<f64>,
+    pub comment: Option<String>,
+    pub musical_key: Option<String>,
     pub file_size: u64,
+    pub genre_source: String,
+    pub status: TrackStatus,
+    pub processed_at: String,
     pub current_genre: String,
     pub proposed_genre: String,
     pub confidence: f32,
@@ -339,12 +348,19 @@ pub struct AiDetectionRow {
     pub track_id: i64,
     pub file_path: String,
     pub file_name: String,
+    pub extension: String,
     pub artist: Option<String>,
     pub title: Option<String>,
+    pub album: Option<String>,
+    pub bpm: Option<f64>,
     pub duration_secs: Option<f64>,
+    pub comment: Option<String>,
+    pub musical_key: Option<String>,
     pub file_size: u64,
     pub genre: String,
+    pub genre_source: String,
     pub status: TrackStatus,
+    pub processed_at: String,
     pub ai_probability: f32,
     pub verdict: AiVerdict,
     pub evidence: String,
@@ -450,6 +466,7 @@ impl CatalogDb {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS tracks (
@@ -637,6 +654,17 @@ impl CatalogDb {
                     [],
                 )?;
             }
+        }
+        let mut playlist_cols = HashSet::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(playlists)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for row in rows {
+                playlist_cols.insert(row?);
+            }
+        }
+        if !playlist_cols.contains("color_hex") {
+            conn.execute("ALTER TABLE playlists ADD COLUMN color_hex TEXT", [])?;
         }
         Ok(())
     }
@@ -1681,6 +1709,43 @@ impl CatalogDb {
         Ok(id)
     }
 
+    pub fn upsert_regene_proposals_batch(&self, proposals: &[ReGenreProposal]) -> Result<()> {
+        if proposals.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut del_stmt = tx.prepare("DELETE FROM regene_proposals WHERE track_id = ?1")?;
+            let mut ins_stmt = tx.prepare(
+                r#"
+                INSERT INTO regene_proposals (
+                    track_id, current_genre, proposed_genre, confidence,
+                    runner_ups_json, analyzer_model, decision, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+            )?;
+            for proposal in proposals {
+                let runner_ups_json = serde_json::to_string(&proposal.runner_ups)?;
+                let decision_str = proposal.decision.as_db_str();
+                del_stmt.execute(params![proposal.track_id])?;
+                ins_stmt.execute(params![
+                    proposal.track_id,
+                    proposal.current_genre,
+                    proposal.proposed_genre,
+                    proposal.confidence,
+                    runner_ups_json,
+                    proposal.analyzer_model,
+                    decision_str,
+                    now,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_regene_proposals(
         &self,
         filter_group: Option<&str>,
@@ -1689,8 +1754,10 @@ impl CatalogDb {
         let mut sql = String::from(
             r#"
             SELECT
-                r.id, r.track_id, t.file_path, t.file_name, t.artist, t.title,
-                t.duration_secs, t.file_size, r.current_genre, r.proposed_genre,
+                r.id, r.track_id, t.file_path, t.file_name, t.extension,
+                t.artist, t.title, t.album, t.bpm, t.duration_secs,
+                t.comment, t.musical_key, t.file_size, t.genre_source, t.status, t.processed_at,
+                r.current_genre, r.proposed_genre,
                 r.confidence, r.runner_ups_json, r.analyzer_model, r.decision, r.created_at
             FROM regene_proposals r
             INNER JOIN tracks t ON t.id = r.track_id
@@ -1711,25 +1778,34 @@ impl CatalogDb {
 
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |r| {
-            let runner_json: String = r.get(11)?;
-            let decision_str: String = r.get(13)?;
+            let status_str: String = r.get(14)?;
+            let runner_json: String = r.get(19)?;
+            let decision_str: String = r.get(21)?;
             Ok(ReGenreProposalRow {
                 id: r.get(0)?,
                 track_id: r.get(1)?,
                 has_proposal: true,
                 file_path: r.get(2)?,
                 file_name: r.get(3)?,
-                artist: r.get(4)?,
-                title: r.get(5)?,
-                duration_secs: r.get(6)?,
-                file_size: r.get::<_, i64>(7)? as u64,
-                current_genre: r.get(8)?,
-                proposed_genre: r.get(9)?,
-                confidence: r.get(10)?,
+                extension: r.get(4)?,
+                artist: r.get(5)?,
+                title: r.get(6)?,
+                album: r.get(7)?,
+                bpm: r.get(8)?,
+                duration_secs: r.get(9)?,
+                comment: r.get(10)?,
+                musical_key: r.get(11)?,
+                file_size: r.get::<_, i64>(12)? as u64,
+                genre_source: r.get(13)?,
+                status: TrackStatus::from_db_str(&status_str),
+                processed_at: r.get(15)?,
+                current_genre: r.get(16)?,
+                proposed_genre: r.get(17)?,
+                confidence: r.get(18)?,
                 runner_ups: serde_json::from_str(&runner_json).unwrap_or_default(),
-                analyzer_model: r.get(12)?,
+                analyzer_model: r.get(20)?,
                 decision: ReGenreDecision::from_db_str(&decision_str),
-                created_at: r.get(14)?,
+                created_at: r.get(22)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1754,10 +1830,18 @@ impl CatalogDb {
                 t.id,
                 t.file_path,
                 t.file_name,
+                t.extension,
                 t.artist,
                 t.title,
+                t.album,
+                t.bpm,
                 t.duration_secs,
+                t.comment,
+                t.musical_key,
                 t.file_size,
+                t.genre_source,
+                t.status,
+                t.processed_at,
                 t.genre,
                 COALESCE(r.proposed_genre, ''),
                 COALESCE(r.confidence, -1.0),
@@ -1796,28 +1880,37 @@ impl CatalogDb {
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
             let prop_id: Option<i64> = r.get(0)?;
-            let runner_json: String = r.get(11)?;
-            let decision_opt: Option<String> = r.get(13)?;
+            let status_str: String = r.get(14)?;
+            let runner_json: String = r.get(19)?;
+            let decision_opt: Option<String> = r.get(21)?;
             Ok(ReGenreProposalRow {
                 id: prop_id.unwrap_or(0),
                 track_id: r.get(1)?,
                 has_proposal: prop_id.is_some(),
                 file_path: r.get(2)?,
                 file_name: r.get(3)?,
-                artist: r.get(4)?,
-                title: r.get(5)?,
-                duration_secs: r.get(6)?,
-                file_size: r.get::<_, i64>(7)? as u64,
-                current_genre: r.get(8)?,
-                proposed_genre: r.get(9)?,
-                confidence: r.get(10)?,
+                extension: r.get(4)?,
+                artist: r.get(5)?,
+                title: r.get(6)?,
+                album: r.get(7)?,
+                bpm: r.get(8)?,
+                duration_secs: r.get(9)?,
+                comment: r.get(10)?,
+                musical_key: r.get(11)?,
+                file_size: r.get::<_, i64>(12)? as u64,
+                genre_source: r.get(13)?,
+                status: TrackStatus::from_db_str(&status_str),
+                processed_at: r.get(15)?,
+                current_genre: r.get(16)?,
+                proposed_genre: r.get(17)?,
+                confidence: r.get(18)?,
                 runner_ups: serde_json::from_str(&runner_json).unwrap_or_default(),
-                analyzer_model: r.get(12)?,
+                analyzer_model: r.get(20)?,
                 decision: decision_opt
                     .as_deref()
                     .map(ReGenreDecision::from_db_str)
                     .unwrap_or(ReGenreDecision::Pending),
-                created_at: r.get(14)?,
+                created_at: r.get(22)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2546,6 +2639,47 @@ impl CatalogDb {
         Ok(conn.last_insert_rowid())
     }
 
+    pub fn upsert_ai_detections_batch(
+        &self,
+        items: &[(i64, AiTrackAnalysis, AiVerdict, String)],
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                r#"
+                INSERT INTO ai_detections (
+                    track_id, ai_probability, verdict, evidence, tag_hint, analyzer_model, analyzed_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    ai_probability = excluded.ai_probability,
+                    verdict = excluded.verdict,
+                    evidence = excluded.evidence,
+                    tag_hint = excluded.tag_hint,
+                    analyzer_model = excluded.analyzer_model,
+                    analyzed_at = excluded.analyzed_at
+                "#,
+            )?;
+            for (track_id, analysis, verdict, model_name) in items {
+                stmt.execute(params![
+                    track_id,
+                    analysis.ai_probability,
+                    verdict.as_db_str(),
+                    analysis.evidence,
+                    analysis.tag_hint,
+                    model_name,
+                    now,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_ai_detections(
         &self,
         verdict_filter: Option<&str>,
@@ -2555,8 +2689,10 @@ impl CatalogDb {
         let mut sql = String::from(
             r#"
             SELECT
-                d.id, d.track_id, t.file_path, t.file_name, t.artist, t.title,
-                t.duration_secs, t.file_size, t.genre, t.status,
+                d.id, d.track_id, t.file_path, t.file_name, t.extension,
+                t.artist, t.title, t.album, t.bpm, t.duration_secs,
+                t.comment, t.musical_key, t.file_size, t.genre, t.genre_source,
+                t.status, t.processed_at,
                 d.ai_probability, d.verdict, d.evidence, d.tag_hint, d.analyzer_model, d.analyzed_at
             FROM ai_detections d
             INNER JOIN tracks t ON t.id = d.track_id
@@ -2586,25 +2722,32 @@ impl CatalogDb {
         sql.push_str(" ORDER BY d.ai_probability DESC, d.id DESC");
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
-            let status_str: String = r.get(9)?;
-            let verdict_str: String = r.get(11)?;
+            let status_str: String = r.get(15)?;
+            let verdict_str: String = r.get(18)?;
             Ok(AiDetectionRow {
                 id: r.get(0)?,
                 track_id: r.get(1)?,
                 file_path: r.get(2)?,
                 file_name: r.get(3)?,
-                artist: r.get(4)?,
-                title: r.get(5)?,
-                duration_secs: r.get(6)?,
-                file_size: r.get::<_, i64>(7)? as u64,
-                genre: r.get(8)?,
+                extension: r.get(4)?,
+                artist: r.get(5)?,
+                title: r.get(6)?,
+                album: r.get(7)?,
+                bpm: r.get(8)?,
+                duration_secs: r.get(9)?,
+                comment: r.get(10)?,
+                musical_key: r.get(11)?,
+                file_size: r.get::<_, i64>(12)? as u64,
+                genre: r.get(13)?,
+                genre_source: r.get(14)?,
                 status: TrackStatus::from_db_str(&status_str),
-                ai_probability: r.get(10)?,
+                processed_at: r.get(16)?,
+                ai_probability: r.get(17)?,
                 verdict: AiVerdict::from_db_str(&verdict_str),
-                evidence: r.get(12)?,
-                tag_hint: r.get(13)?,
-                analyzer_model: r.get(14)?,
-                analyzed_at: r.get(15)?,
+                evidence: r.get(19)?,
+                tag_hint: r.get(20)?,
+                analyzer_model: r.get(21)?,
+                analyzed_at: r.get(22)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2689,6 +2832,7 @@ impl CatalogDb {
             SELECT
                 p.id,
                 p.name,
+                p.color_hex,
                 COUNT(pi.id) AS track_count,
                 COALESCE(SUM(COALESCE(t.duration_secs, 0.0)), 0.0) AS total_duration_secs,
                 COALESCE(SUM(COALESCE(t.file_size, 0)), 0) AS total_bytes,
@@ -2705,11 +2849,12 @@ impl CatalogDb {
             Ok(PlaylistSummary {
                 id: r.get(0)?,
                 name: r.get(1)?,
-                track_count: r.get::<_, i64>(2)?.max(0) as usize,
-                total_duration_secs: r.get::<_, f64>(3)?.max(0.0),
-                total_bytes: r.get::<_, i64>(4)?.max(0) as u64,
-                created_at: r.get(5)?,
-                updated_at: r.get(6)?,
+                color_hex: r.get(2)?,
+                track_count: r.get::<_, i64>(3)?.max(0) as usize,
+                total_duration_secs: r.get::<_, f64>(4)?.max(0.0),
+                total_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2875,6 +3020,49 @@ impl CatalogDb {
         )
         .with_context(|| format!("A playlist named \"{trimmed}\" already exists"))?;
         Ok(())
+    }
+
+    pub fn set_playlist_color(&self, playlist_id: i64, color_hex: Option<&str>) -> Result<()> {
+        let cleaned = color_hex
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET color_hex = ?1 WHERE id = ?2",
+            params![cleaned, playlist_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_tracks_from_playlist(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+    ) -> Result<usize> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut removed = 0usize;
+        {
+            let mut del = tx.prepare(
+                "DELETE FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2",
+            )?;
+            for &tid in track_ids {
+                removed += del.execute(params![playlist_id, tid])?;
+            }
+        }
+        if removed > 0 {
+            tx.execute(
+                "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+                params![now, playlist_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn delete_playlist(&self, playlist_id: i64) -> Result<()> {

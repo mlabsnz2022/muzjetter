@@ -474,7 +474,7 @@
       <section id="cover" class="cover-page">
         <div>
           <img class="cover-logo" src="logo.png" alt="MuzJetter Logo" />
-          <span class="cover-badge">Official Field Manual • Version 1.1.2 • Pure-Rust Windows Desktop</span>
+          <span class="cover-badge">Official Field Manual • Version 1.1.3 • Pure-Rust Windows Desktop</span>
           <h1>MuzJetter Complete User Manual</h1>
           <p class="cover-sub">
             Everything DJs and producers need to automatically organize chaotic music downloads, verify ZIP archives, eliminate duplicate promos, edit ID3/audio tags safely inside existing Rekordbox/Serato/Traktor libraries, fix mislabeled genres offline, and build numbered DJ sets.
@@ -801,12 +801,17 @@
 
         <h3>DJ Set / Playlist Builder &amp; <code>SETS\</code> Export</h3>
         <p>
-          Click <strong>🎧 Set Builder</strong> (or press <kbd>P</kbd> on selected tracks) to open the Set panel on the right. Save multiple sets in SQLite, reorder tracks into mix order, and export either as copies or moves with automatic <code>01 - TrackName</code> numbering and a UTF-8 <code>.m3u8</code> playlist file into <code>&lt;Output&gt;\SETS\</code> or directly onto a Rekordbox/CDJ USB stick.
+          Click the Headphones toggle (or press <kbd>P</kbd>) to open the resizable Set Builder side panel on any workflow tab (now expandable up to 65% of window width with uniform full-width rows and wrapped long track titles). Every playlist auto-saves to SQLite immediately and remembers its custom color.
         </p>
+        <ul>
+          <li><strong>Drag &amp; Drop Everywhere:</strong> Drag tracks from Library, Sonic Map, Re-genre Lab, or AI Detector straight into your active playlist, drag tracks up/down to reorder inside a set, or hold a dragged track over the <code>Playlists</code> tab (250ms spring-load) to drop it onto another color-coded playlist card or <code>+ Drop here to create a new playlist</code>.</li>
+          <li><strong>Panel-Aware Focus (<kbd>Tab</kbd> / <kbd>F6</kbd>):</strong> Click inside Set Builder or press <kbd>Tab</kbd>/<kbd>F6</kbd> so <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Enter</kbd>, <kbd>Space</kbd>, <kbd>Del</kbd>, and <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> navigate, audition, remove, and reorder inside your playlist without touching the Library selection.</li>
+          <li><strong>Harmonic Crate Prep &amp; Colors:</strong> Sort playlists by <strong>BPM ↑</strong>, Camelot <strong>Key</strong>, or greedy <strong>Smart Flow</strong> (with live BPM-jump &amp; Key-clash cues), right-click tracks for <em>Copy to Playlist</em>, <em>Move to Playlist</em>, <em>Show on Sound Map</em>, or <em>Edit Audio Tags</em>, right-click playlist cards for preset swatches &amp; RGB color pickers, and export numbered tracks + <code>.m3u8</code> into <code>&lt;Output&gt;\SETS\</code> or USB.</li>
+        </ul>
 
         <div class="screenshot-placeholder">
-          <div class="ph-title">Planned Screenshot: Set / Playlist Builder Panel</div>
-          <div class="ph-desc">Capture LIBRARY with the Set Builder side panel open showing numbered tracks, total runtime, and Export Set options.</div>
+          <div class="ph-title">Planned Screenshot: Pro DJ Set / Playlist Builder Panel</div>
+          <div class="ph-desc">Capture LIBRARY or Sonic Map with the widened Set Builder panel open showing wrapped track titles, right-aligned vector buttons, Smart Flow transition cues, or colored Playlists cards.</div>
           <code>docs/screenshot-set-builder.jpg</code>
         </div>
       </section>
@@ -821,12 +826,13 @@
         <ul>
           <li><strong>Two Interactive Lenses:</strong> Explore <strong>Sonic Galaxy</strong> (2D similarity clusters with floating genre territory labels) or <strong>Sound Axes</strong> (plot any two audio traits along X and Y).</li>
           <li><strong>Four Perceptual Color Modes:</strong> Color dots by <code>Sonic Energy</code>, <code>Genre</code>, <code>BPM Heatmap</code>, or <code>Key Match</code>.</li>
+          <li><strong>Active Playlist Overlay &amp; Journey Lines:</strong> When working with a playlist in Set Builder, enable <strong>Playlist Overlay</strong> on the Sonic Map to highlight every track in your set with colored halo rings, <code>#1..#N</code> sequence badges, directional journey lines showing how your mix travels through sonic space, and an optional <strong>Selected Set Only</strong> filter.</li>
           <li><strong>Crate-Digging &amp; Mixing Tools:</strong> Toggle <strong>Hover Audition</strong> to preview tracks on mouseover, click any dot to highlight its <strong>Top 10 Sonic Neighbors</strong>, filter live with <strong>BPM Lock</strong> (<code>+/- 4/6/8</code>) &amp; <strong>Harmonic Key Match</strong>, search with <kbd>F3</kbd>, <kbd>Shift</kbd>+Drag to lasso dots straight into Set Builder, press <kbd>P</kbd> while auditioning, or right-click any track for full playlist/tag/re-genre actions.</li>
         </ul>
 
         <div class="screenshot-placeholder">
-          <div class="ph-title">Planned Screenshot: Interactive Sonic Map (Galaxy &amp; Top 10 Neighbors)</div>
-          <div class="ph-desc">Capture the Sonic Map Galaxy constellation, perceptual Color Modes, BPM Lock, and Inspector showing Top 10 Sonic Neighbors.</div>
+          <div class="ph-title">Planned Screenshot: Interactive Sonic Map (Galaxy &amp; Playlist Journey Overlay)</div>
+          <div class="ph-desc">Capture the Sonic Map Galaxy constellation showing the Active Playlist #1..#N journey overlay, perceptual Color Modes, and Top 10 Sonic Neighbors.</div>
           <code>docs/screenshot-sonic-map.jpg</code>
         </div>
       </section>
@@ -841,8 +847,8 @@
         <ol>
           <li>Click <strong>Download Discogs-EffNet Model (~18 MB)</strong> once. Zero audio ever leaves your PC.</li>
           <li>Pick a <strong>Scope</strong> (<code>All Library Tracks</code>, <code>Sorted / Tagged Only</code>, <code>UNKNOWN / Untagged Only</code>, or a specific genre) and adjust <strong>Min Confidence</strong>.</li>
-          <li>Click <strong>▶ Analyze Tracks</strong>. Proposals stream into the table live as tracks finish.</li>
-          <li>Toggle <strong>📚 All Library Tracks</strong> alongside the 5 proposal tabs to view and search your entire library (with a <strong>Genre filter dropdown</strong> for <code>All Genres</code>, <code>UNKNOWN</code>, or any sorted genre), then assign or analyze unanalyzed tracks right in place.</li>
+          <li>Click <strong>▶ Analyze Tracks</strong>. Re-genre Lab runs multi-core parallel worker threads with cached ONNX/DSP kernels and batched SQLite writes so proposals stream live into the table—and you can run <strong>Re-genre Lab</strong> and <strong>AI Detector</strong> simultaneously with independent per-task <strong>Cancel</strong> buttons in the Tasks drawer.</li>
+          <li>Toggle <strong>All Library Tracks</strong> alongside the 5 proposal tabs to filter your entire library by Genre, and open the toolbar <strong>Sort</strong> / <strong>Columns</strong> menus (or right-click any header) to sort or toggle all 13 Library metadata column categories (<code>BPM</code>, <code>Key</code>, <code>Duration</code>, <code>Format</code>, <code>Album</code>, <code>Comment</code>, <code>Folder</code>, <code>Source</code>, <code>Size</code>, <code>Date Added</code>, <code>Status</code>).</li>
           <li>Audition rows (<kbd>Space</kbd>/<kbd>W</kbd>/<kbd>S</kbd>), press <kbd>Y</kbd> (Approve), <kbd>O</kbd>/<kbd>G</kbd> (Override with select-all instant type-to-search), or <kbd>K</kbd> (Keep) with automatic next-track auditioning, right-click for <strong>Use Last Approved -&gt; &lt;Genre&gt;</strong>, or pin custom genres to the <strong>Quick-Assign Pill Bar</strong> for 1-click tag + move assignment.</li>
           <li>Click <strong>✓ Apply Approved Changes</strong> (or <strong>✓ Write Approved Tags In-Place</strong>) and monitor the live per-track progress bar (with 1-click <strong>Cancel</strong> if needed).</li>
         </ol>
@@ -853,8 +859,8 @@
         </figure>
 
         <div class="screenshot-placeholder">
-          <div class="ph-title">Planned Screenshot: Re-genre Quick-Assign Pills, All Library Tracks &amp; Apply Progress Bar</div>
-          <div class="ph-desc">Capture the Quick-Assign genre pill bar, All Library Tracks + Genre dropdown, and live Apply progress bar.</div>
+          <div class="ph-title">Planned Screenshot: Re-genre Quick-Assign Pills, Metadata Columns &amp; Apply Progress</div>
+          <div class="ph-desc">Capture the Quick-Assign genre pill bar, All Library Tracks + Genre dropdown, Sort/Columns menus, and live Apply progress bar.</div>
           <code>docs/screenshot-regene-power.jpg</code>
         </div>
       </section>
@@ -867,8 +873,8 @@
           Keep AI-generated tracks from slipping unnoticed into paid DJ sets. <strong>AI Detector</strong> (pink robot-head tab, <kbd>6</kbd>) uses a pure-Rust implementation of the <strong>ISMIR 2025 spectral deconvolution fakeprint</strong> detector (<code>lofcz/ai-music-detector</code>, ~15 KB ONNX download) combined with word-boundary tag inspection.
         </p>
         <ul>
-          <li><strong>How It Works:</strong> Resamples tracks cleanly with a Hann-windowed sinc resampler to 16 kHz, inspects 1-8 kHz neural-vocoder spectral peaks, and checks metadata fields for AI generator hints (<code>Suno</code>, <code>Udio</code>, <code>Riffusion</code>, etc.) without false positives on words like "Studio".</li>
-          <li><strong>Focused Triage &amp; False-Positive Ignore:</strong> Hides clean <code>0%</code> tracks automatically, offers sortable columns, lets you clear false positives with <strong>Ignore</strong>, and displays compact <code>AI XX%</code> status pills inside <code>LIBRARY</code>.</li>
+          <li><strong>How It Works:</strong> Resamples tracks on multi-core worker threads with a cached Hann-windowed sinc resampler to 16 kHz, inspects 1-8 kHz neural-vocoder spectral peaks alongside Re-genre tasks simultaneously, and checks metadata fields for AI generator hints (<code>Suno</code>, <code>Udio</code>, <code>Riffusion</code>, etc.) without false positives on words like "Studio".</li>
+          <li><strong>Focused Triage, False-Positive Ignore &amp; All Library Columns:</strong> Hides clean <code>0%</code> tracks automatically, opens toolbar <strong>Sort</strong> / <strong>Columns</strong> menus (plus header right-click) to sort or toggle all 13 Library metadata column categories, lets you clear false positives with <strong>Ignore</strong>, and displays compact <code>AI XX%</code> status pills inside <code>LIBRARY</code>.</li>
           <li><strong>Integrated Set Builder &amp; Auto-Play Next on Delete:</strong> Toggle the Set Builder side panel directly inside AI Detector, press <kbd>P</kbd> to queue tracks, move flagged tracks to <code>&lt;Output&gt;\AI_GENERATED\</code> (or append <code>[AI?]</code> to Comment in DJ Tag-Only mode), or press <kbd>Delete</kbd> to Recycle Bin with automatic next-track playback.</li>
         </ul>
 
@@ -893,17 +899,18 @@
           <code>docs/screenshot-undo-history.jpg</code>
         </div>
 
-        <h3>Colored Vector Icon Bar, 8 Themes &amp; Searchable Tabbed Settings</h3>
+        <h3>Vector UI Icons, High-Contrast Playhead, 8 Themes &amp; Left-Sidebar Settings</h3>
         <ul>
-          <li><strong>Colored Vector Icon Tabs (<kbd>1</kbd>-<kbd>6</kbd>):</strong> Switch instantly via crisp vector icons (Home, Music Note, Ringed Planet, ZIP Archive, Cycling Arrows, Robot Head) with live corner badge counts and descriptive tooltips.</li>
+          <li><strong>Colored Vector Icon Tabs (<kbd>1</kbd>-<kbd>6</kbd>) &amp; Vector Button Icons:</strong> Crisp custom vector painters across main tabs, transport controls, folder actions, and Set Builder buttons eliminate square/tofu glyphs and keep all tooltips descriptive.</li>
+          <li><strong>High-Contrast Playhead &amp; Left-Sidebar Settings:</strong> Transport &amp; inline scrubbers render with clear contrast, context menus stay clean and neutral, and Settings organizes categories into a left vertical sidebar rail with live search across every setting.</li>
           <li><strong>8 Themes + Custom Button Accent Color:</strong> Choose <code>Studio Midnight</code>, <code>Ableton Slate</code>, <code>Daytime Studio</code>, <code>Warm Paper</code>, <code>Catppuccin Mocha</code>, <code>Nord Booth</code>, <code>Tokyo Night</code>, or <code>Booth Night</code>, customize default button/border accent color (maintained at accessible WCAG contrast), resize global list text, and toggle Settings back to your previous tab by clicking the gear icon again.</li>
           <li><strong>Compact Top Folder Pickers &amp; Multi-Library Profiles:</strong> Watch and Output folder pickers sit compactly beside their <code>Browse…</code> and Explorer controls with <strong>Active Library</strong> aligned beneath Output Folder, isolating Organizer and DJ Tag-Only SQLite databases under <code>%APPDATA%\MuzJetter\config\libraries\</code>.</li>
           <li><strong>Live Guided Tours &amp; Context Help (<kbd>F1</kbd>):</strong> Launch either interactive 60-second spotlight tour or search topics anytime in Context Help (<kbd>F1</kbd>).</li>
         </ul>
 
         <div class="screenshot-placeholder">
-          <div class="ph-title">Planned Screenshot: Colored Vector Icon Navigation Bar &amp; 8 Color Themes</div>
-          <div class="ph-desc">Capture the new vector icon navigation bar + Settings Appearance theme &amp; button accent customizer.</div>
+          <div class="ph-title">Planned Screenshot: Vector UI Icons, High-Contrast Playhead &amp; 8 Color Themes</div>
+          <div class="ph-desc">Capture the colored vector icon nav bar, bottom playhead scrubber, and Settings Appearance theme &amp; button accent customizer.</div>
           <code>docs/screenshot-themes-icons.jpg</code>
         </div>
 
@@ -914,8 +921,8 @@
         </div>
 
         <div class="screenshot-placeholder">
-          <div class="ph-title">Planned Screenshot: Tabbed Searchable Settings &amp; Multi-Library Profiles</div>
-          <div class="ph-desc">Capture Settings view showing section tabs/search, Library Profiles, Audio Output device selector, and Genre Families.</div>
+          <div class="ph-title">Planned Screenshot: Left-Sidebar Searchable Settings &amp; Multi-Library Profiles</div>
+          <div class="ph-desc">Capture Settings view showing the left category sidebar &amp; search, Library Profiles, Audio Output device selector, and Genre Families.</div>
           <code>docs/screenshot-settings.jpg</code>
         </div>
       </section>
@@ -935,6 +942,8 @@
           </thead>
           <tbody>
             <tr><td><kbd>1</kbd> .. <kbd>6</kbd></td><td>Switch main tabs: Dashboard (1), Library (2), Sonic Map (3), ZIP Cleanup (4), Re-genre Lab (5), AI Detector (6)</td></tr>
+            <tr><td><kbd>Tab</kbd> / <kbd>F6</kbd></td><td>Toggle keyboard navigation focus between the active main list and the Set Builder panel</td></tr>
+            <tr><td><kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd></td><td>Reorder the focused track up/down inside the Set Builder playlist</td></tr>
             <tr><td><kbd>F1</kbd></td><td>Toggle Context-Aware Help Drawer (with current-screen guide, topic search &amp; PDF manual)</td></tr>
             <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td>Undo / Redo recent file, tag, folder-merge, Re-genre, AI, or Recycle Bin actions (up to 50 steps)</td></tr>
             <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> or <kbd>W</kbd> / <kbd>S</kbd></td><td>Move row focus (+ <kbd>Shift</kbd> extends multi-row highlight)</td></tr>

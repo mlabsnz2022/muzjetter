@@ -4,3 +4,10 @@ members = [
     "crates/muz-core",
     "crates/muz-gui",
 ]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

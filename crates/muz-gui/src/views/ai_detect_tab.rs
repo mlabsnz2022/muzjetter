@@ -5,7 +5,7 @@ use egui::{ProgressBar, RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
 use muz_core::{
     AiDetectionCounts, AiDetectionRow, AiVerdict, AppConfig, EngineCommand, EngineHandle,
-    GenreCount, ReGenreScope, TrackStatus,
+    GenreCount, ReGenreScope, TrackStatus, EXTRA_METADATA_COLUMNS,
 };
 
 use crate::audio::{
@@ -14,14 +14,17 @@ use crate::audio::{
 };
 use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_red, adaptive_table_prepare,
-    adaptive_table_record_widths, bg_elevated, border_subtle, compact_icon_toggle_button,
+    adaptive_table_record_widths, bg_elevated, border_subtle, compact_vector_toggle_button,
     format_bytes, full_width_card, list_header_height, list_row_height, list_text_secondary_size,
     list_text_size, prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button,
-    text_muted, text_primary, TableColumnSpec,
+    text_muted, text_primary, ui_icon_button, TableColumnSpec, UiIcon,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::playlist::start_track_drag;
 use crate::views::selection::MultiSelectState;
+use crate::views::table_meta::{
+    compare_meta_column, render_meta_cell, TrackMetaColumn, TrackMetaView,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiVerdictFilter {
@@ -50,6 +53,27 @@ pub enum AiSortColumn {
     Verdict,
     #[default]
     AiScore,
+    Meta(TrackMetaColumn),
+}
+
+impl AiSortColumn {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Track => "Track",
+            Self::Genre => "Genre",
+            Self::Verdict => "Verdict",
+            Self::AiScore => "AI Score",
+            Self::Meta(m) => m.label(),
+        }
+    }
+
+    pub fn default_asc(self) -> bool {
+        match self {
+            Self::Track | Self::Genre => true,
+            Self::Verdict | Self::AiScore => false,
+            Self::Meta(m) => m.default_asc(),
+        }
+    }
 }
 
 pub struct AiDetectViewState {
@@ -184,7 +208,10 @@ pub fn render_ai_detect_tab(
         && audio
             .current_track_id()
             .is_some_and(|cid| visible_track_ids.contains(&cid));
-    if !ui.ctx().wants_keyboard_input() && state.confirm_permanent_ids.is_none() {
+    if !ui.ctx().wants_keyboard_input()
+        && state.confirm_permanent_ids.is_none()
+        && !crate::theme::is_set_builder_focused(ui.ctx())
+    {
         let (shift, ctrl) =
             ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
@@ -487,6 +514,7 @@ pub fn render_ai_detect_tab(
 
     // 2. Verdict Subtabs + Search
     full_width_card(ui, |ui| {
+        let mut toggle_pl = false;
         responsive_split_bar(
             ui,
             "ai_detect_filter_split",
@@ -538,20 +566,45 @@ pub fn render_ai_detect_tab(
                 {
                     outcome.config_changed = true;
                 }
+                let sort_lbl = format!(
+                    "Sort: {} {}",
+                    state.sort_col.label(),
+                    if state.sort_asc { "▲" } else { "▼" }
+                );
+                ui.menu_button(sort_lbl, |ui| {
+                    render_ai_sort_menu(ui, state);
+                });
+                let extra_cnt = config.visible_ai_extra_columns().len();
+                let col_lbl = if extra_cnt > 0 {
+                    format!("Columns (+{extra_cnt})")
+                } else {
+                    "Columns ▾".to_string()
+                };
+                ui.menu_button(col_lbl, |ui| {
+                    render_ai_columns_menu(ui, config, &mut outcome);
+                });
             },
             |ui| {
-                if compact_icon_toggle_button(ui, playlist_panel_visible, "🎧", accent_cyan())
-                    .on_hover_text(if playlist_panel_visible {
-                        "Hide Set Builder"
-                    } else {
-                        "Open Set Builder"
-                    })
-                    .clicked()
+                if compact_vector_toggle_button(
+                    ui,
+                    playlist_panel_visible,
+                    UiIcon::Headphones,
+                    accent_cyan(),
+                )
+                .on_hover_text(if playlist_panel_visible {
+                    "Hide Set Builder"
+                } else {
+                    "Open Set Builder"
+                })
+                .clicked()
                 {
-                    outcome.toggle_playlist_panel = true;
+                    toggle_pl = true;
                 }
             },
         );
+        if toggle_pl {
+            outcome.toggle_playlist_panel = true;
+        }
     });
 
     ui.add_space(6.0);
@@ -631,7 +684,7 @@ pub fn render_ai_detect_tab(
                     if in_place {
                         if ui
                             .button(
-                                RichText::new("🏷 Tag Comment [AI?]")
+                                RichText::new("Tag Comment [AI?]")
                                     .strong()
                                     .color(accent_cyan()),
                             )
@@ -756,54 +809,65 @@ pub fn render_ai_detect_tab(
             .all(|id| state.selection.is_checked(*id));
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
 
+    let visible_extra_cols: Vec<TrackMetaColumn> = config
+        .visible_ai_extra_columns()
+        .into_iter()
+        .filter_map(TrackMetaColumn::from_library_column)
+        .collect();
+    let col_mask: u64 = visible_extra_cols
+        .iter()
+        .fold(0u32, |acc, c| acc | c.to_library_column().bit()) as u64;
+
     full_width_card(ui, |ui| {
         let table_avail_w = ui.available_width();
-        let col_specs = [
-            TableColumnSpec {
-                fixed: true,
-                default_w: 28.0,
-                min_w: 28.0,
-                flex: 0.0,
-            },
-            TableColumnSpec {
-                fixed: false,
-                default_w: 300.0,
-                min_w: 190.0,
-                flex: 3.5,
-            },
-            TableColumnSpec {
-                fixed: false,
-                default_w: 105.0,
-                min_w: 70.0,
-                flex: 0.9,
-            },
-            TableColumnSpec {
-                fixed: false,
-                default_w: 100.0,
-                min_w: 80.0,
-                flex: 0.6,
-            },
-            TableColumnSpec {
-                fixed: false,
-                default_w: 112.0,
-                min_w: 88.0,
-                flex: 0.5,
-            },
-            TableColumnSpec {
-                fixed: false,
-                default_w: 260.0,
-                min_w: 140.0,
-                flex: 2.5,
-            },
-            TableColumnSpec {
-                fixed: false,
-                default_w: 205.0,
-                min_w: 170.0,
-                flex: 0.6,
-            },
-        ];
+        let mut col_specs = Vec::with_capacity(7 + visible_extra_cols.len());
+        col_specs.push(TableColumnSpec {
+            fixed: true,
+            default_w: 28.0,
+            min_w: 28.0,
+            flex: 0.0,
+        });
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 290.0,
+            min_w: 185.0,
+            flex: 3.3,
+        });
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 105.0,
+            min_w: 70.0,
+            flex: 0.9,
+        });
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 100.0,
+            min_w: 80.0,
+            flex: 0.6,
+        });
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 112.0,
+            min_w: 88.0,
+            flex: 0.5,
+        });
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 245.0,
+            min_w: 135.0,
+            flex: 2.3,
+        });
+        for &mc in &visible_extra_cols {
+            col_specs.push(mc.column_spec());
+        }
+        col_specs.push(TableColumnSpec {
+            fixed: false,
+            default_w: 205.0,
+            min_w: 170.0,
+            flex: 0.6,
+        });
         let (fitted, reset_cols) =
-            adaptive_table_prepare(ui, "ai_detect_adaptive_cols", 7, &col_specs, table_avail_w);
+            adaptive_table_prepare(ui, "ai_detect_adaptive_cols", col_mask, &col_specs, table_avail_w);
         let mut actual_widths: Vec<f32> = Vec::new();
 
         ScrollArea::horizontal()
@@ -837,36 +901,88 @@ pub fn render_ai_detect_tab(
             .header(header_h, |mut header| {
                 header.col(|ui| {
                     let mut hdr_checked = all_selected;
-                    if ui.checkbox(&mut hdr_checked, "").changed() {
+                    let resp = ui.checkbox(&mut hdr_checked, "");
+                    if resp.changed() {
                         if hdr_checked {
                             state.selection.select_all_checked(&visible_track_ids);
                         } else {
                             state.selection.clear_checked();
                         }
                     }
+                    resp.context_menu(|ui| {
+                        render_ai_header_menu(ui, config, state, &mut outcome, None, None);
+                    });
                 });
                 header.col(|ui| {
                     render_ai_sort_header(
                         ui,
+                        config,
                         state,
+                        &mut outcome,
                         AiSortColumn::Track,
+                        None,
                         "Track (click to play / stop)",
                     );
                 });
                 header.col(|ui| {
-                    render_ai_sort_header(ui, state, AiSortColumn::Genre, "Genre");
+                    render_ai_sort_header(
+                        ui,
+                        config,
+                        state,
+                        &mut outcome,
+                        AiSortColumn::Genre,
+                        None,
+                        "Genre",
+                    );
                 });
                 header.col(|ui| {
-                    render_ai_sort_header(ui, state, AiSortColumn::Verdict, "Verdict");
+                    render_ai_sort_header(
+                        ui,
+                        config,
+                        state,
+                        &mut outcome,
+                        AiSortColumn::Verdict,
+                        None,
+                        "Verdict",
+                    );
                 });
                 header.col(|ui| {
-                    render_ai_sort_header(ui, state, AiSortColumn::AiScore, "AI Score");
+                    render_ai_sort_header(
+                        ui,
+                        config,
+                        state,
+                        &mut outcome,
+                        AiSortColumn::AiScore,
+                        None,
+                        "AI Score",
+                    );
                 });
                 header.col(|ui| {
-                    ui.strong("Evidence & Tag Hints");
+                    let resp = ui
+                        .add(egui::Label::new(RichText::new("Evidence & Tag Hints").strong()).sense(egui::Sense::click()));
+                    resp.context_menu(|ui| {
+                        render_ai_header_menu(ui, config, state, &mut outcome, None, None);
+                    });
                 });
+                for &mc in &visible_extra_cols {
+                    header.col(|ui| {
+                        render_ai_sort_header(
+                            ui,
+                            config,
+                            state,
+                            &mut outcome,
+                            AiSortColumn::Meta(mc),
+                            Some(mc),
+                            mc.label(),
+                        );
+                    });
+                }
                 header.col(|ui| {
-                    ui.strong("Actions");
+                    let resp = ui
+                        .add(egui::Label::new(RichText::new("Actions").strong()).sense(egui::Sense::click()));
+                    resp.context_menu(|ui| {
+                        render_ai_header_menu(ui, config, state, &mut outcome, None, None);
+                    });
                 });
             })
             .body(|body| {
@@ -1040,11 +1156,22 @@ pub fn render_ai_detect_tab(
                         .on_hover_text(&r.evidence);
                     });
 
+                    if !visible_extra_cols.is_empty() {
+                        let meta = TrackMetaView::from_ai(r);
+                        for &mc in &visible_extra_cols {
+                            row.col(|ui| {
+                                render_meta_cell(
+                                    ui, &meta, mc, in_place, None, row_font, sub_font,
+                                );
+                            });
+                        }
+                    }
+
                     row.col(|ui| {
                         let already_ai_folder = r.genre.eq_ignore_ascii_case("AI_GENERATED");
                         if in_place && r.status != TrackStatus::Dupe {
                             if ui
-                                .small_button("🏷 Tag [AI?]")
+                                .small_button("Tag [AI?]")
                                 .on_hover_text("Append [AI?] to embedded Comment tag in place")
                                 .clicked()
                             {
@@ -1089,7 +1216,10 @@ pub fn render_ai_detect_tab(
                             row_click_handled = true;
                         }
                         if let Some(parent) = Path::new(&r.file_path).parent() {
-                            if ui.small_button("📁").on_hover_text("Open folder").clicked() {
+                            if ui_icon_button(ui, UiIcon::OpenFolder, egui::Vec2::splat(20.0), text_muted())
+                                .on_hover_text("Open folder")
+                                .clicked()
+                            {
                                 open_in_explorer(parent);
                                 row_click_handled = true;
                             }
@@ -1127,7 +1257,7 @@ pub fn render_ai_detect_tab(
         adaptive_table_record_widths(
             ui,
             "ai_detect_adaptive_cols",
-            7,
+            col_mask,
             &col_specs,
             &actual_widths,
             reset_cols,
@@ -1247,6 +1377,15 @@ fn compare_ai_rows(
     col: AiSortColumn,
     asc: bool,
 ) -> Ordering {
+    if let AiSortColumn::Meta(mc) = col {
+        return compare_meta_column(
+            &TrackMetaView::from_ai(a),
+            &TrackMetaView::from_ai(b),
+            mc,
+            asc,
+        )
+        .then_with(|| b.track_id.cmp(&a.track_id));
+    }
     let ord = match col {
         AiSortColumn::Track => row_display_label(a)
             .to_lowercase()
@@ -1260,6 +1399,7 @@ fn compare_ai_rows(
             .cmp(&verdict_rank(b.verdict))
             .then_with(|| a.ai_probability.total_cmp(&b.ai_probability)),
         AiSortColumn::AiScore => a.ai_probability.total_cmp(&b.ai_probability),
+        AiSortColumn::Meta(_) => unreachable!(),
     };
     let ordered = if asc { ord } else { ord.reverse() };
     ordered.then_with(|| b.track_id.cmp(&a.track_id))
@@ -1267,16 +1407,19 @@ fn compare_ai_rows(
 
 fn render_ai_sort_header(
     ui: &mut Ui,
+    config: &mut AppConfig,
     state: &mut AiDetectViewState,
+    outcome: &mut AiDetectRenderOutcome,
     col: AiSortColumn,
+    clicked_meta: Option<TrackMetaColumn>,
     label: &str,
 ) {
     let active = state.sort_col == col;
     let arrow = if active {
         if state.sort_asc {
-            " ^"
+            " ▲"
         } else {
-            " v"
+            " ▼"
         }
     } else {
         ""
@@ -1289,21 +1432,28 @@ fn render_ai_sort_header(
         RichText::new(label).strong().color(text_primary())
     };
 
+    let tip = "Click to sort • Right-click for Sort & Columns";
     let lbl_resp = ui
         .add(egui::Label::new(text).sense(egui::Sense::click()))
-        .on_hover_text("Click to sort")
+        .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let mut toggle = lbl_resp.clicked();
+    lbl_resp.context_menu(|ui| {
+        render_ai_header_menu(ui, config, state, outcome, Some(col), clicked_meta);
+    });
 
     let rem = ui.available_size();
     if rem.x > 1.0 && rem.y > 1.0 {
         let fill_resp = ui
             .allocate_response(rem, egui::Sense::click())
-            .on_hover_text("Click to sort")
+            .on_hover_text(tip)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if fill_resp.clicked() {
             toggle = true;
         }
+        fill_resp.context_menu(|ui| {
+            render_ai_header_menu(ui, config, state, outcome, Some(col), clicked_meta);
+        });
     }
 
     if toggle {
@@ -1311,7 +1461,109 @@ fn render_ai_sort_header(
             state.sort_asc = !state.sort_asc;
         } else {
             state.sort_col = col;
-            state.sort_asc = matches!(col, AiSortColumn::Track | AiSortColumn::Genre);
+            state.sort_asc = col.default_asc();
+        }
+    }
+}
+
+fn render_ai_header_menu(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    state: &mut AiDetectViewState,
+    outcome: &mut AiDetectRenderOutcome,
+    clicked_sort: Option<AiSortColumn>,
+    clicked_meta: Option<TrackMetaColumn>,
+) {
+    if let Some(sc) = clicked_sort {
+        if ui.button("Sort Ascending").clicked() {
+            state.sort_col = sc;
+            state.sort_asc = true;
+            ui.close_menu();
+        }
+        if ui.button("Sort Descending").clicked() {
+            state.sort_col = sc;
+            state.sort_asc = false;
+            ui.close_menu();
+        }
+        ui.separator();
+    }
+
+    if let Some(mc) = clicked_meta {
+        if ui.button(format!("Hide \"{}\"", mc.label())).clicked() {
+            config.set_ai_extra_column_visible(mc.to_library_column(), false);
+            outcome.config_changed = true;
+            ui.close_menu();
+        }
+        ui.separator();
+    }
+
+    render_ai_columns_menu(ui, config, outcome);
+}
+
+fn render_ai_columns_menu(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    outcome: &mut AiDetectRenderOutcome,
+) {
+    ui.label(
+        RichText::new("Extra Metadata Columns")
+            .strong()
+            .size(11.5)
+            .color(text_muted()),
+    );
+    for &lc in EXTRA_METADATA_COLUMNS {
+        let mut visible = config.is_ai_extra_column_visible(lc);
+        if ui.checkbox(&mut visible, lc.label()).changed() {
+            config.set_ai_extra_column_visible(lc, visible);
+            outcome.config_changed = true;
+        }
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button("Show All").clicked() {
+            config.show_all_ai_extra_columns();
+            outcome.config_changed = true;
+        }
+        if ui.button("Default").clicked() {
+            config.reset_ai_extra_columns();
+            outcome.config_changed = true;
+            ui.close_menu();
+        }
+    });
+}
+
+fn render_ai_sort_menu(ui: &mut Ui, state: &mut AiDetectViewState) {
+    ui.label(
+        RichText::new("Sort AI Detector Tracks By")
+            .strong()
+            .size(11.5)
+            .color(text_muted()),
+    );
+    let mut items: Vec<AiSortColumn> = vec![
+        AiSortColumn::Track,
+        AiSortColumn::Genre,
+        AiSortColumn::Verdict,
+        AiSortColumn::AiScore,
+    ];
+    for &mc in TrackMetaColumn::ALL {
+        items.push(AiSortColumn::Meta(mc));
+    }
+    for col in items {
+        let active = state.sort_col == col;
+        let arrow = if active {
+            if state.sort_asc { " ▲" } else { " ▼" }
+        } else {
+            ""
+        };
+        let label = format!("{}{arrow}", col.label());
+        if ui.selectable_label(active, label).clicked() {
+            if active {
+                state.sort_asc = !state.sort_asc;
+            } else {
+                state.sort_col = col;
+                state.sort_asc = col.default_asc();
+            }
+            ui.close_menu();
         }
     }
 }
@@ -1349,9 +1601,9 @@ fn render_ai_row_context_menu(
     let is_playing = audio.current_track_id() == Some(r.track_id);
     if ui
         .button(if is_playing {
-            "⏹ Stop Preview"
+            "Stop Preview"
         } else {
-            "▶ Play Preview"
+            "Play Preview"
         })
         .clicked()
     {
@@ -1369,10 +1621,7 @@ fn render_ai_row_context_menu(
     }
 
     if ui
-        .button(
-            RichText::new(format!("🎧 Add to Set ({active_playlist_name}) (P)"))
-                .color(accent_emerald()),
-        )
+        .button(format!("Add to Set ({active_playlist_name}) (P)"))
         .clicked()
     {
         outcome.add_to_playlist_ids = target_ids.clone();
@@ -1380,7 +1629,7 @@ fn render_ai_row_context_menu(
     }
 
     if in_place {
-        if ui.button("🏷 Tag Comment [AI?]").clicked() {
+        if ui.button("Tag Comment [AI?]").clicked() {
             if let Some(playing_id) = audio.current_track_id() {
                 if target_ids.contains(&playing_id) {
                     audio.stop();
@@ -1396,7 +1645,7 @@ fn render_ai_row_context_menu(
         }
     } else if has_output_dir
         && !r.genre.eq_ignore_ascii_case("AI_GENERATED")
-        && ui.button("🤖 Move to AI_GENERATED").clicked()
+        && ui.button("Move to AI_GENERATED").clicked()
     {
         if let Some(playing_id) = audio.current_track_id() {
             if target_ids.contains(&playing_id) {
@@ -1411,10 +1660,7 @@ fn render_ai_row_context_menu(
         }
         ui.close_menu();
     }
-    if ui
-        .button(RichText::new("✓ Ignore (Not AI)").color(accent_emerald()))
-        .clicked()
-    {
+    if ui.button("Ignore (Not AI)").clicked() {
         engine.send(EngineCommand::IgnoreAiDetections {
             track_ids: target_ids.clone(),
         });
@@ -1425,20 +1671,17 @@ fn render_ai_row_context_menu(
     }
 
     if let Some(parent) = Path::new(&r.file_path).parent() {
-        if ui.button("📁 Show in Explorer").clicked() {
+        if ui.button("Show in Explorer").clicked() {
             open_in_explorer(parent);
             ui.close_menu();
         }
     }
-    if ui.button("📋 Copy File Path").clicked() {
+    if ui.button("Copy File Path").clicked() {
         ui.ctx().copy_text(r.file_path.clone());
         ui.close_menu();
     }
     ui.separator();
-    if ui
-        .button(RichText::new("🗑 Move to Recycle Bin").color(accent_amber()))
-        .clicked()
-    {
+    if ui.button("Move to Recycle Bin").clicked() {
         delete_ai_tracks(
             &target_ids,
             false,
@@ -1470,12 +1713,19 @@ mod tests {
             track_id: id,
             file_path: format!("C:\\Music\\{name}"),
             file_name: name.to_string(),
+            extension: "mp3".to_string(),
             artist: None,
             title: None,
+            album: None,
+            bpm: Some(128.0),
             duration_secs: Some(120.0),
+            comment: None,
+            musical_key: None,
             file_size: 1024,
             genre: genre.to_string(),
+            genre_source: "tag".to_string(),
             status: TrackStatus::Sorted,
+            processed_at: String::new(),
             ai_probability: prob,
             verdict,
             evidence: String::new(),
@@ -1503,5 +1753,47 @@ mod tests {
 
         list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::AiScore, true));
         assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![3, 2, 1]);
+    }
+
+    #[test]
+    fn compare_ai_rows_supports_all_library_metadata_columns() {
+        let mut a = row(1, "Alpha.mp3", "Techno", AiVerdict::LikelyAi, 0.9);
+        a.bpm = Some(138.0);
+        a.musical_key = Some("6A".to_string());
+        a.extension = "wav".to_string();
+        a.album = Some("Nightclub LP".to_string());
+        a.file_size = 40_000;
+        a.status = TrackStatus::Dupe;
+
+        let mut b = row(2, "Beta.mp3", "House", AiVerdict::Uncertain, 0.5);
+        b.bpm = Some(122.0);
+        b.musical_key = Some("10B".to_string());
+        b.extension = "mp3".to_string();
+        b.album = Some("Daybreak EP".to_string());
+        b.file_size = 8_000;
+        b.status = TrackStatus::Sorted;
+
+        let mut c = row(3, "Gamma.mp3", "Dub", AiVerdict::LikelyHuman, 0.1);
+        c.bpm = None;
+        c.musical_key = None;
+        c.extension = "flac".to_string();
+        c.album = None;
+        c.file_size = 80_000;
+        c.status = TrackStatus::Unknown;
+
+        let mut list = [&a, &c, &b];
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::Meta(TrackMetaColumn::Bpm), true));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![2, 1, 3]);
+
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::Meta(TrackMetaColumn::Album), true));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![2, 1, 3]);
+
+        list.sort_by(|x, y| compare_ai_rows(x, y, AiSortColumn::Meta(TrackMetaColumn::Size), false));
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![3, 1, 2]);
+
+        list.sort_by(|x, y| {
+            compare_ai_rows(x, y, AiSortColumn::Meta(TrackMetaColumn::Status), true)
+        });
+        assert_eq!(list.iter().map(|r| r.track_id).collect::<Vec<_>>(), vec![2, 3, 1]);
     }
 }

@@ -234,7 +234,14 @@ pub fn render_settings(
     };
 
     full_width_card(ui, |ui| {
-        toolbar_wrapped(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Settings")
+                    .size(16.0)
+                    .strong()
+                    .color(text_primary()),
+            );
+            ui.add_space(8.0);
             prominent_search_bar(
                 ui,
                 "settings_search",
@@ -247,37 +254,87 @@ pub fn render_settings(
             if is_searching {
                 status_pill(
                     ui,
-                    &format!("{} match(es) across all tabs", matched_ids.len()),
+                    &format!("{} match(es)", matched_ids.len()),
                     if matched_ids.is_empty() {
                         accent_amber()
                     } else {
                         accent_cyan()
                     },
                 );
-                if ui.small_button("✕ Clear Search").clicked() {
-                    state.search.clear();
-                }
-            }
-        });
-        ui.add_space(6.0);
-        toolbar_wrapped(ui, |ui| {
-            for &tab in SettingsTab::ALL {
-                let is_active = !is_searching && state.active_tab == tab;
-                if styled_tab_button(ui, is_active, tab.label(), text_primary()).clicked() {
-                    state.active_tab = tab;
+                if ui.small_button("Clear Search").clicked() {
                     state.search.clear();
                 }
             }
         });
     });
 
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
+    let avail_w = ui.available_width();
+    if avail_w >= 760.0 {
+        egui::SidePanel::left("settings_sidebar_nav")
+            .resizable(false)
+            .exact_width(188.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 2.0)))
+            .show_inside(ui, |ui| {
+                full_width_card(ui, |ui| {
+                    for &tab in SettingsTab::ALL {
+                        let is_active = !is_searching && state.active_tab == tab;
+                        let count = if is_searching {
+                            SETTINGS_SECTIONS
+                                .iter()
+                                .filter(|s| s.tab == tab && matched_ids.contains(&s.id))
+                                .count()
+                        } else {
+                            0
+                        };
+                        let lbl = if is_searching && count > 0 {
+                            format!("{} ({count})", tab.label())
+                        } else {
+                            tab.label().to_string()
+                        };
+                        if ui
+                            .add_sized(
+                                egui::vec2(ui.available_width(), 30.0),
+                                egui::SelectableLabel::new(
+                                    is_active,
+                                    RichText::new(lbl).size(13.0).color(if is_active {
+                                        accent_cyan()
+                                    } else {
+                                        text_primary()
+                                    }),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            state.active_tab = tab;
+                            state.search.clear();
+                        }
+                    }
+                });
+            });
+    } else {
+        full_width_card(ui, |ui| {
+            toolbar_wrapped(ui, |ui| {
+                for &tab in SettingsTab::ALL {
+                    let is_active = !is_searching && state.active_tab == tab;
+                    if styled_tab_button(ui, is_active, tab.label(), text_primary()).clicked() {
+                        state.active_tab = tab;
+                        state.search.clear();
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
+    let selected_tab = state.active_tab;
     let show_sec = |id: SettingsSectionId, tab: SettingsTab| -> bool {
         if is_searching {
             matched_ids.contains(&id)
         } else {
-            state.active_tab == tab
+            selected_tab == tab
         }
     };
     let section_tab_badge = |ui: &mut Ui, tab: SettingsTab| {

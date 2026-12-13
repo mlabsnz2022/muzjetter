@@ -1,10 +1,12 @@
+use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fs::File;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Context, Result};
 use rustfft::num_complex::Complex;
-use rustfft::FftPlanner;
+use rustfft::{Fft, FftPlanner};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -307,6 +309,18 @@ pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {
     Ok((resampled, duration_secs))
 }
 
+/// Decodes a representative core window of an audio track resampled to 16 kHz,
+/// avoiding full-file decoding on long DJ mixes while preserving the track body.
+pub fn decode_audio_window_to_mono_16khz(
+    path: &Path,
+    target_window_secs: f64,
+) -> Result<(Vec<f32>, f64)> {
+    let (mono_samples, src_sample_rate, duration_secs) =
+        decode_audio_core_window(path, target_window_secs)?;
+    let resampled = resample_mono(&mono_samples, src_sample_rate, TARGET_SAMPLE_RATE);
+    Ok((resampled, duration_secs))
+}
+
 pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     if src_rate == dst_rate || input.is_empty() {
         return input.to_vec();
@@ -342,6 +356,36 @@ pub fn resample_mono(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     out
 }
 
+struct EffNetDspCache {
+    window: Vec<f32>,
+    mel_fb: Vec<Vec<f32>>,
+    fft: Arc<dyn Fft<f32>>,
+}
+
+static EFFNET_DSP_CACHE: OnceLock<EffNetDspCache> = OnceLock::new();
+
+fn effnet_dsp_cache() -> &'static EffNetDspCache {
+    EFFNET_DSP_CACHE.get_or_init(|| {
+        let window = (0..FRAME_SIZE)
+            .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FRAME_SIZE as f32).cos()))
+            .collect();
+        let mel_fb = build_slaney_mel_filterbank(
+            TARGET_SAMPLE_RATE as f32,
+            FRAME_SIZE,
+            NUM_MEL_BANDS,
+            0.0,
+            8000.0,
+        );
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(FRAME_SIZE);
+        EffNetDspCache {
+            window,
+            mel_fb,
+            fft,
+        }
+    })
+}
+
 /// Computes Essentia-compatible log10 Slaney mel-spectrogram patches `[128 x 96]`
 /// matching `TensorflowInputMusiCNN` / `TensorflowPredictEffnetDiscogs`.
 /// For long tracks, selects up to `max_patches` evenly spaced patches from the middle 20%–80%.
@@ -350,21 +394,10 @@ pub fn extract_effnet_mel_patches(samples_16k: &[f32], max_patches: usize) -> Ve
         return Vec::new();
     }
 
-    // Periodic Hann window (size 512)
-    let window: Vec<f32> = (0..FRAME_SIZE)
-        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FRAME_SIZE as f32).cos()))
-        .collect();
-
-    let mel_fb = build_slaney_mel_filterbank(
-        TARGET_SAMPLE_RATE as f32,
-        FRAME_SIZE,
-        NUM_MEL_BANDS,
-        0.0,
-        8000.0,
-    );
-
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FRAME_SIZE);
+    let cache = effnet_dsp_cache();
+    let window = &cache.window;
+    let mel_fb = &cache.mel_fb;
+    let fft = &cache.fft;
     let n_bins = FRAME_SIZE / 2 + 1;
 
     // Frame the audio into 512-sample frames with 256-sample hop
@@ -376,6 +409,7 @@ pub fn extract_effnet_mel_patches(samples_16k: &[f32], max_patches: usize) -> Ve
 
     let mut mel_frames: Vec<[f32; NUM_MEL_BANDS]> = Vec::with_capacity(num_frames);
     let mut fft_buf = vec![Complex::new(0.0f32, 0.0f32); FRAME_SIZE];
+    let mut fft_scratch = vec![Complex::new(0.0f32, 0.0f32); fft.get_inplace_scratch_len()];
     let mut power = vec![0.0f32; n_bins];
 
     for f_idx in 0..num_frames {
@@ -384,7 +418,7 @@ pub fn extract_effnet_mel_patches(samples_16k: &[f32], max_patches: usize) -> Ve
             let s = samples_16k.get(start + i).copied().unwrap_or(0.0);
             fft_buf[i] = Complex::new(s * window[i], 0.0);
         }
-        fft.process(&mut fft_buf);
+        fft.process_with_scratch(&mut fft_buf, &mut fft_scratch);
 
         for (b, c) in fft_buf.iter().take(n_bins).enumerate() {
             power[b] = c.re * c.re + c.im * c.im;
@@ -510,13 +544,20 @@ fn build_slaney_mel_filterbank(
     bank
 }
 
-/// Resamples audio using Hann-windowed sinc interpolation matching
-/// `torchaudio.functional.resample(..., resampling_method="sinc_interp_hann", lowpass_filter_width=6, rolloff=0.99)`.
-pub fn sinc_resample_hann(input: &[f32], orig_freq: u32, new_freq: u32) -> Vec<f32> {
-    if input.is_empty() || orig_freq == 0 || new_freq == 0 || orig_freq == new_freq {
-        return input.to_vec();
-    }
+struct CachedSincKernels {
+    orig_r: usize,
+    new_r: usize,
+    width: usize,
+    filter_len: usize,
+    kernels: Vec<Vec<f64>>,
+    active_ranges: Vec<(usize, usize)>,
+}
 
+type SincKernelCacheMap = HashMap<(u32, u32), Arc<CachedSincKernels>>;
+
+static SINC_KERNEL_CACHE: OnceLock<Mutex<SincKernelCacheMap>> = OnceLock::new();
+
+fn build_sinc_kernels(orig_freq: u32, new_freq: u32) -> Arc<CachedSincKernels> {
     const LOWPASS_FILTER_WIDTH: f64 = 6.0;
     const ROLLOFF: f64 = 0.99;
 
@@ -540,7 +581,8 @@ pub fn sinc_resample_hann(input: &[f32], orig_freq: u32, new_freq: u32) -> Vec<f
 
         for k in 0..filter_len {
             let idx = (k as isize - width as isize) as f64 / orig_r as f64;
-            let t = ((phase_offset + idx) * base_freq).clamp(-LOWPASS_FILTER_WIDTH, LOWPASS_FILTER_WIDTH);
+            let t =
+                ((phase_offset + idx) * base_freq).clamp(-LOWPASS_FILTER_WIDTH, LOWPASS_FILTER_WIDTH);
             let win = (t * std::f64::consts::PI / LOWPASS_FILTER_WIDTH / 2.0).cos();
             let window = win * win;
             let t_pi = t * std::f64::consts::PI;
@@ -565,6 +607,44 @@ pub fn sinc_resample_hann(input: &[f32], orig_freq: u32, new_freq: u32) -> Vec<f
         kernels.push(row);
         active_ranges.push((first_nz, end_nz));
     }
+
+    Arc::new(CachedSincKernels {
+        orig_r,
+        new_r,
+        width,
+        filter_len,
+        kernels,
+        active_ranges,
+    })
+}
+
+fn get_sinc_kernels(orig_freq: u32, new_freq: u32) -> Arc<CachedSincKernels> {
+    let map = SINC_KERNEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = map.lock().unwrap().get(&(orig_freq, new_freq)).cloned() {
+        return existing;
+    }
+    let built = build_sinc_kernels(orig_freq, new_freq);
+    let mut guard = map.lock().unwrap();
+    guard
+        .entry((orig_freq, new_freq))
+        .or_insert(built)
+        .clone()
+}
+
+/// Resamples audio using Hann-windowed sinc interpolation matching
+/// `torchaudio.functional.resample(..., resampling_method="sinc_interp_hann", lowpass_filter_width=6, rolloff=0.99)`.
+pub fn sinc_resample_hann(input: &[f32], orig_freq: u32, new_freq: u32) -> Vec<f32> {
+    if input.is_empty() || orig_freq == 0 || new_freq == 0 || orig_freq == new_freq {
+        return input.to_vec();
+    }
+
+    let table = get_sinc_kernels(orig_freq, new_freq);
+    let orig_r = table.orig_r;
+    let new_r = table.new_r;
+    let width = table.width;
+    let filter_len = table.filter_len;
+    let kernels = &table.kernels;
+    let active_ranges = &table.active_ranges;
 
     let input_len = input.len();
     let padded_len = input_len + width + width + orig_r;
@@ -611,6 +691,24 @@ fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
     a.max(1)
 }
 
+struct FakeprintDspCache {
+    window: Vec<f32>,
+    fft: Arc<dyn Fft<f32>>,
+}
+
+static FAKEPRINT_DSP_CACHE: OnceLock<FakeprintDspCache> = OnceLock::new();
+
+fn fakeprint_dsp_cache() -> &'static FakeprintDspCache {
+    FAKEPRINT_DSP_CACHE.get_or_init(|| {
+        let window = (0..FAKEPRINT_FFT_SIZE)
+            .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FAKEPRINT_FFT_SIZE as f32).cos()))
+            .collect();
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(FAKEPRINT_FFT_SIZE);
+        FakeprintDspCache { window, fft }
+    })
+}
+
 /// Extracts ISMIR 2025 normalized spectral fakeprint features `[3585]` (1–8 kHz at 16 kHz / 8192 FFT)
 /// matching `lofcz/ai-music-detector` (`n_fft=8192`, `hull_area=10`, `min_db=-45`, `max_db=5`).
 pub fn extract_fakeprint_features(samples_16k: &[f32]) -> Result<FakeprintExtraction> {
@@ -621,13 +719,9 @@ pub fn extract_fakeprint_features(samples_16k: &[f32]) -> Result<FakeprintExtrac
         ));
     }
 
-    // Periodic Hann window matching `torch.hann_window(8192, periodic=True)`
-    let window: Vec<f32> = (0..FAKEPRINT_FFT_SIZE)
-        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / FAKEPRINT_FFT_SIZE as f32).cos()))
-        .collect();
-
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FAKEPRINT_FFT_SIZE);
+    let cache = fakeprint_dsp_cache();
+    let window = &cache.window;
+    let fft = &cache.fft;
 
     let pad = FAKEPRINT_FFT_SIZE / 2; // 4096 (PyTorch center=True, pad_mode='reflect')
     let padded_len = samples_16k.len() + 2 * pad;
@@ -636,6 +730,7 @@ pub fn extract_fakeprint_features(samples_16k: &[f32]) -> Result<FakeprintExtrac
 
     let mut mean_db = vec![0.0f64; num_bins];
     let mut fft_buf = vec![Complex::new(0.0f32, 0.0f32); FAKEPRINT_FFT_SIZE];
+    let mut fft_scratch = vec![Complex::new(0.0f32, 0.0f32); fft.get_inplace_scratch_len()];
 
     for frame in 0..num_frames {
         let start = frame * FAKEPRINT_HOP_SIZE;
@@ -643,7 +738,7 @@ pub fn extract_fakeprint_features(samples_16k: &[f32]) -> Result<FakeprintExtrac
             let s = reflect_sample(samples_16k, start + i, pad);
             fft_buf[i] = Complex::new(s * window[i], 0.0);
         }
-        fft.process(&mut fft_buf);
+        fft.process_with_scratch(&mut fft_buf, &mut fft_scratch);
 
         for (b, c) in fft_buf.iter().take(num_bins).enumerate() {
             let power = (c.re * c.re + c.im * c.im).clamp(1e-10, 1e6);

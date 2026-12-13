@@ -14,7 +14,7 @@ use crate::scanner::ZipKind;
 use crate::sonic_map::SonicMapBuildSummary;
 use crate::updater::{UpdateCheckOutcome, UpdateInfo};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TaskKind {
     Scanning,
     WaitingForDownloads,
@@ -170,6 +170,7 @@ pub enum EngineCommand {
     ScanNow { dry_run_override: Option<bool> },
     RescanDatabase,
     CancelCurrentPass,
+    CancelTask(TaskKind),
     UpdateConfig(AppConfig),
     SwitchLibrary {
         new_config: AppConfig,

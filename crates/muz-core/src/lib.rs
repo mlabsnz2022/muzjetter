@@ -29,6 +29,7 @@ pub use config::{
     AmbiguousZipPolicy, AppConfig, AppTheme, ButtonAccentPreset, DedupeMode,
     DuplicateGenreImportPolicy, GenreFamilyRule, LibraryColumn, LibraryMode, LibraryProfile,
     OutputSwitchBehavior, CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
+    EXTRA_METADATA_COLUMNS,
 };
 pub use db::{
     file_mtime_epoch, normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow,

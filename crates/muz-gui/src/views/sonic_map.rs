@@ -14,11 +14,11 @@ use crate::audio::{
     PlaybackSource,
 };
 use crate::theme::{
-    accent_amber, accent_cyan, accent_emerald, accent_orange, accent_pink, accent_purple,
-    accent_red, bg_elevated, bg_surface, border_subtle, compact_icon_toggle_button,
-    list_text_secondary_size, list_text_size, palette, prominent_search_bar, responsive_split_bar,
-    status_pill, text_muted, text_on_accent, text_on_primary_accent, text_primary, tint_surface,
-    toolbar_wrapped,
+    accent_amber, accent_cyan, accent_emerald, accent_orange, accent_purple,
+    accent_red, bg_elevated, bg_surface, border_subtle, compact_vector_toggle_button,
+    context_menu_frame, list_text_secondary_size, list_text_size, palette, prominent_search_bar,
+    responsive_split_bar, status_pill, text_muted, text_on_accent, text_on_primary_accent,
+    text_primary, tint_surface, toolbar_wrapped, UiIcon,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -152,6 +152,9 @@ pub struct SonicMapViewState {
     pub tag_editor: Option<TagEditorState>,
     pub toast: Option<(String, Instant)>,
     pub dot_drag_active: bool,
+    pub show_playlist_overlay: bool,
+    pub show_playlist_journey: bool,
+    pub playlist_only_filter: bool,
 }
 
 impl Default for SonicMapViewState {
@@ -184,6 +187,9 @@ impl Default for SonicMapViewState {
             tag_editor: None,
             toast: None,
             dot_drag_active: false,
+            show_playlist_overlay: true,
+            show_playlist_journey: true,
+            playlist_only_filter: false,
         }
     }
 }
@@ -449,6 +455,8 @@ pub fn render_sonic_map(
     library_genres: &[GenreCount],
     playlists: &[PlaylistSummary],
     active_playlist_name: &str,
+    active_playlist_track_ids: &[i64],
+    active_playlist_color: Color32,
     regene_model_installed: bool,
     playlist_panel_open: bool,
     is_building: bool,
@@ -547,13 +555,18 @@ pub fn render_sonic_map(
                         });
                     }
 
-                    if compact_icon_toggle_button(ui, playlist_panel_open, "🎧", accent_cyan())
-                        .on_hover_text(if playlist_panel_open {
-                            "Hide Set Builder"
-                        } else {
-                            "Open Set Builder"
-                        })
-                        .clicked()
+                    if compact_vector_toggle_button(
+                        ui,
+                        playlist_panel_open,
+                        UiIcon::Headphones,
+                        accent_cyan(),
+                    )
+                    .on_hover_text(if playlist_panel_open {
+                        "Hide Set Builder"
+                    } else {
+                        "Open Set Builder"
+                    })
+                    .clicked()
                     {
                         outcome.toggle_playlist_panel = true;
                     }
@@ -640,6 +653,31 @@ pub fn render_sonic_map(
                 }
                 if state.lens == MapLens::SonicGalaxy {
                     ui.checkbox(&mut state.show_genre_labels, "Genre Labels");
+                }
+                if !active_playlist_track_ids.is_empty() {
+                    ui.separator();
+                    let set_lbl = format!(
+                        "Set Overlay ({})",
+                        active_playlist_track_ids.len()
+                    );
+                    if ui
+                        .selectable_label(
+                            state.show_playlist_overlay,
+                            RichText::new(set_lbl).strong().color(active_playlist_color),
+                        )
+                        .on_hover_text(format!(
+                            "Highlight tracks from active set \"{active_playlist_name}\" on the map"
+                        ))
+                        .clicked()
+                    {
+                        state.show_playlist_overlay = !state.show_playlist_overlay;
+                    }
+                    if state.show_playlist_overlay {
+                        ui.checkbox(&mut state.show_playlist_journey, "Journey Lines")
+                            .on_hover_text("Draw directional lines 1 -> 2 -> 3 in playlist order");
+                        ui.checkbox(&mut state.playlist_only_filter, "Set Only")
+                            .on_hover_text("Dim tracks outside the active playlist");
+                    }
                 }
                 if ui.button("Reset View").clicked() {
                     state.zoom = 1.0;
@@ -1306,6 +1344,57 @@ pub fn render_sonic_map(
                         }
                     }
 
+                    // Active Playlist Journey Lines & Lookup
+                    let playlist_pos_map: HashMap<i64, usize> =
+                        if state.show_playlist_overlay && !active_playlist_track_ids.is_empty() {
+                            active_playlist_track_ids
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &tid)| (tid, i + 1))
+                                .collect()
+                        } else {
+                            HashMap::new()
+                        };
+
+                    if state.show_playlist_overlay
+                        && state.show_playlist_journey
+                        && active_playlist_track_ids.len() >= 2
+                    {
+                        let path_col = active_playlist_color.gamma_multiply(0.75);
+                        let mut prev_pos: Option<Pos2> = None;
+                        for &tid in active_playlist_track_ids {
+                            if let Some(&p_idx) = id_to_idx.get(&tid) {
+                                let curr_pos = screen_pts[p_idx];
+                                if let Some(p_prev) = prev_pos {
+                                    if rect.expand(40.0).contains(p_prev)
+                                        || rect.expand(40.0).contains(curr_pos)
+                                    {
+                                        painter.line_segment(
+                                            [p_prev, curr_pos],
+                                            Stroke::new(1.8_f32, path_col),
+                                        );
+                                        let dir = curr_pos - p_prev;
+                                        let len = dir.length();
+                                        if len > 24.0 {
+                                            let u = dir / len;
+                                            let perp = Vec2::new(-u.y, u.x);
+                                            let mid = p_prev + u * (len * 0.55);
+                                            let tip = mid + u * 4.5;
+                                            let w1 = mid - u * 2.5 + perp * 3.0;
+                                            let w2 = mid - u * 2.5 - perp * 3.0;
+                                            painter.add(egui::Shape::convex_polygon(
+                                                vec![tip, w1, w2],
+                                                path_col,
+                                                Stroke::NONE,
+                                            ));
+                                        }
+                                    }
+                                }
+                                prev_pos = Some(curr_pos);
+                            }
+                        }
+                    }
+
                     let playing_id = audio.current_track_id();
                     let lasso_set: HashSet<i64> =
                         state.lasso_selected_ids.iter().copied().collect();
@@ -1318,6 +1407,8 @@ pub fn render_sonic_map(
                     let pulse_t = ui.input(|i| i.time);
                     let pulse = ((pulse_t * 4.2).sin() * 0.5 + 0.5) as f32;
                     let mut any_search_hits = false;
+                    let set_only_active =
+                        state.show_playlist_overlay && state.playlist_only_filter && !playlist_pos_map.is_empty();
 
                     // Draw dots
                     for (idx, pt) in points.iter().enumerate() {
@@ -1351,10 +1442,14 @@ pub fn render_sonic_map(
                         let is_hovered = hovered_idx == Some(idx);
                         let is_lassoed = lasso_set.contains(&pt.track_id);
                         let is_neighbor = neighbor_set.contains(&idx);
+                        let set_order = playlist_pos_map.get(&pt.track_id).copied();
+                        let in_set = set_order.is_some();
 
                         let dimmed = !visible_pass
+                            || (set_only_active && !in_set && !is_focused && !is_playing)
                             || (has_search
                                 && !search_hit
+                                && !in_set
                                 && !is_focused
                                 && !is_playing
                                 && !is_lassoed);
@@ -1363,11 +1458,35 @@ pub fn render_sonic_map(
                         if dimmed {
                             col = col.gamma_multiply(0.22);
                             r *= 0.80;
+                        } else if in_set {
+                            r = (r * 1.32).max(4.4);
                         } else if is_neighbor {
                             r *= 1.25;
                         }
 
                         painter.circle_filled(sp, r, col);
+
+                        if let Some(order_num) = set_order {
+                            painter.circle_stroke(
+                                sp,
+                                r + 1.4,
+                                Stroke::new(1.5_f32, bg_surface()),
+                            );
+                            painter.circle_stroke(
+                                sp,
+                                r + 3.2,
+                                Stroke::new(2.2_f32, active_playlist_color),
+                            );
+                            if state.zoom >= 1.05 || playlist_pos_map.len() <= 25 || is_hovered {
+                                painter.text(
+                                    Pos2::new(sp.x + r + 4.5, sp.y - r - 2.0),
+                                    Align2::LEFT_BOTTOM,
+                                    format!("{order_num}"),
+                                    FontId::proportional(10.0),
+                                    active_playlist_color,
+                                );
+                            }
+                        }
 
                         if is_lassoed {
                             painter.circle_stroke(
@@ -2171,62 +2290,41 @@ fn render_sonic_context_menu(
         .fixed_pos(menu.pos)
         .constrain(true)
         .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(bg_surface())
-                .stroke(Stroke::new(1.5_f32, accent_cyan()))
-                .rounding(Rounding::same(8.0))
-                .inner_margin(Margin::same(10.0))
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::vec2(0.0, 6.0),
-                    blur: 14.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(150),
-                })
-                .show(ui, |ui| {
-                    ui.set_width(285.0);
-                    let header_lbl = if menu.target_ids.len() == 1 {
-                        truncate_label(&menu.primary_label, 34)
-                    } else {
-                        format!("{} lassoed tracks", menu.target_ids.len())
-                    };
-                    ui.label(
-                        RichText::new(header_lbl)
-                            .strong()
-                            .size(12.5)
-                            .color(accent_cyan()),
-                    );
-                    ui.add_space(4.0);
+            context_menu_frame().show(ui, |ui| {
+                ui.set_width(285.0);
+                let header_lbl = if menu.target_ids.len() == 1 {
+                    truncate_label(&menu.primary_label, 34)
+                } else {
+                    format!("{} lassoed tracks", menu.target_ids.len())
+                };
+                ui.label(RichText::new(header_lbl).strong().size(12.5).color(text_primary()));
+                ui.add_space(4.0);
 
-                    // --- Section 1: Playlists ---
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new(format!(
-                                "Add to Current Set ({active_playlist_name}) (P)"
-                            ))
-                            .strong()
-                            .color(accent_emerald()),
-                        )
-                        .clicked()
-                    {
-                        outcome.add_to_current_playlist_ids = menu.target_ids.clone();
-                        close_menu = true;
-                    }
+                // --- Section 1: Playlists ---
+                if ui
+                    .selectable_label(
+                        false,
+                        format!("Add to Current Set ({active_playlist_name}) (P)"),
+                    )
+                    .clicked()
+                {
+                    outcome.add_to_current_playlist_ids = menu.target_ids.clone();
+                    close_menu = true;
+                }
 
-                    let picker_arrow = if menu.playlist_picker_open { "v" } else { ">" };
-                    if ui
-                        .selectable_label(
-                            menu.playlist_picker_open,
-                            RichText::new(format!("{picker_arrow} Add to Any Playlist..."))
-                                .color(accent_cyan()),
-                        )
-                        .clicked()
-                    {
-                        menu.playlist_picker_open = !menu.playlist_picker_open;
-                        if menu.playlist_picker_open {
-                            menu.playlist_search_just_opened = true;
-                        }
+                let picker_arrow = if menu.playlist_picker_open { "v" } else { ">" };
+                if ui
+                    .selectable_label(
+                        menu.playlist_picker_open,
+                        format!("{picker_arrow} Add to Any Playlist..."),
+                    )
+                    .clicked()
+                {
+                    menu.playlist_picker_open = !menu.playlist_picker_open;
+                    if menu.playlist_picker_open {
+                        menu.playlist_search_just_opened = true;
                     }
+                }
 
                     if menu.playlist_picker_open {
                         egui::Frame::none()
@@ -2443,13 +2541,7 @@ fn render_sonic_context_menu(
                     ui.separator();
 
                     // --- Section 3: DJ & Tag Utilities ---
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new("Edit All Tags...").color(accent_cyan()),
-                        )
-                        .clicked()
-                    {
+                    if ui.selectable_label(false, "Edit All Tags...").clicked() {
                         outcome.edit_tags_track_ids = menu.target_ids.clone();
                         close_menu = true;
                     }
@@ -2486,11 +2578,7 @@ fn render_sonic_context_menu(
                     }
 
                     if ui
-                        .selectable_label(
-                            false,
-                            RichText::new("Lock Filter (+/- 4 BPM & Harmonic Key)")
-                                .color(accent_cyan()),
-                        )
+                        .selectable_label(false, "Lock Filter (+/- 4 BPM & Harmonic Key)")
                         .clicked()
                     {
                         state.focused_track_id = Some(menu.primary_track_id);
@@ -2531,13 +2619,7 @@ fn render_sonic_context_menu(
                     } else {
                         "Analyze Genre".to_string()
                     };
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new(analyze_genre_lbl).color(accent_purple()),
-                        )
-                        .clicked()
-                    {
+                    if ui.selectable_label(false, analyze_genre_lbl).clicked() {
                         outcome.analyze_genre_track_ids = menu.target_ids.clone();
                         close_menu = true;
                     }
@@ -2547,25 +2629,13 @@ fn render_sonic_context_menu(
                     } else {
                         "Analyze for AI".to_string()
                     };
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new(analyze_ai_lbl).color(accent_pink()),
-                        )
-                        .clicked()
-                    {
+                    if ui.selectable_label(false, analyze_ai_lbl).clicked() {
                         outcome.analyze_ai_track_ids = menu.target_ids.clone();
                         close_menu = true;
                     }
 
                     if in_place {
-                        if ui
-                            .selectable_label(
-                                false,
-                                RichText::new("Tag Comment [AI?]").color(accent_purple()),
-                            )
-                            .clicked()
-                        {
+                        if ui.selectable_label(false, "Tag Comment [AI?]").clicked() {
                             if let Some(playing_id) = audio.current_track_id() {
                                 if menu.target_ids.contains(&playing_id) {
                                     audio.stop();
@@ -2581,12 +2651,7 @@ fn render_sonic_context_menu(
                             close_menu = true;
                         }
                     } else if config.output_dir.is_some()
-                        && ui
-                            .selectable_label(
-                                false,
-                                RichText::new("Move to AI_GENERATED").color(accent_purple()),
-                            )
-                            .clicked()
+                        && ui.selectable_label(false, "Move to AI_GENERATED").clicked()
                     {
                         if let Some(playing_id) = audio.current_track_id() {
                             if menu.target_ids.contains(&playing_id) {
@@ -2606,13 +2671,7 @@ fn render_sonic_context_menu(
                     ui.separator();
 
                     // --- Section 5: Delete ---
-                    if ui
-                        .selectable_label(
-                            false,
-                            RichText::new("Move to Recycle Bin").color(accent_amber()),
-                        )
-                        .clicked()
-                    {
+                    if ui.selectable_label(false, "Move to Recycle Bin").clicked() {
                         if let Some(playing_id) = audio.current_track_id() {
                             if menu.target_ids.contains(&playing_id) {
                                 audio.stop();
