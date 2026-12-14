@@ -23,8 +23,14 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 
 ## Screenshots
 
+### DJ Tag-Only Mode (`Files Never Moved` & `Untagged` Triage)
+![MuzJetter DJ Tag-Only Mode](docs/screenshot-dj-tag-only.jpg)
+
 ### Dashboard (`MUSIC\` Genres, Separated Output Buckets & Activity Log)
 ![MuzJetter Dashboard](docs/screenshot-dashboard.jpg)
+
+### Editable Genre Families & Duplicate Folder Merge
+![MuzJetter Genre Families](docs/screenshot-genre-families.jpg)
 
 ### ZIP Cleanup & CRC32 Verification Queue
 ![MuzJetter ZIP Cleanup](docs/screenshot.jpg)
@@ -35,23 +41,35 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 ### Library View (`LIBRARY`, Inline Player, Genre Pills & DB Rescan)
 ![MuzJetter Library](docs/screenshot-library.jpg)
 
+### Multi-Field In-Place Tag Editor (`E`)
+![MuzJetter Edit Audio Tags Modal](docs/screenshot-edit-tags.jpg)
+
+### Pro DJ Set / Playlist Builder (`Tab`/`F6` Focus, Colors & Smart Flow)
+![MuzJetter Set Builder](docs/screenshot-set-builder.jpg)
+
+### Interactive Sonic Map (Galaxy, Sound Axes & Playlist `#1..#N` Overlay)
+![MuzJetter Sonic Map](docs/screenshot-sonic-map.jpg)
+
 ### Phase 2: Re-genre Lab (Local ONNX AI Genre Analysis)
 ![MuzJetter Re-genre Lab](docs/screenshot-regene.jpg)
+
+### Re-genre Quick-Assign Pills, `All Library Tracks` & Metadata Columns/Sort
+![MuzJetter Re-genre Power Tools](docs/screenshot-regene-power.jpg)
+
+### 50-Step Undo / Redo & Jumpable Action History (`Ctrl+Z` / `Ctrl+Y`)
+![MuzJetter Undo Redo History](docs/screenshot-undo-history.jpg)
 
 ### AI-Generated Music Detector (Local ONNX Fakeprint Analysis)
 ![MuzJetter AI Detector](docs/screenshot-ai-detector.jpg)
 
-### Planned Screenshots (Drop Files in `docs/` to Auto-Embed in Website & Manual)
-- `docs/screenshot-sonic-map.jpg` - Interactive **Sonic Map** (`Sonic Galaxy`, `Sound Axes`, Top 10 Sonic Neighbors, `BPM Lock` & **Active Playlist `#1..#N` Journey Overlay**)
-- `docs/screenshot-regene-power.jpg` - Re-genre Lab **Quick-Assign Pills**, `All Library Tracks` toggle + Genre dropdown, **Metadata Columns/Sort**, & live Apply progress bar
-- `docs/screenshot-undo-history.jpg` - **50-Step Undo / Redo** & jumpable `Action History` popover
-- `docs/screenshot-genre-families.jpg` - Dashboard **Editable Genre Families**, `Similar` duplicate detector & folder merge progress
-- `docs/screenshot-themes-icons.jpg` - **Colored Vector Icon Nav Bar & UI Icons**, **High-Contrast Playhead Scrubber**, **8 Color Themes** & custom button accent Settings
-- `docs/screenshot-dj-tag-only.jpg` - DJ Tag-Only mode top bar (`Files Never Moved`) + `Untagged` filter in `LIBRARY`
-- `docs/screenshot-edit-tags.jpg` - Multi-field `Edit Audio Tags (In-Place)` modal (`E`)
-- `docs/screenshot-set-builder.jpg` - **Pro DJ Set / Playlist Builder** (`Tracks` / colored `Playlists` overview, drag-reorder, custom swatches, Camelot/Smart Flow sorting & export options)
-- `docs/screenshot-guided-tour.jpg` - Live interactive Spotlight Tour & `Context Help (F1)` drawer
-- `docs/screenshot-settings.jpg` - **Left-Sidebar Searchable Settings**, Multi-Library Profiles, Audio Device selector & Genre Aliases
+### Colored Vector Icon Tabs, High-Contrast Playhead & 8 Color Themes
+![MuzJetter Themes and Vector Icons](docs/screenshot-themes-icons.jpg)
+
+### Left-Sidebar Searchable Settings & Multi-Library Profiles
+![MuzJetter Settings](docs/screenshot-settings.jpg)
+
+### Live Interactive Spotlight Tours & Context Help (`F1`)
+![MuzJetter Guided Tour and Help](docs/screenshot-guided-tour.jpg)
 
 ## Key Features
 
