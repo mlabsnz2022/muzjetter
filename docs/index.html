@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector</title>
-  <meta name="description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
+  <title>PREP: Music-First Crate Prep &amp; Library Organizer for Working DJs</title>
+  <meta name="description" content="Escape visually noisy DJ software. PREP organizes messy download folders, cleans duplicates, fixes genres by ear, reveals creative connections across your music, and exports ready-to-play crates for Rekordbox, Serato, and Traktor." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://mlabsnz2022.github.io/prep/" />
   <meta property="og:site_name" content="PREP" />
-  <meta property="og:title" content="PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
-  <meta property="og:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
+  <meta property="og:title" content="PREP: Music-First Crate Prep &amp; Library Organizer for Working DJs" />
+  <meta property="og:description" content="Escape visually noisy DJ software. Unpack chaotic downloads automatically, listen with your eyes closed, discover unexpected crate connections, and prep sets in peace." />
   <meta property="og:image" content="https://mlabsnz2022.github.io/prep/screenshot-dashboard.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
-  <meta name="twitter:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
+  <meta name="twitter:title" content="PREP: Music-First Crate Prep &amp; Library Organizer for Working DJs" />
+  <meta name="twitter:description" content="Escape visually noisy DJ software. Unpack chaotic downloads automatically, listen with your eyes closed, discover unexpected crate connections, and prep sets in peace." />
   <meta name="twitter:image" content="https://mlabsnz2022.github.io/prep/screenshot-dashboard.jpg" />
   <link rel="icon" type="image/png" href="prep-app-icon.png" />
   <style>
@@ -22,17 +22,16 @@
       --bg-surface: #181d27;
       --bg-elevated: #202735;
       --bg-deep: #0c0e13;
-      --border-subtle: #30394d;
+      --border-subtle: #2c3547;
       --text-primary: #ecf1f9;
-      --text-muted: #94a3b8;
+      --text-muted: #9aa8bd;
       --text-on-accent: #0c1017;
       --cyan: #22d3ee;
       --emerald: #34d399;
       --amber: #fbbf24;
-      --red: #f87171;
       --purple: #a78bfa;
-      --radius: 12px;
-      --max-w: 1140px;
+      --radius: 14px;
+      --max-w: 1120px;
     }
 
     * { box-sizing: border-box; }
@@ -41,11 +40,11 @@
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
       background:
-        radial-gradient(900px 420px at 15% -5%, rgba(34, 211, 238, 0.10), transparent 60%),
-        radial-gradient(800px 420px at 85% 5%, rgba(52, 211, 153, 0.08), transparent 60%),
+        radial-gradient(900px 440px at 18% -6%, rgba(34, 211, 238, 0.08), transparent 62%),
+        radial-gradient(760px 420px at 84% 4%, rgba(52, 211, 153, 0.06), transparent 60%),
         var(--bg-primary);
       color: var(--text-primary);
-      line-height: 1.6;
+      line-height: 1.62;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -57,7 +56,7 @@
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(17, 20, 27, 0.88);
+      background: rgba(17, 20, 27, 0.90);
       backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border-subtle);
     }
@@ -81,14 +80,14 @@
       letter-spacing: 0.01em;
     }
     .nav-brand img {
-      height: 28px;
+      height: 26px;
       width: auto;
       display: block;
     }
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 18px;
+      gap: 20px;
       flex-wrap: wrap;
       font-size: 0.92rem;
     }
@@ -113,8 +112,8 @@
       align-items: center;
       justify-content: center;
       gap: 8px;
-      padding: 10px 18px;
-      border-radius: 8px;
+      padding: 11px 18px;
+      border-radius: 9px;
       font-weight: 700;
       font-size: 0.94rem;
       border: 1px solid transparent;
@@ -126,13 +125,13 @@
     .btn-primary {
       background: var(--cyan);
       color: var(--text-on-accent);
-      box-shadow: 0 6px 24px rgba(34, 211, 238, 0.22);
+      box-shadow: 0 6px 24px rgba(34, 211, 238, 0.20);
     }
     .btn-primary:hover { background: #4be0f5; }
     .btn-emerald {
       background: var(--emerald);
       color: var(--text-on-accent);
-      box-shadow: 0 6px 24px rgba(52, 211, 153, 0.20);
+      box-shadow: 0 6px 24px rgba(52, 211, 153, 0.18);
     }
     .btn-emerald:hover { background: #52e0ad; }
     .btn-ghost {
@@ -153,60 +152,55 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 11px;
+      padding: 4px 12px;
       border-radius: 999px;
       font-size: 0.78rem;
       font-weight: 700;
       letter-spacing: 0.02em;
-      background: rgba(34, 211, 238, 0.12);
+      background: rgba(34, 211, 238, 0.10);
       color: var(--cyan);
-      border: 1px solid rgba(34, 211, 238, 0.30);
+      border: 1px solid rgba(34, 211, 238, 0.28);
     }
     .pill.emerald {
-      background: rgba(52, 211, 153, 0.12);
+      background: rgba(52, 211, 153, 0.10);
       color: var(--emerald);
-      border-color: rgba(52, 211, 153, 0.30);
+      border-color: rgba(52, 211, 153, 0.28);
     }
     .pill.amber {
-      background: rgba(251, 191, 36, 0.12);
+      background: rgba(251, 191, 36, 0.10);
       color: var(--amber);
-      border-color: rgba(251, 191, 36, 0.30);
-    }
-    .pill.red {
-      background: rgba(248, 113, 113, 0.12);
-      color: var(--red);
-      border-color: rgba(248, 113, 113, 0.30);
+      border-color: rgba(251, 191, 36, 0.28);
     }
     .pill.purple {
-      background: rgba(167, 139, 250, 0.12);
+      background: rgba(167, 139, 250, 0.10);
       color: var(--purple);
-      border-color: rgba(167, 139, 250, 0.30);
+      border-color: rgba(167, 139, 250, 0.28);
     }
 
     /* Hero */
     .hero {
-      padding: 58px 0 46px;
+      padding: 70px 0 44px;
       text-align: center;
     }
     .hero-logo {
-      width: min(440px, 86vw);
+      width: min(400px, 82vw);
       height: auto;
-      margin: 0 auto 22px;
+      margin: 0 auto 24px;
       display: block;
-      filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.55));
+      filter: drop-shadow(0 16px 34px rgba(0, 0, 0, 0.50));
     }
     .hero h1 {
-      margin: 14px auto 14px;
-      max-width: 820px;
-      font-size: clamp(1.85rem, 4vw, 2.85rem);
-      line-height: 1.15;
-      letter-spacing: -0.02em;
+      margin: 16px auto 16px;
+      max-width: 780px;
+      font-size: clamp(2rem, 4.2vw, 3rem);
+      line-height: 1.14;
+      letter-spacing: -0.025em;
     }
     .hero h1 .accent { color: var(--cyan); }
     .hero-sub {
-      max-width: 720px;
-      margin: 0 auto 28px;
-      font-size: 1.08rem;
+      max-width: 680px;
+      margin: 0 auto 30px;
+      font-size: 1.09rem;
       color: var(--text-muted);
     }
     .hero-actions {
@@ -215,7 +209,7 @@
       justify-content: center;
       gap: 12px;
       flex-wrap: wrap;
-      margin-bottom: 24px;
+      margin-bottom: 26px;
     }
     .trust-row {
       display: flex;
@@ -225,97 +219,102 @@
       flex-wrap: wrap;
     }
 
-    /* Safety Warning Banner */
-    .warning-banner {
-      margin: 6px 0 26px;
-      background:
-        linear-gradient(135deg, rgba(248, 113, 113, 0.11), rgba(251, 191, 36, 0.08)),
-        var(--bg-surface);
-      border: 1.5px solid rgba(251, 191, 36, 0.50);
-      border-radius: 14px;
-      padding: 20px 24px;
+    /* Two-Ways Booth Strip */
+    .workflow-strip {
+      margin: 10px 0 38px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 20px;
+    }
+    .workflow-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 24px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+      justify-content: space-between;
+      gap: 14px;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.22);
     }
-    .warning-banner h3 {
-      margin: 0;
-      font-size: 1.08rem;
-      color: var(--amber);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .warning-banner p {
-      margin: 0;
+    .workflow-card h3 {
+      margin: 4px 0 6px;
+      font-size: 1.16rem;
       color: var(--text-primary);
-      font-size: 0.94rem;
     }
-    .warning-banner .warn-note {
+    .workflow-card p {
+      margin: 0;
       color: var(--text-muted);
-      font-size: 0.88rem;
+      font-size: 0.95rem;
     }
+    .workflow-thumb {
+      margin-top: 4px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-deep);
+    }
+    .workflow-thumb img {
+      width: 100%;
+      height: auto;
+      display: block;
+      cursor: zoom-in;
+      transition: transform 0.2s ease;
+    }
+    .workflow-thumb img:hover { transform: scale(1.012); }
 
-    /* Feature Showcase Sections */
+    /* Story Chapters */
     .features-stack {
       display: flex;
       flex-direction: column;
-      gap: 34px;
-      padding: 20px 0 54px;
+      gap: 36px;
+      padding: 10px 0 46px;
     }
     .feature-card {
       background: var(--bg-surface);
       border: 1px solid var(--border-subtle);
-      border-radius: 16px;
-      padding: 28px;
+      border-radius: 18px;
+      padding: 30px;
       display: grid;
-      grid-template-columns: 1fr 1.25fr;
-      gap: 28px;
+      grid-template-columns: 0.95fr 1.25fr;
+      gap: 30px;
       align-items: center;
-      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.24);
     }
     .feature-card.reverse {
-      grid-template-columns: 1.25fr 1fr;
+      grid-template-columns: 1.25fr 0.95fr;
     }
     .feature-card.reverse .feature-copy { order: 2; }
     .feature-card.reverse .feature-media { order: 1; }
 
     .feature-copy h2 {
       margin: 12px 0 12px;
-      font-size: 1.52rem;
-      line-height: 1.25;
+      font-size: 1.56rem;
+      line-height: 1.24;
+      letter-spacing: -0.01em;
       color: var(--text-primary);
     }
     .feature-copy p {
       margin: 0 0 12px;
       color: var(--text-muted);
-      font-size: 0.98rem;
+      font-size: 0.99rem;
     }
+    .feature-copy p:last-child { margin-bottom: 0; }
     .feature-copy p strong { color: var(--text-primary); }
-    .feature-bullets {
-      list-style: none;
-      padding: 0;
-      margin: 10px 0 14px;
+
+    .feature-highlights {
       display: flex;
-      flex-direction: column;
+      flex-wrap: wrap;
       gap: 8px;
+      margin-top: 14px;
     }
-    .feature-bullets li {
+    .highlight-chip {
       background: var(--bg-elevated);
       border: 1px solid var(--border-subtle);
       border-radius: 8px;
-      padding: 9px 12px;
-      font-size: 0.94rem;
+      padding: 6px 11px;
+      font-size: 0.85rem;
       color: var(--text-primary);
-    }
-    .feature-bullets code, .feature-copy code {
-      background: var(--bg-deep);
-      color: var(--cyan);
-      padding: 2px 6px;
-      border-radius: 5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.86em;
     }
 
     .feature-media {
@@ -323,7 +322,6 @@
       border: 1px solid var(--border-subtle);
       border-radius: 12px;
       overflow: hidden;
-      position: relative;
     }
     .feature-media img {
       width: 100%;
@@ -337,7 +335,7 @@
       padding: 9px 12px;
       font-size: 0.8rem;
       color: var(--text-muted);
-      background: rgba(24, 29, 39, 0.9);
+      background: rgba(24, 29, 39, 0.92);
       border-top: 1px solid var(--border-subtle);
       display: flex;
       justify-content: space-between;
@@ -345,57 +343,86 @@
       gap: 8px;
     }
 
-    /* Styled awaiting-screenshot slot */
-    .media-placeholder {
-      min-height: 270px;
-      padding: 28px 22px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      gap: 10px;
-      background:
-        repeating-linear-gradient(
-          -45deg,
-          rgba(32, 39, 53, 0.45),
-          rgba(32, 39, 53, 0.45) 12px,
-          rgba(17, 20, 27, 0.55) 12px,
-          rgba(17, 20, 27, 0.55) 24px
-        );
-      border: 1.5px dashed rgba(34, 211, 238, 0.42);
-      border-radius: 10px;
-      margin: 10px;
+    /* Bento Grid */
+    .bento-section {
+      padding: 14px 0 46px;
     }
-    .media-placeholder .slot-title,
-    .media-placeholder .ph-title {
-      font-weight: 700;
-      color: var(--text-primary);
+    .section-header {
+      text-align: center;
+      max-width: 620px;
+      margin: 0 auto 28px;
+    }
+    .section-header h2 {
+      margin: 10px 0 8px;
+      font-size: clamp(1.5rem, 3vw, 2rem);
+      letter-spacing: -0.015em;
+    }
+    .section-header p {
+      margin: 0;
+      color: var(--text-muted);
       font-size: 0.98rem;
     }
-    .media-placeholder .slot-desc,
-    .media-placeholder .ph-desc {
-      max-width: 380px;
-      font-size: 0.86rem;
-      color: var(--text-muted);
+    .bento-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
     }
-    .media-placeholder code {
+    .bento-card {
       background: var(--bg-surface);
-      color: var(--amber);
-      padding: 3px 8px;
-      border-radius: 6px;
       border: 1px solid var(--border-subtle);
-      font-size: 0.82rem;
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.20);
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .bento-card:hover {
+      border-color: rgba(34, 211, 238, 0.45);
+      transform: translateY(-2px);
+    }
+    .bento-media {
+      background: var(--bg-deep);
+      border-bottom: 1px solid var(--border-subtle);
+      aspect-ratio: 16 / 10;
+      overflow: hidden;
+    }
+    .bento-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top left;
+      display: block;
+      cursor: zoom-in;
+      transition: transform 0.2s ease;
+    }
+    .bento-media img:hover { transform: scale(1.02); }
+    .bento-body {
+      padding: 16px 18px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .bento-body h3 {
+      margin: 0;
+      font-size: 1.04rem;
+      color: var(--text-primary);
+    }
+    .bento-body p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      line-height: 1.5;
     }
 
     /* Download / Closing CTA Section */
     .download-section {
-      padding: 16px 0 64px;
+      padding: 16px 0 68px;
     }
     .download-box {
       background:
-        radial-gradient(700px 320px at 90% 0%, rgba(34, 211, 238, 0.14), transparent 65%),
-        radial-gradient(600px 320px at 10% 100%, rgba(52, 211, 153, 0.11), transparent 65%),
+        radial-gradient(700px 320px at 90% 0%, rgba(34, 211, 238, 0.12), transparent 65%),
+        radial-gradient(600px 320px at 10% 100%, rgba(52, 211, 153, 0.10), transparent 65%),
         var(--bg-surface);
       border: 1px solid var(--border-subtle);
       border-radius: 18px;
@@ -452,7 +479,7 @@
       gap: 12px;
       flex-wrap: wrap;
       font-size: 0.84rem;
-      padding-top: 4px;
+      padding-top: 6px;
       border-top: 1px solid var(--border-subtle);
     }
 
@@ -494,7 +521,13 @@
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
     }
 
+    @media (max-width: 960px) {
+      .bento-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
     @media (max-width: 880px) {
+      .workflow-strip,
       .feature-card,
       .feature-card.reverse,
       .download-box {
@@ -503,6 +536,11 @@
       .feature-card.reverse .feature-copy { order: 1; }
       .feature-card.reverse .feature-media { order: 2; }
       .nav-links { display: none; }
+    }
+    @media (max-width: 620px) {
+      .bento-grid {
+        grid-template-columns: 1fr;
+      }
     }
   </style>
 </head>
@@ -515,17 +553,14 @@
         <span>PREP</span>
       </a>
       <div class="nav-links">
-        <a href="#dj-tag-only">DJ Tag-Only</a>
+        <a href="#listening">Listen</a>
+        <a href="#organize">Organize</a>
+        <a href="#regene">Fix Genres</a>
         <a href="#sonic-map">Sonic Map</a>
-        <a href="#library">Library &amp; Tags</a>
-        <a href="#regene-lab">Re-genre Lab</a>
-        <a href="#undo-redo">Undo &amp; History</a>
-        <a href="#ai-detector">AI Detector</a>
-        <a href="#themes">Themes &amp; Icons</a>
+        <a href="#sets">Build Sets</a>
         <a href="manual.html">Manual</a>
       </div>
       <div class="nav-cta">
-        <a class="btn btn-ghost btn-sm" href="PREP-User-Manual.pdf" download>📄 PDF Manual</a>
         <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/prep" target="_blank" rel="noopener">GitHub</a>
         <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v2.0.1</span></a>
       </div>
@@ -536,10 +571,10 @@
     <!-- Hero -->
     <section class="hero">
       <img class="hero-logo" src="prep-logo-white.png" alt="PREP Logo" />
-      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v2.0.1</span></span>
-      <h1>From chaotic <span class="accent">Downloads folder</span> to crate-ready DJ library.</h1>
+      <span class="pill emerald">Windows Desktop App • Latest: <span data-latest-tag>v2.0.1</span></span>
+      <h1>Hear the music again. <span class="accent">Organize everything</span> before the gig.</h1>
       <p class="hero-sub">
-        Escape the sensory overload of DJ software and return to what matters - the music. Organize chaotic <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> downloads into clean genre crates, refine genres with <strong>Re-genre Lab</strong>, spot AI tracks with <strong>AI Track Detection</strong>, build color-coded DJ crates with <code>Ctrl+1..0</code> hotkeys, or edit tags safely <strong>in place</strong> without moving a single file.
+        Modern DJ software fights for your eyes with bright waveforms and endless clutter. PREP clears the noise. Unpack chaotic download folders automatically, step through tracks with your eyes closed, discover unexpected crate connections, and bring clean, mix-ready music straight into Rekordbox, Serato, or Traktor.
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" id="hero-setup-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64-setup.exe">
@@ -548,382 +583,301 @@
         <a class="btn btn-ghost" id="hero-exe-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/prep.exe">
           ⚡ Standalone .exe
         </a>
-        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64.zip">
-          📦 Portable ZIP
-        </a>
         <a class="btn btn-ghost" href="manual.html">
-          📖 Online Manual
-        </a>
-        <a class="btn btn-ghost" href="PREP-User-Manual.pdf" download>
-          📄 PDF User Manual
+          📖 User Manual
         </a>
       </div>
       <div class="trust-row">
-        <span class="pill">MP3 • WAV • FLAC • AIFF • M4A</span>
-        <span class="pill emerald">🎧 DJ Tag-Only Mode (Zero Moves)</span>
-        <span class="pill amber">🪐 Interactive Sonic Map</span>
-        <span class="pill purple">Local ONNX Audio AI</span>
-        <span class="pill">↩ 50-Step Undo/Redo</span>
-        <span class="pill amber">8 Themes &amp; Vector Icons</span>
+        <span class="pill">🎧 Eyes-Closed Keyboard Flow</span>
+        <span class="pill emerald">🗂 Autopilot Download Sorting</span>
+        <span class="pill amber">🪐 Creative Sonic Discovery</span>
+        <span class="pill purple">🔒 Free, Private &amp; Offline</span>
       </div>
     </section>
 
-    <!-- DJ Safety & Mode Guide -->
-    <section class="warning-banner" aria-label="Choose your workflow safely">
-      <h3>⚠ PREP is NOT:</h3>
-      <p>
-        A replacement for <strong>Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music</strong>. It works cleanly alongside them in two isolated modes:
-      </p>
-      <p>
-        • <strong>🎧 Already have an indexed DJ library?</strong> Switch to <strong>DJ Tag-Only Mode</strong>. It indexes your existing folder read-only and updates Genre, Artist, Title, Album, BPM, Key &amp; Comment tags <strong>IN PLACE</strong> without ever moving files or stripping Serato <code>GEOB</code> / Traktor <code>PRIV</code> cues.
-      </p>
-      <p>
-        • <strong>🎵 Organizing incoming Downloads?</strong> Use <strong>Sort Downloads</strong> (moves loose tracks into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code>, or copies in <strong>Copy Mode</strong>). Built-in 4-layer guards detect DJ libraries automatically and offer a 1-click switch to DJ Tag-Only Mode.
-      </p>
-      <p class="warn-note">
-        Always keep backups of important libraries. Press <kbd>F1</kbd> or launch the built-in 60-second Spotlight Tour anytime inside the app.
-      </p>
+    <!-- Two Ways to Work -->
+    <section id="workflows" class="workflow-strip" aria-label="Built for your DJ workflow">
+      <div class="workflow-card">
+        <div>
+          <span class="pill">For Incoming Music</span>
+          <h3>Get messy downloads ready for your DJ software</h3>
+          <p>
+            Point PREP at your Downloads folder. New singles, promo bundles, and ZIP packs are unpacked quietly in the background, cleared of duplicates, properly tagged, and sorted into clean genre folders ready to import into Rekordbox, Serato, Traktor, Engine DJ, or VirtualDJ.
+          </p>
+        </div>
+        <div class="workflow-thumb">
+          <img src="screenshot-dashboard.jpg" alt="PREP Dashboard showing clean genre crates and organized buckets" data-lightbox="true" />
+        </div>
+      </div>
+
+      <div class="workflow-card">
+        <div>
+          <span class="pill emerald">For Existing DJ Libraries</span>
+          <h3>DJ Tag-Only Mode: never move a single file</h3>
+          <p>
+            Already have a carefully curated library in Rekordbox, Serato, Traktor, or Engine DJ? Turn on <strong>DJ Tag-Only Mode</strong>. Your tracks stay locked in their exact folders so zero cue points, beatgrids, or playlists break while you fix genres and tags in place.
+          </p>
+        </div>
+        <div class="workflow-thumb">
+          <img src="screenshot-dj-tag-only.jpg" alt="PREP DJ Tag-Only Mode keeping all files locked in place" data-lightbox="true" />
+        </div>
+      </div>
     </section>
 
-    <!-- Feature Stack -->
+    <!-- Five Core Stories -->
     <section class="features-stack">
 
-      <!-- 0. DJ Tag-Only Mode -->
-      <article id="dj-tag-only" class="feature-card reverse">
+      <!-- 1. Eyes-Closed Auditioning -->
+      <article id="listening" class="feature-card">
         <div class="feature-copy">
-          <span class="pill emerald">New • DJ Tag-Only Mode (Zero File Moves)</span>
-          <h2>Fix genres &amp; tags inside Rekordbox, Serato &amp; Traktor folders.</h2>
+          <span class="pill">🎧 Music First</span>
+          <h2>Close your eyes and actually hear the track.</h2>
           <p>
-            Select your existing DJ collection folder and click <strong>Scan Library</strong>. PREP reads true embedded tags across <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> without touching file locations.
+            Stop letting bright, hectic screens tell you whether a tune works. PREP gives you a calm, uncluttered space built around listening.
           </p>
-          <ul class="feature-bullets">
-            <li>• Skips <code>_Serato_</code>, <code>PIONEER</code>, and <code>Engine Library</code> system folders automatically</li>
-            <li>• Isolates missing genres under <code>Untagged</code> while keeping custom DJ genre names intact</li>
-            <li>• Preserves artwork, Serato <code>GEOB</code> cues &amp; Traktor <code>PRIV</code> frames; writes dual <code>ID3v2</code> + <code>RIFF</code> on WAV</li>
-          </ul>
+          <p>
+            Move track to track from the keyboard, jump straight to the groove, send keepers to your crate or trash duds with automatic next-track playback, and dial volume or scrub smoothly by mouse wheel without breaking focus.
+          </p>
+          <div class="feature-highlights">
+            <span class="highlight-chip">Instant keyboard auditioning</span>
+            <span class="highlight-chip">Jump straight to the drop</span>
+            <span class="highlight-chip">Smooth click-free seeking</span>
+          </div>
         </div>
         <div class="feature-media">
-          <img src="screenshot-dj-tag-only.jpg" alt="PREP DJ Tag-Only Mode with Files Never Moved shield and Untagged LIBRARY view" data-lightbox="true" />
+          <img src="screenshot-library.jpg" alt="PREP calm keyboard-first Library auditioning view" data-lightbox="true" />
           <div class="media-caption">
-            <span>Engine-locked zero-move mode for existing DJ libraries</span>
+            <span>Calm crate browsing, genre filters, and instant playback</span>
             <span>Click image to zoom</span>
           </div>
         </div>
       </article>
 
-      <!-- 1. Auto-Watch & Clean MUSIC\ Layout -->
-      <article id="auto-watch" class="feature-card">
+      <!-- 2. Deep Organization -->
+      <article id="organize" class="feature-card reverse">
         <div class="feature-copy">
-          <span class="pill">01 • Auto-Watch &amp; Clean MUSIC\ Layout</span>
-          <h2>Clean genre crates with utility folders separated.</h2>
+          <span class="pill emerald">🗂 Deep Organization</span>
+          <h2>Turn chaotic downloads into spotless crates for your DJ software.</h2>
           <p>
-            Incoming downloads organize into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code> while <code>SETS</code>, <code>DUPES</code>, <code>UNKNOWN</code>, <code>ERRORED</code>, <code>LOOPS</code>, <code>AI_GENERATED</code>, <code>SAMPLEPACKS</code>, and <code>APPS</code> stay neatly at top level (plus 1-click <strong>Tidy into MUSIC\</strong> for older folders &amp; <strong>Clear Log</strong>).
+            Between promo pools, Beatport ZIPs, loose tracks, and sample packs, getting new music gig-ready eats hours every week. PREP takes over the heavy lifting on autopilot.
           </p>
+          <p>
+            It watches your downloads, extracts archives cleanly, salvages tracks from damaged ZIPs without stalling, strips duplicate downloads automatically, and hands you properly tagged, sorted music ready for any deck.
+          </p>
+          <div class="feature-highlights">
+            <span class="highlight-chip">MP3, WAV, FLAC, AIFF &amp; M4A</span>
+            <span class="highlight-chip">Auto-watch background sorting</span>
+            <span class="highlight-chip">Duplicate &amp; corrupt-ZIP protection</span>
+          </div>
         </div>
         <div class="feature-media">
-          <img
-            src="screenshot-dashboard.jpg"
-            alt="PREP Dashboard: Output Buckets, Genre Folders (MUSIC) &amp; Activity Log"
-            data-lightbox="true"
-          />
+          <img src="screenshot-dupes-unknown.jpg" alt="PREP duplicate detection and untagged track cleanup" data-lightbox="true" />
           <div class="media-caption">
-            <span>Auto-Watch, Output Buckets, Family grouping &amp; Activity Log</span>
+            <span>Catch repeat promos and tidy missing genres fast</span>
             <span>Click image to zoom</span>
           </div>
         </div>
       </article>
 
-      <!-- 2. Smart ZIP Extraction & Broken ZIP Salvage -->
-      <article id="smart-zips" class="feature-card reverse">
+      <!-- 3. Re-genre Lab -->
+      <article id="regene" class="feature-card">
         <div class="feature-copy">
-          <span class="pill amber">02 • Smart ZIPs &amp; Broken Archive Salvage</span>
-          <h2>Producers &amp; DJs download more than just singles.</h2>
-          <p><strong>PREP inspects ZIPs automatically:</strong></p>
-          <ul class="feature-bullets">
-            <li>• Zipped Music Collections -&gt; Extracted, sanitized &amp; sorted into dynamic music genre folders and families.</li>
-            <li>• Salvage readable tracks from broken ZIPs &amp; move the archive to <code>ERRORED\</code> without stalling</li>
-            <li>• Sample packs -&gt; <code>SAMPLEPACKS\</code> &nbsp;|&nbsp; Installers/VSTs (<code>.exe</code> / <code>.vst3</code>) -&gt; <code>APPS\</code></li>
-          </ul>
-          <p>Nothing gets deleted until you confirm in <strong>ZIP Cleanup</strong>.</p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot.jpg" alt="PREP Verified ZIP Cleanup Queue" data-lightbox="true" />
-          <div class="media-caption">
-            <span>CRC32-verified extraction, partial salvage &amp; ZIP Cleanup queue</span>
-            <span>Click to zoom</span>
+          <span class="pill purple">🎛 Honest Genre Prep</span>
+          <h2>When a promo pool tags everything "Electronic", trust your ears.</h2>
+          <p>
+            Generic tags bury great records where you will never find them mid-set. PREP listens to your audio privately on your own computer and surfaces real subgenre suggestions while you listen.
+          </p>
+          <p>
+            Approve a match in one keystroke, swap it with your custom quick-assign genre pills, and let the next track start playing seamlessly.
+          </p>
+          <div class="feature-highlights">
+            <span class="highlight-chip">Runs 100% locally offline</span>
+            <span class="highlight-chip">One-tap custom genre pills</span>
+            <span class="highlight-chip">Auto-advances as you review</span>
           </div>
         </div>
-      </article>
-
-      <!-- 3. Zero Dupes & Bulk Assign -->
-      <article id="dedupe-unknown" class="feature-card">
-        <div class="feature-copy">
-          <span class="pill purple">03 • BLAKE3 Dedupe &amp; Untagged Queue</span>
-          <h2>Duplicate promos wasting SSD space?</h2>
-          <p>
-            Every incoming track (MP3, WAV, FLAC, AIFF, M4A) is checked with <strong>Size + BLAKE3 hash verification</strong> so dupes go straight to <code>DUPES</code> instead of cluttering your crates.
-          </p>
-          <p>
-            Untagged tracks queue cleanly under <code>UNKNOWN</code> / <code>Untagged</code> for <strong>1-click bulk genre assignment</strong> (<kbd>G</kbd>) that also writes tags directly into the files.
-          </p>
-        </div>
         <div class="feature-media">
-          <img
-            src="screenshot-dupes-unknown.jpg"
-            alt="PREP DUPES Tab: Duplicate Detection &amp; Bulk Actions"
-            data-lightbox="true"
-          />
+          <img src="screenshot-regene.jpg" alt="PREP Re-genre Lab genre suggestions by ear" data-lightbox="true" />
           <div class="media-caption">
-            <span>Size + BLAKE3 duplicate protection &amp; live genre autocomplete</span>
+            <span>Local genre suggestions paired with instant audio review</span>
             <span>Click image to zoom</span>
           </div>
         </div>
       </article>
 
-      <!-- 4. LIBRARY, Edit Tags (E) & Auditioning -->
-      <article id="library" class="feature-card reverse">
-        <div class="feature-copy">
-          <span class="pill emerald">04 • Crate Prep, Multi-Field Tag Editor &amp; Resilient Player</span>
-          <h2>Audition tracks fast &amp; edit all 7 audio tags in place (<kbd>E</kbd>).</h2>
-          <p>
-            High-contrast playhead scrubber with click-free seeking, panel-focused keyboard navigation (<kbd>Tab</kbd>/<kbd>F6</kbd>), continuous autoplay, auto-play next after <kbd>Del</kbd>, configurable needle-drop % (<kbd>Shift</kbd>+<kbd>0</kbd>–<kbd>9</kbd>), and virtual-clock recovery if your USB DAC disconnects mid-set. Sort/customize all 13 metadata columns and press <kbd>E</kbd> for single or bulk 7-tag editing without moving files.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-library.jpg" alt="PREP Library Tab with Bulk Controls, Hide LOOPS &amp; Rescan DB" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Sortable LIBRARY table, glitch-free audio player, Key/BPM columns &amp; DB Rescan</span>
-            <span>Click to zoom</span>
-          </div>
-        </div>
-      </article>
-
-      <!-- 4d. Editable Genre Families & Duplicate Folder Merge Placeholder -->
-      <article id="genre-families" class="feature-card">
-        <div class="feature-copy">
-          <span class="pill purple">05 • Editable Genre Families &amp; Duplicate Folder Merge</span>
-          <h2>Group virtual families &amp; merge punctuation twins in 1 click.</h2>
-          <p>
-            Organize genres into custom collapsible <strong>Families</strong> on Dashboard without changing folders on disk, catch near-identical genre folders with the <code>Similar</code> detector &amp; auto-merge on import, and merge duplicate folders in 1 click with live progress &amp; tag synchronization.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-genre-families.jpg" alt="PREP Editable Genre Families and Similar Genre Folder Merge" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Custom family rules, punctuation-twin merging &amp; live merge progress</span>
-            <span>Click to zoom</span>
-          </div>
-        </div>
-      </article>
-
-      <!-- 4b. Edit Tags Modal Placeholder -->
-      <article class="feature-card reverse">
-        <div class="feature-copy">
-          <span class="pill">06 • Single &amp; Bulk Edit Tags (E)</span>
-          <h2>Smart per-field bulk tagging with zero accidental overwrites.</h2>
-          <p>
-            In Bulk Edit mode, identical values across your selection pre-fill automatically and checkboxes control which fields write or clear. Untouched fields stay completely preserved per track.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-edit-tags.jpg" alt="PREP Multi-Field Edit Audio Tags In-Place Modal" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Genre, Artist, Title, Album, BPM, Key &amp; Comment editor</span>
-            <span>Click to zoom</span>
-          </div>
-        </div>
-      </article>
-
-      <!-- 4c. Set Builder Placeholder -->
-      <article id="set-builder" class="feature-card">
-        <div class="feature-copy">
-          <span class="pill emerald">07 • Pro DJ Set / Playlist Builder</span>
-          <h2>Organize mix crates fast with drag-reorder, playlist colors &amp; Smart Flow.</h2>
-          <p>
-            Drag tracks straight from Library, Sonic Map, Re-genre, or AI Detector into auto-saved SQLite playlists, drag rows or whole playlist boxes to reorder, press <kbd>Ctrl+1..0</kbd> to instant-send tracks or <kbd>Alt+1..0</kbd> to pick the active playlist, toggle multi-checkbox export, sort by Camelot <strong>Key</strong> or harmonic/BPM <strong>Smart Flow</strong>, switch focus with <kbd>Tab</kbd>/<kbd>F6</kbd>, scrub &amp; dial volume with <kbd>Ctrl</kbd>+Wheel, and export numbered folders + UTF-8 <code>.m3u8</code> playlists to <code>SETS\</code> or USB.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-set-builder.jpg" alt="PREP Pro DJ Set Builder Panel with Wrapped Titles, Vector Icons and Smart Flow" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Auto-saved sets, drag-reorder, custom swatches &amp; Smart Flow ordering</span>
-            <span>Click to zoom</span>
-          </div>
-        </div>
-      </article>
-
-      <!-- 5. Interactive Sonic Map Placeholder -->
+      <!-- 4. Sonic Map -->
       <article id="sonic-map" class="feature-card reverse">
         <div class="feature-copy">
-          <span class="pill amber">08 • Interactive Sonic Map &amp; Playlist Overlay</span>
-          <h2>Explore your library visually and trace your live set across the galaxy.</h2>
+          <span class="pill amber">🪐 Creative Discovery</span>
+          <h2>Step outside genre folders and let your music take you somewhere unexpected.</h2>
           <p>
-            Pure-Rust Elemental Audio DNA (Sub-Bass, Kick Punch, Energy, Air/Shimmer, Organic vs Electronic, BPM &amp; Camelot Key) fused optionally with Discogs-EffNet400 renders your collection in <strong>Sonic Galaxy</strong> or <strong>Sound Axes</strong> mode.
+            Rigid folders keep you mixing the same safe combinations. The Sonic Map lays your library out by how tracks actually feel: bass weight, groove energy, warmth, tempo, and harmonic key.
           </p>
-          <ul class="feature-bullets">
-            <li>• <strong>Active Playlist Overlay</strong>: colored halo rings, <code>#1..#N</code> sequence badges &amp; directional journey lines</li>
-            <li>• 4 perceptual color modes: <code>Sonic Energy</code>, <code>Genre</code>, <code>BPM Heatmap</code> &amp; <code>Key Match</code></li>
-            <li>• <code>Hover Audition</code>, <strong>Top 10 Sonic Neighbors</strong>, <code>BPM Lock</code>, <kbd>Shift</kbd>+Drag lasso &amp; full right-click actions</li>
-          </ul>
+          <p>
+            Hover to audition neighbors across genres you might never have thought to pair, find surprising harmonic bridges that lock together, and trace fresh creative journeys right across the map.
+          </p>
+          <div class="feature-highlights">
+            <span class="highlight-chip">Discover cross-genre pairings</span>
+            <span class="highlight-chip">Hover audition &amp; sonic neighbors</span>
+            <span class="highlight-chip">Trace live set journeys</span>
+          </div>
         </div>
         <div class="feature-media">
-          <img src="screenshot-sonic-map.jpg" alt="PREP Sonic Map Galaxy with Active Playlist Journey Overlay and Top 10 Neighbors" data-lightbox="true" />
+          <img src="screenshot-sonic-map.jpg" alt="PREP Sonic Map visual track discovery and set journey overlay" data-lightbox="true" />
           <div class="media-caption">
-            <span>Offline audio DNA visualization + live set trajectory</span>
-            <span>Click to zoom</span>
+            <span>Explore tracks by feel and follow unexpected musical paths</span>
+            <span>Click image to zoom</span>
           </div>
         </div>
       </article>
 
-      <!-- 6. Re-genre Lab -->
-      <article id="regene-lab" class="feature-card">
+      <!-- 5. Set Builder -->
+      <article id="sets" class="feature-card">
         <div class="feature-copy">
-          <span class="pill purple">09 • Re-genre Lab (Local Discogs-EffNet400 ONNX)</span>
-          <h2>Promo pool tagged everything as "Electronic" or "House"?</h2>
+          <span class="pill">⚡ Fast Set Prep</span>
+          <h2>Catch inspiration fast and export straight to USB.</h2>
           <p>
-            <strong>Re-genre Lab</strong> listens to your audio locally using multi-threaded Discogs-EffNet400 ONNX inference (~24% smaller release binary, parallel workers, batched inference, simultaneous AI Detector support), streams live confidence bars, sorts across all 13 metadata categories, and lets you Approve/Override/Keep (<kbd>Y</kbd>/<kbd>O</kbd>/<kbd>K</kbd>) with auto-next auditioning.
+            Heard an opener, peak-hour weapon, or leftfield curveball while auditing? Fire it straight into color-coded crates with quick number hotkeys (Ctrl+1 to 0) or drag tracks straight from anywhere in PREP.
           </p>
+          <p>
+            Shape smooth tempo and harmonic flow, rearrange tracks effortlessly, undo any accidental change, and export numbered folders with playlists ready for your decks.
+          </p>
+          <div class="feature-highlights">
+            <span class="highlight-chip">Always auto-saved crates</span>
+            <span class="highlight-chip">Smart BPM &amp; harmonic flow</span>
+            <span class="highlight-chip">One-click USB folder export</span>
+          </div>
         </div>
         <div class="feature-media">
-          <img src="screenshot-regene.jpg" alt="PREP Re-genre Lab Local Discogs-EffNet400 Proposals" data-lightbox="true" />
+          <img src="screenshot-set-builder.jpg" alt="PREP Set Builder color-coded crates and smart harmonic flow" data-lightbox="true" />
           <div class="media-caption">
-            <span>Pure-Rust Discogs-EffNet400 inference with human-in-the-loop review</span>
-            <span>Click to zoom</span>
+            <span>Color-coded playlists, flow cues, and fast set export</span>
+            <span>Click image to zoom</span>
           </div>
         </div>
       </article>
 
-      <!-- 6b. Re-genre Lab Power Tools Placeholder -->
-      <article id="regene-power" class="feature-card reverse">
-        <div class="feature-copy">
-          <span class="pill purple">10 • Quick-Assign Pills, All Library Tracks &amp; Live Apply Progress</span>
-          <h2>Browse every track, assign genres in 1 click &amp; track live progress.</h2>
-          <p>
-            Switch between proposal tabs and <strong>All Library Tracks</strong> with a <strong>Genre filter dropdown</strong>, toggle or sort all 13 Library metadata columns (<code>Sort</code> / <code>Columns</code>), pin custom <strong>Quick-Assign Pills</strong> to tag &amp; move tracks in 1 click, right-click <strong>Use Last Approved</strong>, and watch live Apply progress with independent task <strong>Cancel</strong>.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-regene-power.jpg" alt="PREP Re-genre Lab Quick-Assign Pills, All Library Tracks Filter and Metadata Columns" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Customizable Quick-Assign bar, All Library Tracks toggle &amp; live Apply progress</span>
-            <span>Click to zoom</span>
-          </div>
-        </div>
-      </article>
+    </section>
 
-      <!-- 7. Undo & Redo Action History Placeholder -->
-      <article id="undo-redo" class="feature-card">
-        <div class="feature-copy">
-          <span class="pill">11 • 50-Step Undo, Redo &amp; Action History (<kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd>)</span>
-          <h2>Move fast with a full safety net across files, tags &amp; Recycle Bin.</h2>
-          <p>
-            Every genre reclassification, folder merge, Quick-Assign pill click, multi-field tag edit, Re-genre decision/apply pass, AI Detector ignore/move, Recycle Bin deletion, and Set Builder playlist clear/edit/delete is tracked in a 50-step History popover—jump backward or forward cleanly, including direct NTFS <code>$Recycle.Bin</code> restoration.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-undo-history.jpg" alt="PREP 50-Step Undo, Redo and Jumpable Action History Popover" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Reversible file moves, embedded tags, proposals &amp; Recycle Bin deletes</span>
-            <span>Click to zoom</span>
-          </div>
-        </div>
-      </article>
+    <!-- Supporting Tools Bento Grid -->
+    <section class="bento-section" aria-label="More tools built for working DJs">
+      <div class="section-header">
+        <span class="pill">Everything Else Included</span>
+        <h2>Quietly powerful when you need more control.</h2>
+        <p>Click any screenshot to zoom in.</p>
+      </div>
 
-      <!-- 8. AI-Generated Music Detector -->
-      <article id="ai-detector" class="feature-card reverse">
-        <div class="feature-copy">
-          <span class="pill red">12 • Spectral Fakeprint Scanner + Set Builder</span>
-          <h2>Spot Suno &amp; Udio tracks locally &amp; ignore false positives.</h2>
-          <p>
-            Multi-core fakeprint scanning runs offline alongside Re-genre Lab. Clean 0% tracks stay hidden, <kbd>Ignore</kbd> clears false positives, <code>Sort</code>/<code>Columns</code> unlock all 13 metadata categories, and the integrated <strong>Set Builder</strong> curates/deletes with Auto-play Next.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-ai-detector.jpg" alt="PREP AI-Generated Music Detector Scan Results" data-lightbox="true" />
-          <div class="media-caption">
-            <span>ISMIR 2025 spectral deconvolution fakeprint ONNX detector + Set Builder</span>
-            <span>Click to zoom</span>
+      <div class="bento-grid">
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot.jpg" alt="PREP ZIP Cleanup queue" data-lightbox="true" />
           </div>
-        </div>
-      </article>
-
-      <!-- 9. Vector Icon Nav, 8 Color Themes & Custom Accent Placeholder -->
-      <article id="themes" class="feature-card">
-        <div class="feature-copy">
-          <span class="pill amber">13 • Colored Vector Icon Nav, 8 Color Themes &amp; Searchable Settings</span>
-          <h2>Crisp vector icons, high-contrast playhead &amp; left-sidebar Settings.</h2>
-          <p>
-            Navigate via colored vector icons with corner badges (<kbd>1</kbd>–<kbd>6</kbd>), enjoy crisp vector button icons, high-contrast scrubbers, and neutral context menus throughout, switch across <strong>8 WCAG-checked dark &amp; light themes</strong> in the new left-sidebar Settings view, and resize list text globally.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-themes-icons.jpg" alt="PREP Colored Vector Icon Bar, High-Contrast Playhead and 8 Color Themes" data-lightbox="true" />
-          <div class="media-caption">
-            <span>8 themes, custom button accent, vector UI icons &amp; high-contrast playhead</span>
-            <span>Click to zoom</span>
+          <div class="bento-body">
+            <h3>Clean ZIP Queue</h3>
+            <p>Unpacks music and sample packs safely, keeps apps separate, and clears old archives only after you confirm.</p>
           </div>
-        </div>
-      </article>
+        </article>
 
-      <!-- 9b. Left-Sidebar Settings & Multi-Library Profiles -->
-      <article class="feature-card reverse">
-        <div class="feature-copy">
-          <span class="pill emerald">14 • Left-Sidebar Settings &amp; Multi-Library Profiles</span>
-          <h2>Search every setting &amp; isolate Organizer vs DJ libraries cleanly.</h2>
-          <p>
-            Navigate Watch/Output folders, Auto-Watch timers, Audio Output device selection, Genre Families, and isolated SQLite <strong>Library Profiles</strong> using the clean left category sidebar &amp; instant cross-category search.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-settings.jpg" alt="PREP Left-Sidebar Searchable Settings and Multi-Library Profiles" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Left category rail, live search &amp; isolated library profiles</span>
-            <span>Click to zoom</span>
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-edit-tags.jpg" alt="PREP multi-field tag editor" data-lightbox="true" />
           </div>
-        </div>
-      </article>
-
-      <!-- 10. Guided Spotlight Tours & Context Help -->
-      <article class="feature-card">
-        <div class="feature-copy">
-          <span class="pill purple">15 • Live Onboarding Tours &amp; Context Help (F1)</span>
-          <h2>New to PREP? Take a 60-second interactive tour inside the app.</h2>
-          <p>
-            Built-in <strong>Downloads Organizer</strong> &amp; <strong>DJ Tag-Only</strong> spotlight tours highlight real buttons live on screen. Press <kbd>F1</kbd> anytime for context-aware tips, instant topic search, and direct PDF manual access.
-          </p>
-        </div>
-        <div class="feature-media">
-          <img src="screenshot-guided-tour.jpg" alt="PREP Live Interactive Spotlight Tour and F1 Context Help Drawer" data-lightbox="true" />
-          <div class="media-caption">
-            <span>Two tailored workflow tours + searchable in-app manual</span>
-            <span>Click to zoom</span>
+          <div class="bento-body">
+            <h3>Clean 7-Field Tagging</h3>
+            <p>Fix Genre, Artist, Title, Album, BPM, Key, and Comment on one track or a whole crate without overwriting untouched fields.</p>
           </div>
-        </div>
-      </article>
+        </article>
 
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-genre-families.jpg" alt="PREP Genre Families and similar folder merge" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>Tidy Genre Families</h3>
+            <p>Group subgenres neatly on screen and merge lookalike genre folders in a single click.</p>
+          </div>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-regene-power.jpg" alt="PREP Re-genre All Library Tracks and Quick-Assign bar" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>Whole-Library Genre Filtering</h3>
+            <p>Browse every track in your collection, sort across all columns, and tag on the fly with custom genre buttons.</p>
+          </div>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-ai-detector.jpg" alt="PREP AI-Generated Music Detector" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>Spot AI-Generated Tracks</h3>
+            <p>Catch synthetic Suno and Udio tracks locally before they slip unnoticed into your DJ sets.</p>
+          </div>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-undo-history.jpg" alt="PREP 50-step Undo and Redo action history" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>50-Step Safety Net</h3>
+            <p>Move quickly knowing you can undo genre changes, tag edits, playlist clears, and even Recycle Bin deletes.</p>
+          </div>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-themes-icons.jpg" alt="PREP 8 calm booth themes and vector icons" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>8 Calm Booth Themes</h3>
+            <p>Pick easy-on-the-eyes dark or light themes with subtle icons so bright screens never steal focus from the music.</p>
+          </div>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-settings.jpg" alt="PREP searchable Settings and Library Profiles" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>Isolated Library Profiles</h3>
+            <p>Keep separate workspaces for download sorting and existing DJ collections in clean, searchable settings.</p>
+          </div>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-media">
+            <img src="screenshot-guided-tour.jpg" alt="PREP interactive 60-second Guided Tour and F1 Help" data-lightbox="true" />
+          </div>
+          <div class="bento-body">
+            <h3>60-Second Guided Tour</h3>
+            <p>New to PREP? Press F1 anytime for a quick interactive walkthrough or open the searchable manual.</p>
+          </div>
+        </article>
+      </div>
     </section>
 
     <!-- Download Section -->
     <section id="download" class="download-section">
       <div class="download-box">
         <div>
-          <span class="pill emerald">Free &amp; Open Source (GPLv3) • Windows x64</span>
-          <h2>Single standalone Windows <code>.exe</code>, 100% pure Rust.</h2>
+          <span class="pill emerald">Free &amp; Open Source • Windows 10/11 (x64)</span>
+          <h2>Simple tools. Clean crates. Back to the music.</h2>
           <p>
-            No Python, no subscriptions, no cloud uploads. Your music stays on your machine.
+            No subscriptions, no cloud lock-in, and zero clutter. Just a fast, private prep booth that keeps your music ready for every gig.
           </p>
           <p>
-            <strong>Grab PREP <span data-latest-tag>v2.0.1</span> free!</strong> Feedback &amp; feature ideas welcome!
-          </p>
-          <p class="warn-note" style="font-size:0.86rem; color: var(--amber);">
-            ⚠ Use <strong>DJ Tag-Only Mode</strong> to edit existing Rekordbox/Serato/Traktor libraries safely without moving files, or <strong>Sort Downloads</strong> for incoming downloads.
+            <strong>Grab PREP <span data-latest-tag>v2.0.1</span> free</strong> and choose the download style that suits you best.
           </p>
           <div class="trust-row" style="justify-content:flex-start; margin-top:14px;">
-            <span class="pill">#DJ</span>
+            <span class="pill">#DJs</span>
             <span class="pill">#Rekordbox</span>
             <span class="pill">#Serato</span>
             <span class="pill">#Traktor</span>
-            <span class="pill">#FLAC</span>
+            <span class="pill">#EngineDJ</span>
           </div>
         </div>
 
@@ -933,7 +887,7 @@
             <span class="pill emerald" id="release-status">Latest Release</span>
           </div>
           <div class="release-meta" id="release-meta">
-            Windows 10/11 (x64) • Choose Windows Installer or Standalone Portable Binary
+            Windows 10/11 (x64) • Installer or Portable Standalone Binary
           </div>
           <div class="release-links">
             <a class="btn btn-primary" id="dl-setup-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64-setup.exe">
@@ -969,7 +923,7 @@
       <a href="https://github.com/mlabsnz2022/prep/blob/main/LICENSE" target="_blank" rel="noopener">License (GPLv3)</a>
       <a href="https://github.com/mlabsnz2022/prep/issues" target="_blank" rel="noopener">Feedback &amp; Feature Ideas</a>
     </div>
-    <div>🎧🔥 PREP - Built in pure Rust for working DJs &amp; music producers.</div>
+    <div>🎧 PREP - Built for working DJs who care about the music first.</div>
   </footer>
 
   <!-- Lightbox Modal -->
@@ -1033,7 +987,6 @@
             btn.textContent = "⚡ Download Standalone " + exeAsset.name + " (" + mb + " MB)";
           }
           if (zipAsset) {
-            document.getElementById("hero-zip-link").href = zipAsset.browser_download_url;
             const mb = (zipAsset.size / (1024 * 1024)).toFixed(1);
             const btn = document.getElementById("dl-zip-btn");
             btn.href = zipAsset.browser_download_url;
