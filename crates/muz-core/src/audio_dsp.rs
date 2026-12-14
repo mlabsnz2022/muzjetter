@@ -301,6 +301,98 @@ pub fn decode_audio_core_window(
     Ok((mid.to_vec(), sr, dur))
 }
 
+/// Decodes two separated core-body windows (`~25%` and `~58%` into the track) in a single
+/// format probe so fingerprinting inspects both tonal/harmonic body and drop/arrangement variation.
+pub fn decode_audio_dual_windows(
+    path: &Path,
+    target_each_secs: f64,
+) -> Result<(Vec<f32>, Vec<f32>, u32, f64)> {
+    let target_each_secs = target_each_secs.max(1.0);
+    let file = File::open(path)
+        .with_context(|| format!("Failed to open audio file {}", path.display()))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .with_context(|| format!("Unsupported or unreadable audio format: {}", path.display()))?;
+
+    let mut format = probed.format;
+    let track = format
+        .default_track()
+        .ok_or_else(|| anyhow!("No audio track found in {}", path.display()))?;
+    let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+    let src_sample_rate = codec_params
+        .sample_rate
+        .ok_or_else(|| anyhow!("Unknown sample rate in {}", path.display()))?;
+    let header_duration_secs = codec_params
+        .n_frames
+        .filter(|&n| n > 0)
+        .map(|n| n as f64 / src_sample_rate as f64);
+
+    if let Some(total_dur) = header_duration_secs.filter(|&d| d >= target_each_secs * 3.0) {
+        let s1 = (total_dur * 0.25).floor() as u64;
+        let s2 = (total_dur * 0.58).floor() as u64;
+        let cap = (target_each_secs * src_sample_rate as f64).ceil() as usize;
+        if format
+            .seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time: Time::new(s1, 0.0),
+                    track_id: Some(track_id),
+                },
+            )
+            .is_ok()
+        {
+            if let Ok(mut decoder) =
+                symphonia::default::get_codecs().make(&codec_params, &DecoderOptions::default())
+            {
+                decoder.reset();
+                let w1 = decode_mono_samples_loop(&mut format, &mut decoder, track_id, Some(cap));
+                if !w1.is_empty()
+                    && format
+                        .seek(
+                            SeekMode::Coarse,
+                            SeekTo::Time {
+                                time: Time::new(s2, 0.0),
+                                track_id: Some(track_id),
+                            },
+                        )
+                        .is_ok()
+                {
+                    decoder.reset();
+                    let w2 = decode_mono_samples_loop(&mut format, &mut decoder, track_id, Some(cap));
+                    if !w2.is_empty() {
+                        return Ok((w1, w2, src_sample_rate, total_dur));
+                    }
+                }
+            }
+        }
+    }
+
+    let seq_cap_secs = (target_each_secs * 3.5).max(75.0);
+    let (all_samples, sr, dur) = decode_audio_to_mono_native(path, Some(seq_cap_secs))?;
+    if all_samples.len() < 2048 {
+        return Err(anyhow!("Audio too short in {}", path.display()));
+    }
+    let q1 = all_samples.len() / 6;
+    let mid = all_samples.len() / 2;
+    let q3 = (all_samples.len() * 5) / 6;
+    let w1 = all_samples[q1..mid].to_vec();
+    let w2 = all_samples[mid..q3].to_vec();
+    Ok((w1, w2, sr, dur))
+}
+
 /// Decodes an MP3 or WAV file into mono `f32` samples resampled to 16 kHz,
 /// returning `(samples_16khz, duration_secs)`.
 pub fn decode_audio_to_mono_16khz(path: &Path) -> Result<(Vec<f32>, f64)> {

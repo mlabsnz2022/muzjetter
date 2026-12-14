@@ -1101,8 +1101,15 @@ pub fn render_settings(
             changed |= ui
                 .radio_value(
                     &mut config.dedupe_mode,
+                    DedupeMode::ExactAndAudioFingerprint,
+                    "Exact + Audio Fingerprint (Recommended: catches re-tagged & cross-format copies)",
+                )
+                .changed();
+            changed |= ui
+                .radio_value(
+                    &mut config.dedupe_mode,
                     DedupeMode::SizeAndBlake3,
-                    "Size + BLAKE3 Verified (Recommended: avoids false positives on identical-length WAVs)",
+                    "Size + BLAKE3 Verified (Exact identical files only)",
                 )
                 .changed();
             changed |= ui
@@ -1110,6 +1117,26 @@ pub fn render_settings(
                     &mut config.dedupe_mode,
                     DedupeMode::StrictSizeOnly,
                     "Strict Size-Only (any file with identical byte size goes to DUPES)",
+                )
+                .changed();
+
+            ui.add_space(4.0);
+            changed |= ui
+                .checkbox(
+                    &mut config.dedupe_protect_mix_variants,
+                    "Protect remixes & edits with different mix tags (e.g. Extended vs Radio Edit)",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut config.dedupe_require_name_match,
+                    "Require matching Artist/Title tokens for Audio Fingerprint duplicates (prevents unrelated lookalikes)",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut config.dedupe_prefer_higher_quality,
+                    "Prefer higher-quality format on import instead of burying lossless upgrades in DUPES\\",
                 )
                 .changed();
 

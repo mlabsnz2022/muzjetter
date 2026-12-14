@@ -8,11 +8,11 @@ use muz_core::{
     is_ai_detector_model_installed, is_model_installed, is_watch_dir_acknowledged,
     normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow, AiVerdict,
     AmbiguousZipRecord, AppConfig, AppTheme, ButtonAccentPreset, CatalogDb, DashboardStats,
-    DiskHealth, DiskStatus, EngineCommand, EngineEvent, EngineHandle, GenreCount, HistorySnapshot,
-    LibraryMode, OutputSwitchBehavior, PendingZipRecord, PlaylistSummary, ReGenreCounts,
-    ReGenreProposalRow, ReGenreScope, RiskLevel, SonicMapPoint, TaskKind, TaskProgress,
-    TrackFilter, TrackRecord, UpdateCheckOutcome, UpdateInfo, WatchFolderSafetyReport,
-    CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
+    DiskHealth, DiskStatus, DuplicateScanReport, EngineCommand, EngineEvent, EngineHandle,
+    GenreCount, HistorySnapshot, LibraryMode, OutputSwitchBehavior, PendingZipRecord,
+    PlaylistSummary, ReGenreCounts, ReGenreProposalRow, ReGenreScope, RiskLevel, SonicMapPoint,
+    TaskKind, TaskProgress, TrackFilter, TrackRecord, UndoEntry, UndoOp, UpdateCheckOutcome,
+    UpdateInfo, WatchFolderSafetyReport, CURRENT_DISCLAIMER_VERSION, CURRENT_TOUR_VERSION,
 };
 
 use crate::audio::{format_mm_ss, AudioPlayer, PlaybackSource};
@@ -20,9 +20,9 @@ use crate::theme::{
     accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, apply_theme,
     apply_ui_preferences, bg_elevated, bg_surface, border_subtle, format_bytes, full_width_card,
     is_set_builder_focused, palette, primary_nav_tab_icon_button, render_playhead_scrubber,
-    responsive_split_bar, set_set_builder_focused, status_pill, text_muted, text_on_accent,
-    text_on_primary_accent, text_primary, tint_surface, toolbar_wrapped, ui_icon_button,
-    NavTabIcon, UiIcon,
+    render_volume_knob, responsive_split_bar, restore_ctrl_wheel_zoom_flag, set_set_builder_focused,
+    status_pill, text_muted, text_on_accent, text_on_primary_accent, text_primary, tint_surface,
+    toolbar_wrapped, ui_icon_button, NavTabIcon, UiIcon,
 };
 use crate::views::ai_detect_tab::{render_ai_detect_tab, AiDetectViewState};
 use crate::views::dashboard::{
@@ -38,13 +38,16 @@ use crate::views::library::{
     TagEditorState,
 };
 use crate::views::playlist::{
-    playlist_display_color, render_playlist_panel, render_track_drag_ghost, PlaylistPanelOutcome,
-    PlaylistViewState,
+    append_tracks_to_playlist_with_undo, digit_slot_for_key, playlist_display_color,
+    render_playlist_panel, render_track_drag_ghost, PlaylistPanelOutcome, PlaylistViewState,
 };
+use crate::views::selection::MultiSelectState;
 use crate::views::regene_tab::{render_regene_tab, ReGenreViewState};
 use crate::views::settings::{render_settings, SettingsViewState};
 use crate::views::sonic_map::{render_sonic_map, SonicMapViewState};
-use crate::views::tasks::{render_active_tasks_drawer, task_kind_key};
+use crate::views::tasks::{
+    render_inline_tasks_strip, task_kind_key, INLINE_TASK_STRIP_HEIGHT,
+};
 use crate::views::zip_cleanup::{render_zip_cleanup, ZipCleanupState};
 
 const DUAL_RIGHT_PANEL_MIN_WIDTH: f32 = 1280.0;
@@ -98,6 +101,7 @@ pub struct MuzJetterApp {
     playlist_draft_tracks: Vec<TrackRecord>,
     sonic_map_points: Vec<SonicMapPoint>,
     sonic_map_coverage: (usize, usize),
+    duplicate_report: Option<DuplicateScanReport>,
     legacy_root_genre_count: usize,
     errored_zip_count: usize,
 
@@ -211,6 +215,7 @@ impl MuzJetterApp {
             playlist_draft_tracks: Vec::new(),
             sonic_map_points: Vec::new(),
             sonic_map_coverage: (0, 0),
+            duplicate_report: None,
             legacy_root_genre_count: 0,
             errored_zip_count: 0,
             activity_filter: String::new(),
@@ -500,6 +505,49 @@ impl MuzJetterApp {
                     need_refresh = true;
                 }
                 EngineEvent::CatalogChanged => {
+                    if self.active_tab == ActiveTab::Library
+                        && self.library_state.filter == TrackFilter::Dupe
+                        && !self
+                            .tasks
+                            .contains_key(&task_kind_key(TaskKind::ScanningDuplicates))
+                    {
+                        self.engine.send(EngineCommand::ScanLibraryDuplicates {
+                            compute_audio_fps: false,
+                        });
+                    } else {
+                        self.duplicate_report = None;
+                        self.library_state.dupe_auto_scanned = false;
+                    }
+                    need_refresh = true;
+                }
+                EngineEvent::DuplicateScanFinished(report) => {
+                    let verified = report.groups.iter().filter(|g| g.is_verified()).count();
+                    let review = report.groups.len().saturating_sub(verified);
+                    let checked = report.scanned_tracks;
+                    let fps = report.computed_audio_fps;
+                    self.last_summary_text = Some(if fps > 0 {
+                        format!(
+                            "Duplicate Scan: {verified} verified dupe(s), {review} possible match(es) across {checked} tracks ({fps} new audio fingerprints)"
+                        )
+                    } else {
+                        format!(
+                            "Duplicate Scan: {verified} verified dupe(s), {review} possible match(es) across {checked} tracks"
+                        )
+                    });
+                    self.duplicate_report = Some(report);
+                    need_refresh = true;
+                }
+                EngineEvent::DuplicateResolved(msg) => {
+                    self.last_summary_text = Some(msg);
+                    if self.duplicate_report.is_some()
+                        && !self
+                            .tasks
+                            .contains_key(&task_kind_key(TaskKind::ScanningDuplicates))
+                    {
+                        self.engine.send(EngineCommand::ScanLibraryDuplicates {
+                            compute_audio_fps: false,
+                        });
+                    }
                     need_refresh = true;
                 }
                 EngineEvent::DatabaseRescanFinished(summary) => {
@@ -620,6 +668,24 @@ impl MuzJetterApp {
                     }
                     need_refresh = true;
                 }
+                EngineEvent::BatchPlaylistExportFinished(summary) => {
+                    let msg = format!(
+                        "Exported {} playlist(s): {} track(s) -> {}",
+                        summary.playlists_exported,
+                        summary.exported_count,
+                        summary.dest_parent_dir.display()
+                    );
+                    self.last_summary_text = Some(msg.clone());
+                    self.playlist_state.last_exported_dir = Some(summary.dest_parent_dir);
+                    self.playlist_state.status_banner = Some(msg);
+                    self.playlist_state.overview_multi_select = false;
+                    self.playlist_state.overview_checked_ids.clear();
+                    self.playlist_state.overview_last_checked_id = None;
+                    if let Some(first_err) = summary.errors.first() {
+                        self.last_error = Some(first_err.clone());
+                    }
+                    need_refresh = true;
+                }
                 EngineEvent::TidyFoldersFinished(summary) => {
                     self.last_summary_text = Some(format!(
                         "Tidied {} genre folder(s) ({} file(s), {} DB record(s) updated) into MUSIC\\",
@@ -732,6 +798,20 @@ impl MuzJetterApp {
                     self.last_summary_text = Some(format!(
                         "{verb}: {label} ({applied} item(s){fail_str})"
                     ));
+                    if !is_redo {
+                        if let Some(restored_pid) = self.playlist_state.last_deleted_playlist_id {
+                            if let Ok(Some(snap)) = self.db.get_playlist_snapshot(restored_pid) {
+                                self.playlist_state.active_playlist_id = Some(restored_pid);
+                                self.playlist_state.active_name = snap.name.clone();
+                                self.playlist_state.name_edit_buf = snap.name;
+                                self.playlist_state.draft_track_ids = snap.track_ids;
+                                self.playlist_state.focused_overview_playlist_id =
+                                    Some(restored_pid);
+                                self.playlist_state.auto_loaded = true;
+                                self.playlist_state.last_deleted_playlist_id = None;
+                            }
+                        }
+                    }
                     need_refresh = true;
                 }
             }
@@ -1149,9 +1229,7 @@ impl MuzJetterApp {
         }
 
         if add_to_set {
-            let (added, _skipped) =
-                self.playlist_state
-                    .add_tracks_and_persist(&self.db, &self.playlists, &[track_id]);
+            let (added, _skipped) = self.add_tracks_to_active_set_with_undo(&[track_id]);
             let target_name = &self.playlist_state.active_name;
             let msg = if added > 0 {
                 format!("Added \"{display_name}\" -> \"{target_name}\"")
@@ -1163,7 +1241,7 @@ impl MuzJetterApp {
             self.refresh_playlists_only();
         }
         if let Some((pl_id, pl_name)) = add_to_playlist {
-            match self.db.append_tracks_to_playlist(pl_id, &[track_id]) {
+            match self.append_tracks_to_existing_playlist_with_undo(pl_id, &pl_name, &[track_id]) {
                 Ok((added, _)) => {
                     let msg = if added > 0 {
                         format!("Added \"{display_name}\" -> \"{pl_name}\"")
@@ -1181,7 +1259,7 @@ impl MuzJetterApp {
             }
         }
         if let Some(pl_name) = create_playlist_name {
-            match self.db.create_playlist(&pl_name, &[track_id]) {
+            match self.create_playlist_with_tracks_and_undo(&pl_name, &[track_id]) {
                 Ok(_) => {
                     self.last_summary_text = Some(format!(
                         "Created playlist \"{pl_name}\" with \"{display_name}\""
@@ -1263,7 +1341,7 @@ impl MuzJetterApp {
                 ui.add(btn)
             };
 
-            let icons_w = 88.0_f32;
+            let icons_w = 178.0_f32;
             let left_area_w = (ui.available_width() - icons_w).max(160.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
@@ -1670,7 +1748,20 @@ impl MuzJetterApp {
                         ui.separator();
                     }
                     if let Some(ref txt) = summary_opt {
-                        ui.label(RichText::new(txt).size(12.0).color(text_muted()));
+                        let sum_max_w = ui.available_width().max(60.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(sum_max_w, 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(txt).size(12.0).color(text_muted()),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(txt);
+                            },
+                        );
                     }
                     if let Some(ref ver) = update_badge_ver {
                         let upd_btn = egui::Button::new(
@@ -1695,6 +1786,9 @@ impl MuzJetterApp {
                     },
                 );
 
+                let cur_audio_vol = self.config.audio_volume;
+                let cur_audio_muted = self.audio.is_muted();
+                let mut vol_outcome = None;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     let settings_tip = if is_settings_tab {
                         "Close Settings and return to previous tab"
@@ -1715,7 +1809,21 @@ impl MuzJetterApp {
                         help_clicked = true;
                     }
                     help_rect = Some(h_resp.rect);
+                    ui.add_space(4.0);
+                    vol_outcome = Some(render_volume_knob(ui, cur_audio_vol, cur_audio_muted));
                 });
+                if let Some(v) = vol_outcome {
+                    if v.toggle_mute {
+                        self.audio.toggle_mute();
+                    }
+                    if v.volume_changed {
+                        self.config.audio_volume = v.volume;
+                        self.audio.set_volume(v.volume);
+                    }
+                    if v.drag_committed {
+                        config_changed = true;
+                    }
+                }
             });
 
             if let Some(rect) = help_rect {
@@ -2158,6 +2266,7 @@ impl MuzJetterApp {
 
         let mut next_tab = self.active_tab;
         let center_nav_tabs = self.config.center_nav_tabs;
+        let has_inline_tasks = !self.tasks.is_empty() || self.is_scanning;
         let render_buttons = |ui: &mut Ui, tab: &mut ActiveTab| {
             if primary_nav_tab_icon_button(
                 ui,
@@ -2236,12 +2345,47 @@ impl MuzJetterApp {
             .rounding(egui::Rounding::same(8.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(0.0));
+                ui.set_min_height(INLINE_TASK_STRIP_HEIGHT);
                 ui.spacing_mut().item_spacing = egui::vec2(11.0, 6.0);
 
-                if center_nav_tabs {
-                    let avail_w = ui.available_width();
-                    let nav_w_id = egui::Id::new("nav_tabs_single_row_w");
-                    let prev_w: Option<f32> = ui.data_mut(|d| d.get_temp(nav_w_id));
+                let avail_w = ui.available_width();
+                let nav_w_id = egui::Id::new("nav_tabs_single_row_w");
+                let prev_w: Option<f32> = ui.data_mut(|d| d.get_temp(nav_w_id));
+
+                if has_inline_tasks {
+                    // Single horizontal row: 6 tab icons + side-by-side task progress bars on the right
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(INLINE_TASK_STRIP_HEIGHT);
+                        ui.set_max_height(INLINE_TASK_STRIP_HEIGHT);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+
+                        let est_nav_w = prev_w.unwrap_or(if in_place { 274.0 } else { 331.0 });
+                        if center_nav_tabs {
+                            let desired_tasks_w = if self.tasks.is_empty() {
+                                180.0_f32
+                            } else {
+                                ((self.tasks.len() as f32) * 190.0 + 36.0).min(avail_w * 0.56)
+                            };
+                            let centered_pad = ((avail_w - est_nav_w) * 0.5).max(0.0);
+                            let max_pad_for_tasks =
+                                (avail_w - est_nav_w - desired_tasks_w - 16.0).max(0.0);
+                            let pad_left = centered_pad.min(max_pad_for_tasks);
+                            if pad_left > 0.0 {
+                                ui.add_space(pad_left);
+                            }
+                        }
+
+                        let inner = ui.horizontal(|ui| render_buttons(ui, &mut next_tab)).response;
+                        let measured_w = inner.rect.width();
+                        ui.data_mut(|d| d.insert_temp(nav_w_id, measured_w));
+
+                        if ui.available_width() >= 96.0 {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            render_inline_tasks_strip(ui, &self.tasks, self.is_scanning, &self.engine);
+                        }
+                    });
+                } else if center_nav_tabs {
                     let single_row = prev_w.is_none_or(|w| w <= avail_w - 2.0);
                     if single_row {
                         ui.horizontal(|ui| {
@@ -2970,6 +3114,8 @@ impl MuzJetterApp {
     ) {
         self.audio.stop();
         self.clear_view_selections();
+        self.duplicate_report = None;
+        self.library_state.dupe_auto_scanned = false;
         let profile = self
             .config
             .activate_profile_for_output_dir_with_mode(output_dir, mode);
@@ -3021,6 +3167,8 @@ impl MuzJetterApp {
     fn switch_to_profile(&mut self, profile_id: &str) {
         self.audio.stop();
         self.clear_view_selections();
+        self.duplicate_report = None;
+        self.library_state.dupe_auto_scanned = false;
         let Some(profile) = self.config.activate_profile_by_id(profile_id) else {
             return;
         };
@@ -3176,6 +3324,7 @@ impl MuzJetterApp {
 
 impl eframe::App for MuzJetterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        restore_ctrl_wheel_zoom_flag(ctx);
         let wanted_accent = (
             self.config.button_accent_preset,
             self.config.custom_button_accent_rgb,
@@ -3281,34 +3430,69 @@ impl eframe::App for MuzJetterApp {
                 self.active_tab = target_tab;
             }
 
-            let (undo_shortcut, redo_shortcut, toggle_split_focus) = ctx.input(|i| {
-                let ctrl = i.modifiers.ctrl || i.modifiers.command;
-                let undo = ctrl
-                    && !i.modifiers.alt
-                    && !i.modifiers.shift
-                    && i.key_pressed(egui::Key::Z);
-                let redo = ctrl
-                    && !i.modifiers.alt
-                    && (i.key_pressed(egui::Key::Y)
-                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
-                let no_mods = !i.modifiers.ctrl
-                    && !i.modifiers.command
-                    && !i.modifiers.alt
-                    && !i.modifiers.shift;
-                let cycle_focus = no_mods
-                    && (i.key_pressed(egui::Key::F6) || i.key_pressed(egui::Key::Tab))
-                    && self.config.playlist_panel_open
-                    && matches!(
-                        self.active_tab,
-                        ActiveTab::Library
-                            | ActiveTab::SonicMap
-                            | ActiveTab::ReGenre
-                            | ActiveTab::AiDetector
-                    );
-                (undo, redo, cycle_focus)
-            });
+            let (undo_shortcut, redo_shortcut, toggle_split_focus, ctrl_pl_slot, alt_pl_slot) =
+                ctx.input(|i| {
+                    let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                    let undo = ctrl
+                        && !i.modifiers.alt
+                        && !i.modifiers.shift
+                        && i.key_pressed(egui::Key::Z);
+                    let redo = ctrl
+                        && !i.modifiers.alt
+                        && (i.key_pressed(egui::Key::Y)
+                            || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
+                    let no_mods = !i.modifiers.ctrl
+                        && !i.modifiers.command
+                        && !i.modifiers.alt
+                        && !i.modifiers.shift;
+                    let cycle_focus = no_mods
+                        && (i.key_pressed(egui::Key::F6) || i.key_pressed(egui::Key::Tab))
+                        && self.config.playlist_panel_open
+                        && matches!(
+                            self.active_tab,
+                            ActiveTab::Library
+                                | ActiveTab::SonicMap
+                                | ActiveTab::ReGenre
+                                | ActiveTab::AiDetector
+                        );
+                    let mut ctrl_slot = None;
+                    let mut alt_slot = None;
+                    if !i.modifiers.shift {
+                        for key in [
+                            egui::Key::Num1,
+                            egui::Key::Num2,
+                            egui::Key::Num3,
+                            egui::Key::Num4,
+                            egui::Key::Num5,
+                            egui::Key::Num6,
+                            egui::Key::Num7,
+                            egui::Key::Num8,
+                            egui::Key::Num9,
+                            egui::Key::Num0,
+                        ] {
+                            if i.key_pressed(key) {
+                                if let Some(slot) = digit_slot_for_key(key) {
+                                    if ctrl && !i.modifiers.alt {
+                                        ctrl_slot = Some(slot);
+                                    } else if i.modifiers.alt && !ctrl {
+                                        alt_slot = Some(slot);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    (undo, redo, cycle_focus, ctrl_slot, alt_slot)
+                });
             if toggle_split_focus {
                 set_set_builder_focused(ctx, !is_set_builder_focused(ctx));
+            }
+            if let Some(slot) = alt_pl_slot {
+                self.select_playlist_slot(slot);
+            }
+            if let Some(slot) = ctrl_pl_slot {
+                let targets = self.resolve_quick_playlist_target_ids(ctx);
+                self.send_tracks_to_playlist_slot(slot, &targets);
             }
             if undo_shortcut && !self.history.undo_stack.is_empty() {
                 self.trigger_undo_steps(1);
@@ -3401,8 +3585,6 @@ impl eframe::App for MuzJetterApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.render_top_controls(ui);
             self.render_telemetry_strip(ui);
-            ui.add_space(4.0);
-            render_active_tasks_drawer(ui, &self.tasks, self.is_scanning, &self.engine);
             self.render_nav_tabs(ui);
 
             match self.active_tab {
@@ -3526,6 +3708,9 @@ impl eframe::App for MuzJetterApp {
                     let is_rescanning_db = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::RescanningDb));
+                    let is_scanning_duplicates = self
+                        .tasks
+                        .contains_key(&task_kind_key(TaskKind::ScanningDuplicates));
                     let is_exporting_playlist = self
                         .tasks
                         .contains_key(&task_kind_key(TaskKind::ExportingPlaylist));
@@ -3549,6 +3734,8 @@ impl eframe::App for MuzJetterApp {
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
+                                let last_undo_lbl =
+                                    self.history.undo_stack.last().map(|u| u.label.as_str());
                                 render_playlist_panel(
                                     ui,
                                     &mut self.config,
@@ -3556,6 +3743,7 @@ impl eframe::App for MuzJetterApp {
                                     &self.playlists,
                                     &self.playlist_draft_tracks,
                                     is_exporting_playlist,
+                                    last_undo_lbl,
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
@@ -3580,7 +3768,9 @@ impl eframe::App for MuzJetterApp {
                                     &self.tracks,
                                     &self.genres,
                                     &self.ai_badges,
+                                    self.duplicate_report.as_ref(),
                                     is_rescanning_db,
+                                    is_scanning_duplicates,
                                     &active_set_name,
                                     show_playlist_panel,
                                     &mut self.library_state,
@@ -3605,7 +3795,9 @@ impl eframe::App for MuzJetterApp {
                                 &self.tracks,
                                 &self.genres,
                                 &self.ai_badges,
+                                self.duplicate_report.as_ref(),
                                 is_rescanning_db,
+                                is_scanning_duplicates,
                                 &active_set_name,
                                 show_playlist_panel,
                                 &mut self.library_state,
@@ -3633,11 +3825,8 @@ impl eframe::App for MuzJetterApp {
                         }
                     }
                     if !outcome.add_to_playlist_ids.is_empty() {
-                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
-                            &self.db,
-                            &self.playlists,
-                            &outcome.add_to_playlist_ids,
-                        );
+                        let (added, skipped) =
+                            self.add_tracks_to_active_set_with_undo(&outcome.add_to_playlist_ids);
                         let msg = match (added, skipped) {
                             (0, _) => "Track(s) already in current set".to_string(),
                             (a, 0) => format!("Added {a} track(s) to set"),
@@ -3727,6 +3916,8 @@ impl eframe::App for MuzJetterApp {
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
+                                let last_undo_lbl =
+                                    self.history.undo_stack.last().map(|u| u.label.as_str());
                                 render_playlist_panel(
                                     ui,
                                     &mut self.config,
@@ -3734,6 +3925,7 @@ impl eframe::App for MuzJetterApp {
                                     &self.playlists,
                                     &self.playlist_draft_tracks,
                                     is_exporting_playlist,
+                                    last_undo_lbl,
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
@@ -3827,11 +4019,8 @@ impl eframe::App for MuzJetterApp {
                         } else {
                             None
                         };
-                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
-                            &self.db,
-                            &self.playlists,
-                            &outcome.add_to_current_playlist_ids,
-                        );
+                        let (added, skipped) = self
+                            .add_tracks_to_active_set_with_undo(&outcome.add_to_current_playlist_ids);
                         let target_name = &self.playlist_state.active_name;
                         let msg = match (added, skipped, single_name) {
                             (0, _, Some(name)) => format!("Already in \"{target_name}\": {name}"),
@@ -3851,7 +4040,7 @@ impl eframe::App for MuzJetterApp {
                         reload_playlists = true;
                     }
                     if let Some((pl_id, pl_name, ids)) = outcome.add_to_existing_playlist {
-                        match self.db.append_tracks_to_playlist(pl_id, &ids) {
+                        match self.append_tracks_to_existing_playlist_with_undo(pl_id, &pl_name, &ids) {
                             Ok((added, skipped)) => {
                                 let msg = match (added, skipped) {
                                     (0, _) => format!("Already in \"{pl_name}\""),
@@ -3871,7 +4060,7 @@ impl eframe::App for MuzJetterApp {
                         }
                     }
                     if let Some((pl_name, ids)) = outcome.create_playlist_with_tracks {
-                        match self.db.create_playlist(&pl_name, &ids) {
+                        match self.create_playlist_with_tracks_and_undo(&pl_name, &ids) {
                             Ok(_) => {
                                 self.sonic_map_state.show_toast(format!(
                                     "Created playlist \"{pl_name}\" ({} track(s))",
@@ -4054,6 +4243,8 @@ impl eframe::App for MuzJetterApp {
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
+                                let last_undo_lbl =
+                                    self.history.undo_stack.last().map(|u| u.label.as_str());
                                 render_playlist_panel(
                                     ui,
                                     &mut self.config,
@@ -4061,6 +4252,7 @@ impl eframe::App for MuzJetterApp {
                                     &self.playlists,
                                     &self.playlist_draft_tracks,
                                     is_exporting_playlist,
+                                    last_undo_lbl,
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
@@ -4170,11 +4362,8 @@ impl eframe::App for MuzJetterApp {
                         );
                     }
                     if !rg_outcome.add_to_playlist_ids.is_empty() {
-                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
-                            &self.db,
-                            &self.playlists,
-                            &rg_outcome.add_to_playlist_ids,
-                        );
+                        let (added, skipped) =
+                            self.add_tracks_to_active_set_with_undo(&rg_outcome.add_to_playlist_ids);
                         let target_name = &self.playlist_state.active_name;
                         let msg = match (added, skipped) {
                             (0, _) => format!("Track(s) already in \"{target_name}\""),
@@ -4193,7 +4382,7 @@ impl eframe::App for MuzJetterApp {
                         reload_playlists = true;
                     }
                     if let Some((pl_id, pl_name, ids)) = rg_outcome.add_to_existing_playlist {
-                        match self.db.append_tracks_to_playlist(pl_id, &ids) {
+                        match self.append_tracks_to_existing_playlist_with_undo(pl_id, &pl_name, &ids) {
                             Ok((added, skipped)) => {
                                 let msg = match (added, skipped) {
                                     (0, _) => format!("Already in \"{pl_name}\""),
@@ -4213,7 +4402,7 @@ impl eframe::App for MuzJetterApp {
                         }
                     }
                     if let Some((pl_name, ids)) = rg_outcome.create_playlist_with_tracks {
-                        match self.db.create_playlist(&pl_name, &ids) {
+                        match self.create_playlist_with_tracks_and_undo(&pl_name, &ids) {
                             Ok(_) => {
                                 self.last_summary_text = Some(format!(
                                     "Created playlist \"{pl_name}\" ({} track(s))",
@@ -4274,6 +4463,8 @@ impl eframe::App for MuzJetterApp {
                             .min_width(min_w)
                             .max_width(max_w)
                             .show_inside(ui, |ui| {
+                                let last_undo_lbl =
+                                    self.history.undo_stack.last().map(|u| u.label.as_str());
                                 render_playlist_panel(
                                     ui,
                                     &mut self.config,
@@ -4281,6 +4472,7 @@ impl eframe::App for MuzJetterApp {
                                     &self.playlists,
                                     &self.playlist_draft_tracks,
                                     is_exporting_playlist,
+                                    last_undo_lbl,
                                     &mut self.playlist_state,
                                     &mut self.audio,
                                     &self.engine,
@@ -4364,11 +4556,8 @@ impl eframe::App for MuzJetterApp {
                         }
                     }
                     if !ai_outcome.add_to_playlist_ids.is_empty() {
-                        let (added, skipped) = self.playlist_state.add_tracks_and_persist(
-                            &self.db,
-                            &self.playlists,
-                            &ai_outcome.add_to_playlist_ids,
-                        );
+                        let (added, skipped) =
+                            self.add_tracks_to_active_set_with_undo(&ai_outcome.add_to_playlist_ids);
                         let msg = match (added, skipped) {
                             (0, _) => "Track(s) already in current set".to_string(),
                             (a, 0) => format!("Added {a} track(s) to set"),
@@ -4802,6 +4991,14 @@ impl MuzJetterApp {
             set_set_builder_focused(ctx, false);
             self.active_tab = ActiveTab::SonicMap;
         }
+        if !out.pending_undo_entries.is_empty() {
+            for entry in out.pending_undo_entries {
+                self.engine.send(EngineCommand::RecordUndoEntry(entry));
+            }
+        }
+        if out.trigger_undo && !self.history.undo_stack.is_empty() {
+            self.trigger_undo_steps(1);
+        }
         if !out.edit_tags_track_ids.is_empty() {
             let mut list = Vec::new();
             for &id in &out.edit_tags_track_ids {
@@ -4821,6 +5018,262 @@ impl MuzJetterApp {
                 open_tag_editor(&mut self.now_playing_tag_editor, &list, &out.edit_tags_track_ids);
             }
         }
+    }
+
+    fn resolve_quick_playlist_target_ids(&self, ctx: &egui::Context) -> Vec<i64> {
+        let playing_id = self.audio.current_track_id();
+        if self.config.playlist_panel_open && is_set_builder_focused(ctx) {
+            if !self.config.set_builder_show_playlists {
+                return resolve_selection_or_playing(
+                    &self.playlist_state.draft_track_ids,
+                    &self.playlist_state.selection,
+                    playing_id,
+                );
+            }
+            return playing_id.into_iter().collect();
+        }
+        match self.active_tab {
+            ActiveTab::Library => resolve_selection_or_playing(
+                &self.library_state.last_visible_ids,
+                &self.library_state.selection,
+                playing_id,
+            ),
+            ActiveTab::ReGenre => resolve_selection_or_playing(
+                &self.regene_state.last_visible_ids,
+                &self.regene_state.selection,
+                playing_id,
+            ),
+            ActiveTab::AiDetector => resolve_selection_or_playing(
+                &self.ai_state.last_visible_ids,
+                &self.ai_state.selection,
+                playing_id,
+            ),
+            ActiveTab::SonicMap => {
+                if !self.sonic_map_state.lasso_selected_ids.is_empty() {
+                    self.sonic_map_state.lasso_selected_ids.clone()
+                } else if let Some(fid) = self.sonic_map_state.focused_track_id {
+                    vec![fid]
+                } else {
+                    playing_id.into_iter().collect()
+                }
+            }
+            _ => playing_id.into_iter().collect(),
+        }
+    }
+
+    fn add_tracks_to_active_set_with_undo(&mut self, ids: &[i64]) -> (usize, usize) {
+        let was_uncreated = self.playlist_state.active_playlist_id.is_none();
+        let before = self.playlist_state.draft_track_ids.clone();
+        let (added, skipped) =
+            self.playlist_state
+                .add_tracks_and_persist(&self.db, &self.playlists, ids);
+        if added > 0 {
+            if let Some(pid) = self.playlist_state.active_playlist_id {
+                if was_uncreated {
+                    if let Ok(Some(snap)) = self.db.get_playlist_snapshot(pid) {
+                        self.engine.send(EngineCommand::RecordUndoEntry(UndoEntry::new(
+                            format!(
+                                "Create playlist \"{}\" ({added} track(s))",
+                                self.playlist_state.active_name
+                            ),
+                            vec![UndoOp::PlaylistLifecycle {
+                                snapshot: snap,
+                                existed_before: false,
+                            }],
+                        )));
+                    }
+                } else if before != self.playlist_state.draft_track_ids {
+                    self.engine.send(EngineCommand::RecordUndoEntry(UndoEntry::new(
+                        format!(
+                            "Add {added} track(s) -> \"{}\"",
+                            self.playlist_state.active_name
+                        ),
+                        vec![UndoOp::PlaylistItemsChange {
+                            playlist_id: pid,
+                            before_track_ids: before,
+                            after_track_ids: self.playlist_state.draft_track_ids.clone(),
+                        }],
+                    )));
+                }
+            }
+        }
+        (added, skipped)
+    }
+
+    fn append_tracks_to_existing_playlist_with_undo(
+        &self,
+        pl_id: i64,
+        pl_name: &str,
+        ids: &[i64],
+    ) -> Result<(usize, usize), String> {
+        let ((added, skipped), entry_opt) = append_tracks_to_playlist_with_undo(
+            &self.db,
+            pl_id,
+            format!("Add {} track(s) -> \"{pl_name}\"", ids.len()),
+            ids,
+        )?;
+        if let Some(entry) = entry_opt {
+            self.engine.send(EngineCommand::RecordUndoEntry(entry));
+        }
+        Ok((added, skipped))
+    }
+
+    fn create_playlist_with_tracks_and_undo(
+        &self,
+        pl_name: &str,
+        ids: &[i64],
+    ) -> Result<i64, String> {
+        let new_id = self
+            .db
+            .create_playlist(pl_name, ids)
+            .map_err(|e| e.to_string())?;
+        if let Ok(Some(snap)) = self.db.get_playlist_snapshot(new_id) {
+            self.engine.send(EngineCommand::RecordUndoEntry(UndoEntry::new(
+                format!("Create playlist \"{pl_name}\""),
+                vec![UndoOp::PlaylistLifecycle {
+                    snapshot: snap,
+                    existed_before: false,
+                }],
+            )));
+        }
+        Ok(new_id)
+    }
+
+    fn select_playlist_slot(&mut self, slot: usize) {
+        let key_num = playlist_slot_key_number(slot);
+        let Some(pl) = self.playlists.get(slot).cloned() else {
+            let msg = format!(
+                "No playlist in slot #{key_num} (only {} playlist(s) saved)",
+                self.playlists.len()
+            );
+            self.playlist_state.status_banner = Some(msg.clone());
+            self.last_summary_text = Some(msg);
+            return;
+        };
+        if self.playlist_state.load_playlist(&self.db, &pl) {
+            self.refresh_playlists_only();
+            let msg = format!("Selected #{key_num} \"{}\" (Target for P)", pl.name);
+            self.playlist_state.status_banner = Some(msg.clone());
+            self.last_summary_text = Some(msg.clone());
+            if self.active_tab == ActiveTab::SonicMap {
+                self.sonic_map_state.show_toast(msg);
+            }
+        }
+    }
+
+    fn send_tracks_to_playlist_slot(&mut self, slot: usize, targets: &[i64]) {
+        let key_num = playlist_slot_key_number(slot);
+        let Some(pl) = self.playlists.get(slot).cloned() else {
+            let msg = format!(
+                "No playlist in slot #{key_num} (only {} playlist(s) saved)",
+                self.playlists.len()
+            );
+            self.playlist_state.status_banner = Some(msg.clone());
+            self.last_summary_text = Some(msg);
+            return;
+        };
+        if targets.is_empty() {
+            let msg = format!("No playing or selected track to add to \"{}\"", pl.name);
+            self.playlist_state.status_banner = Some(msg.clone());
+            self.last_summary_text = Some(msg.clone());
+            if self.active_tab == ActiveTab::SonicMap {
+                self.sonic_map_state.show_toast(msg);
+            }
+            return;
+        }
+
+        let res = if self.playlist_state.active_playlist_id == Some(pl.id) {
+            Ok(self.add_tracks_to_active_set_with_undo(targets))
+        } else {
+            self.append_tracks_to_existing_playlist_with_undo(pl.id, &pl.name, targets)
+        };
+        match res {
+            Ok((added, skipped)) => {
+                let single_name = if targets.len() == 1 {
+                    self.db
+                        .get_tracks_by_ids(targets)
+                        .ok()
+                        .and_then(|v| v.into_iter().next())
+                        .map(|t| match (&t.artist, &t.title) {
+                            (Some(a), Some(title))
+                                if !a.trim().is_empty() && !title.trim().is_empty() =>
+                            {
+                                format!("{} - {}", a.trim(), title.trim())
+                            }
+                            (_, Some(title)) if !title.trim().is_empty() => {
+                                title.trim().to_string()
+                            }
+                            _ => t.file_name,
+                        })
+                } else {
+                    None
+                };
+                let msg = match (added, skipped, single_name) {
+                    (0, _, Some(name)) => {
+                        format!("Already in #{key_num} \"{}\": {name}", pl.name)
+                    }
+                    (0, _, None) => format!("Track(s) already in #{key_num} \"{}\"", pl.name),
+                    (1, 0, Some(name)) => {
+                        format!("Added \"{name}\" -> #{key_num} \"{}\"", pl.name)
+                    }
+                    (a, 0, _) => format!("Added {a} track(s) -> #{key_num} \"{}\"", pl.name),
+                    (a, s, _) => format!(
+                        "Added {a} track(s) -> #{key_num} \"{}\" ({s} already in set)",
+                        pl.name
+                    ),
+                };
+                self.playlist_state.status_banner = Some(msg.clone());
+                self.last_summary_text = Some(msg.clone());
+                if self.active_tab == ActiveTab::SonicMap {
+                    self.sonic_map_state.show_toast(msg);
+                }
+                self.refresh_playlists_only();
+            }
+            Err(err) => {
+                self.last_error = Some(format!(
+                    "Could not add to playlist #{key_num} \"{}\": {err}",
+                    pl.name
+                ));
+            }
+        }
+    }
+}
+
+pub(crate) fn playlist_slot_key_number(slot: usize) -> usize {
+    if slot == 9 {
+        0
+    } else {
+        slot + 1
+    }
+}
+
+pub(crate) fn resolve_selection_or_playing(
+    visible_ids: &[i64],
+    selection: &MultiSelectState,
+    playing_id: Option<i64>,
+) -> Vec<i64> {
+    if !selection.checked_ids.is_empty() {
+        let mut out: Vec<i64> = visible_ids
+            .iter()
+            .copied()
+            .filter(|id| selection.is_checked(*id))
+            .collect();
+        if out.is_empty() {
+            let mut fallback: Vec<i64> = selection.checked_ids.iter().copied().collect();
+            fallback.sort_unstable();
+            out = fallback;
+        }
+        out
+    } else if !selection.highlighted_ids.is_empty() {
+        visible_ids
+            .iter()
+            .copied()
+            .filter(|id| selection.is_highlighted(*id))
+            .collect()
+    } else if let Some(fid) = selection.focused_id() {
+        vec![fid]
+    } else {
+        playing_id.into_iter().collect()
     }
 }
 
@@ -4922,5 +5375,33 @@ mod tests {
         let (min_small, max_small, _) = playlist_side_panel_bounds(600.0, 340.0, 400.0);
         assert_eq!(min_small, 240.0);
         assert_eq!(max_small, 240.0);
+    }
+
+    #[test]
+    fn quick_playlist_target_resolution_prefers_checked_then_focused_then_playing() {
+        let visible = vec![10, 20, 30, 40];
+        let mut sel = MultiSelectState::default();
+        assert_eq!(
+            resolve_selection_or_playing(&visible, &sel, Some(99)),
+            vec![99]
+        );
+        assert!(resolve_selection_or_playing(&visible, &sel, None).is_empty());
+
+        sel.handle_row_click(&visible, 30, false, false);
+        assert_eq!(
+            resolve_selection_or_playing(&visible, &sel, Some(99)),
+            vec![30]
+        );
+
+        sel.checked_ids.insert(40);
+        sel.checked_ids.insert(10);
+        assert_eq!(
+            resolve_selection_or_playing(&visible, &sel, Some(99)),
+            vec![10, 40]
+        );
+
+        assert_eq!(playlist_slot_key_number(0), 1);
+        assert_eq!(playlist_slot_key_number(8), 9);
+        assert_eq!(playlist_slot_key_number(9), 0);
     }
 }

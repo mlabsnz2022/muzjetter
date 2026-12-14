@@ -16,6 +16,7 @@ use crate::ai_detect::{
 };
 use crate::config::{AppConfig, LibraryMode, CURRENT_DISCLAIMER_VERSION};
 use crate::db::{CatalogDb, TrackFilter, TrackRecord};
+use crate::dedupe::{move_track_to_dupes, scan_library_duplicates, swap_duplicate_track};
 use crate::disk::check_disk_status;
 use crate::events::{EngineCommand, EngineEvent, TaskKind, TaskProgress};
 use crate::genre::GenreEngine;
@@ -31,7 +32,7 @@ use crate::organizer::{
     rescan_library_database_with_mode, resolve_ambiguous_zip, run_processing_pass,
     tidy_output_folders_into_music, undo_last_batch,
 };
-use crate::playlist::export_playlist;
+use crate::playlist::{export_playlist, export_playlists_batch};
 use crate::regene::{
     apply_approved_regene_proposals_with_progress, download_effnet_model, is_model_installed,
     run_regene_analysis, DiscogsEffNetAnalyzer,
@@ -1338,6 +1339,211 @@ async fn run_engine_loop(
                             emit(EngineEvent::Error("Output folder is not configured".to_string()));
                         }
                     }
+                    EngineCommand::MoveTracksToLoops { track_ids } => {
+                        let in_place = config.is_in_place_mode();
+                        if !in_place && config.output_dir.is_none() {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        } else {
+                            let before_map = snapshot_tracks_map(&db, &track_ids);
+                            let results = reassign_tracks_genre_with_mode(
+                                &db,
+                                config.output_dir.as_deref(),
+                                &track_ids,
+                                "LOOPS",
+                                config.library_mode,
+                            );
+                            let mut ok_ids = Vec::new();
+                            for r in results {
+                                if r.success {
+                                    ok_ids.push(r.id);
+                                } else if let Some(err) = r.error {
+                                    emit(EngineEvent::Error(format!(
+                                        "Move to LOOPS failed (track #{}): {err}",
+                                        r.id
+                                    )));
+                                }
+                            }
+                            if !ok_ids.is_empty() {
+                                let label = if in_place {
+                                    format!("Tag as LOOPS ({} track(s))", ok_ids.len())
+                                } else {
+                                    format!("Move to LOOPS ({} track(s))", ok_ids.len())
+                                };
+                                record_track_state_undo(
+                                    &db,
+                                    &history,
+                                    &before_map,
+                                    &ok_ids,
+                                    TagRestoreScope::GenreOnly,
+                                    label,
+                                    &emit,
+                                );
+                            }
+                            emit(EngineEvent::CatalogChanged);
+                        }
+                    }
+                    EngineCommand::ScanLibraryDuplicates { compute_audio_fps } => {
+                        let db_clone = db.clone();
+                        let cfg_clone = config.clone();
+                        let tx = event_tx.clone();
+                        let tx_progress = event_tx.clone();
+                        let rp = repaint.clone();
+                        let rp_progress = repaint.clone();
+                        tokio::spawn(async move {
+                            let _ = tx.send(EngineEvent::TaskUpdated(TaskProgress {
+                                kind: TaskKind::ScanningDuplicates,
+                                completed: 0,
+                                total: 0,
+                                current_item: String::new(),
+                                detail: if compute_audio_fps {
+                                    "Computing audio fingerprints & matching duplicates...".to_string()
+                                } else {
+                                    "Scanning catalog for duplicates...".to_string()
+                                },
+                            }));
+                            (rp)();
+                            let res = tokio::task::spawn_blocking(move || {
+                                scan_library_duplicates(
+                                    &db_clone,
+                                    &cfg_clone,
+                                    compute_audio_fps,
+                                    |done, total, item| {
+                                        let _ = tx_progress.send(EngineEvent::TaskUpdated(
+                                            TaskProgress {
+                                                kind: TaskKind::ScanningDuplicates,
+                                                completed: done,
+                                                total,
+                                                current_item: item.to_string(),
+                                                detail: "Scanning library for duplicates..."
+                                                    .to_string(),
+                                            },
+                                        ));
+                                        (rp_progress)();
+                                    },
+                                )
+                            })
+                            .await;
+                            let _ = tx.send(EngineEvent::TaskCleared(TaskKind::ScanningDuplicates));
+                            match res {
+                                Ok(Ok(report)) => {
+                                    let _ = tx.send(EngineEvent::DuplicateScanFinished(report));
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Duplicate scan failed: {err}"
+                                    )));
+                                }
+                                Err(join_err) => {
+                                    error!("Duplicate scan task panicked: {join_err}");
+                                    let _ = tx.send(EngineEvent::Error(format!(
+                                        "Duplicate scan task error: {join_err}"
+                                    )));
+                                }
+                            }
+                            (rp)();
+                        });
+                    }
+                    EngineCommand::SwapDuplicateTrack {
+                        keep_track_id,
+                        replace_track_id,
+                        trash_replaced,
+                    } => {
+                        match swap_duplicate_track(
+                            &db,
+                            config.output_dir.as_deref(),
+                            config.library_mode,
+                            keep_track_id,
+                            replace_track_id,
+                            trash_replaced,
+                            !config.delete_to_recycle_bin,
+                        ) {
+                            Ok(()) => {
+                                let msg = if trash_replaced {
+                                    "Kept selected copy and removed duplicate"
+                                } else {
+                                    "Swapped copy into library and moved replaced file to DUPES\\"
+                                };
+                                emit(EngineEvent::DuplicateResolved(msg.to_string()));
+                                emit(EngineEvent::CatalogChanged);
+                            }
+                            Err(err) => {
+                                emit(EngineEvent::Error(format!("Swap duplicate failed: {err}")));
+                            }
+                        }
+                    }
+                    EngineCommand::MoveTrackToDupes {
+                        dupe_track_id,
+                        original_track_id,
+                        reason,
+                    } => {
+                        if config.is_in_place_mode() {
+                            emit(EngineEvent::Error(
+                                "DUPES folder quarantine is disabled in DJ Tag-Only Mode".to_string(),
+                            ));
+                        } else if let Some(ref out_dir) = config.output_dir {
+                            match move_track_to_dupes(&db, out_dir, dupe_track_id, original_track_id, &reason) {
+                                Ok(_) => {
+                                    emit(EngineEvent::DuplicateResolved(
+                                        "Moved duplicate to DUPES\\".to_string(),
+                                    ));
+                                    emit(EngineEvent::CatalogChanged);
+                                }
+                                Err(err) => {
+                                    emit(EngineEvent::Error(format!(
+                                        "Move to DUPES failed: {err}"
+                                    )));
+                                }
+                            }
+                        } else {
+                            emit(EngineEvent::Error("Output folder is not configured".to_string()));
+                        }
+                    }
+                    EngineCommand::IgnoreDuplicatePair {
+                        track_id_a,
+                        track_id_b,
+                    } => {
+                        match db.ignore_duplicate_pair(track_id_a, track_id_b) {
+                            Ok(()) => {
+                                emit(EngineEvent::DuplicateResolved(
+                                    "Marked pair as Not a Dupe".to_string(),
+                                ));
+                            }
+                            Err(err) => {
+                                emit(EngineEvent::Error(format!(
+                                    "Failed to ignore duplicate pair: {err}"
+                                )));
+                            }
+                        }
+                    }
+                    EngineCommand::IgnoreDuplicateGroup { track_ids } => {
+                        match db.ignore_duplicate_group(&track_ids) {
+                            Ok(()) => {
+                                emit(EngineEvent::DuplicateResolved(format!(
+                                    "Dismissed group ({} tracks) as Not a Dupe",
+                                    track_ids.len()
+                                )));
+                            }
+                            Err(err) => {
+                                emit(EngineEvent::Error(format!(
+                                    "Failed to ignore duplicate group: {err}"
+                                )));
+                            }
+                        }
+                    }
+                    EngineCommand::ClearIgnoredDuplicatePairs => {
+                        match db.clear_ignored_duplicate_pairs() {
+                            Ok(cnt) => {
+                                emit(EngineEvent::DuplicateResolved(format!(
+                                    "Restored {cnt} previously ignored pair(s)"
+                                )));
+                            }
+                            Err(err) => {
+                                emit(EngineEvent::Error(format!(
+                                    "Failed to reset ignored pairs: {err}"
+                                )));
+                            }
+                        }
+                    }
                     EngineCommand::EditTracksTags { track_ids, patch } => {
                         let db_clone = db.clone();
                         let db_hist = db.clone();
@@ -1660,48 +1866,26 @@ async fn run_engine_loop(
                         }
                     }
                     EngineCommand::ExportPlaylist(options) => {
-                        let db_clone = db.clone();
-                        let tx = event_tx.clone();
-                        let rp = repaint.clone();
-                        tokio::spawn(async move {
-                            let tx_prog = tx.clone();
-                            let rp_prog = rp.clone();
-                            let res = tokio::task::spawn_blocking(move || {
-                                export_playlist(&db_clone, &options, |completed, total, item| {
-                                    let _ = tx_prog.send(EngineEvent::TaskUpdated(TaskProgress {
-                                        kind: TaskKind::ExportingPlaylist,
-                                        completed,
-                                        total,
-                                        current_item: item.to_string(),
-                                        detail: "Exporting playlist tracks...".to_string(),
-                                    }));
-                                    (rp_prog)();
-                                })
-                            })
-                            .await;
-
-                            let _ = tx.send(EngineEvent::TaskCleared(
-                                TaskKind::ExportingPlaylist,
-                            ));
-                            match res {
-                                Ok(Ok(summary)) => {
-                                    let _ = tx.send(EngineEvent::CatalogChanged);
-                                    let _ = tx.send(EngineEvent::PlaylistExportFinished(summary));
-                                }
-                                Ok(Err(err)) => {
-                                    let _ = tx.send(EngineEvent::Error(format!(
-                                        "Playlist export failed: {err}"
-                                    )));
-                                }
-                                Err(join_err) => {
-                                    error!("Playlist export task panicked: {join_err}");
-                                    let _ = tx.send(EngineEvent::Error(format!(
-                                        "Playlist export task error: {join_err}"
-                                    )));
-                                }
-                            }
-                            (rp)();
-                        });
+                        spawn_playlist_export_task(
+                            db.clone(),
+                            event_tx.clone(),
+                            repaint.clone(),
+                            "Exporting playlist tracks...",
+                            "Playlist export",
+                            move |db_ref, prog| export_playlist(db_ref, &options, prog),
+                            EngineEvent::PlaylistExportFinished,
+                        );
+                    }
+                    EngineCommand::ExportPlaylistsBatch(options) => {
+                        spawn_playlist_export_task(
+                            db.clone(),
+                            event_tx.clone(),
+                            repaint.clone(),
+                            "Exporting multiple playlists...",
+                            "Batch playlist export",
+                            move |db_ref, prog| export_playlists_batch(db_ref, &options, prog),
+                            EngineEvent::BatchPlaylistExportFinished,
+                        );
                     }
                     EngineCommand::ClearActivityLog => {
                         match db.clear_activity_log() {
@@ -1814,6 +1998,9 @@ async fn run_engine_loop(
                             });
                             (rp)();
                         });
+                    }
+                    EngineCommand::RecordUndoEntry(entry) => {
+                        push_undo_entry(&history, entry, &emit);
                     }
                     EngineCommand::ClearHistory => {
                         let snap = {
@@ -2396,4 +2583,58 @@ fn run_history_steps(
 
     let snap = history.lock().unwrap().snapshot();
     (snap, last_label, total_applied, total_failed, all_errors)
+}
+
+type ExportProgressCb<'a> = Box<dyn FnMut(u64, u64, &str) + 'a>;
+
+fn spawn_playlist_export_task<T, W, M>(
+    db: CatalogDb,
+    tx: UnboundedSender<EngineEvent>,
+    rp: Arc<dyn Fn() + Send + Sync>,
+    detail: &'static str,
+    err_prefix: &'static str,
+    work: W,
+    wrap_event: M,
+) where
+    T: Send + 'static,
+    W: FnOnce(&CatalogDb, ExportProgressCb<'_>) -> anyhow::Result<T> + Send + 'static,
+    M: FnOnce(T) -> EngineEvent + Send + 'static,
+{
+    tokio::spawn(async move {
+        let tx_prog = tx.clone();
+        let rp_prog = rp.clone();
+        let detail_owned = detail.to_string();
+        let res = tokio::task::spawn_blocking(move || {
+            let progress_cb: ExportProgressCb<'_> = Box::new(move |completed, total, item| {
+                    let _ = tx_prog.send(EngineEvent::TaskUpdated(TaskProgress {
+                        kind: TaskKind::ExportingPlaylist,
+                        completed,
+                        total,
+                        current_item: item.to_string(),
+                        detail: detail_owned.clone(),
+                    }));
+                    (rp_prog)();
+                });
+            work(&db, progress_cb)
+        })
+        .await;
+
+        let _ = tx.send(EngineEvent::TaskCleared(TaskKind::ExportingPlaylist));
+        match res {
+            Ok(Ok(summary)) => {
+                let _ = tx.send(EngineEvent::CatalogChanged);
+                let _ = tx.send(wrap_event(summary));
+            }
+            Ok(Err(err)) => {
+                let _ = tx.send(EngineEvent::Error(format!("{err_prefix} failed: {err}")));
+            }
+            Err(join_err) => {
+                error!("{err_prefix} task panicked: {join_err}");
+                let _ = tx.send(EngineEvent::Error(format!(
+                    "{err_prefix} task error: {join_err}"
+                )));
+            }
+        }
+        (rp)();
+    });
 }

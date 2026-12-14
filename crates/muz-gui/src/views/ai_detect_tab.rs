@@ -85,6 +85,7 @@ pub struct AiDetectViewState {
     pub sort_col: AiSortColumn,
     pub sort_asc: bool,
     pub selection: MultiSelectState,
+    pub last_visible_ids: Vec<i64>,
     pub pending_scroll_row: Option<usize>,
     pub pending_autoplay_focus_id: Option<i64>,
     pub confirm_permanent_ids: Option<Vec<i64>>,
@@ -101,6 +102,7 @@ impl Default for AiDetectViewState {
             sort_col: AiSortColumn::AiScore,
             sort_asc: false,
             selection: MultiSelectState::default(),
+            last_visible_ids: Vec::new(),
             pending_scroll_row: None,
             pending_autoplay_focus_id: None,
             confirm_permanent_ids: None,
@@ -195,6 +197,7 @@ pub fn render_ai_detect_tab(
     sorted_rows.sort_by(|a, b| compare_ai_rows(a, b, state.sort_col, state.sort_asc));
 
     let visible_track_ids: Vec<i64> = sorted_rows.iter().map(|r| r.track_id).collect();
+    state.last_visible_ids = visible_track_ids.clone();
     state.selection.retain_visible(&visible_track_ids);
     if let Some(aid) = state.pending_autoplay_focus_id.take() {
         if let Some(idx) = visible_track_ids.iter().position(|&id| id == aid) {
@@ -304,7 +307,7 @@ pub fn render_ai_detect_tab(
         if ui.input(|i| i.key_pressed(egui::Key::M)) {
             audio.toggle_mute();
         }
-        if ui.input(|i| i.key_pressed(egui::Key::P)) {
+        if !ctrl && ui.input(|i| !i.modifiers.alt && i.key_pressed(egui::Key::P)) {
             let mut targets: Vec<i64> = if !state.selection.checked_ids.is_empty() {
                 visible_track_ids
                     .iter()
@@ -1653,6 +1656,28 @@ fn render_ai_row_context_menu(
             }
         }
         engine.send(EngineCommand::MoveTracksToAiFolder {
+            track_ids: target_ids.clone(),
+        });
+        for id in &target_ids {
+            state.selection.checked_ids.remove(id);
+        }
+        ui.close_menu();
+    }
+    let loops_lbl = if in_place {
+        "Tag as LOOPS"
+    } else {
+        "Move to LOOPS"
+    };
+    if (in_place || has_output_dir)
+        && !r.genre.eq_ignore_ascii_case("LOOPS")
+        && ui.button(loops_lbl).clicked()
+    {
+        if let Some(playing_id) = audio.current_track_id() {
+            if target_ids.contains(&playing_id) {
+                audio.stop();
+            }
+        }
+        engine.send(EngineCommand::MoveTracksToLoops {
             track_ids: target_ids.clone(),
         });
         for id in &target_ids {

@@ -5,8 +5,9 @@ use std::time::Instant;
 use egui::{Color32, Pos2, RichText, Rounding, ScrollArea, Stroke, Ui, Vec2};
 use muz_core::{
     camelot_compatibility, format_camelot, parse_camelot_key, sanitize_windows_folder_name,
-    AppConfig, CamelotKey, CatalogDb, EngineCommand, EngineHandle, KeyMatchLevel,
-    PlaylistExportMode, PlaylistExportOptions, PlaylistSummary, TrackRecord,
+    AppConfig, BatchPlaylistExportItem, BatchPlaylistExportOptions, CamelotKey, CatalogDb,
+    EngineCommand, EngineHandle, KeyMatchLevel, PlaylistExportMode, PlaylistExportOptions,
+    PlaylistSummary, TrackRecord, UndoEntry, UndoOp,
 };
 
 use crate::audio::{
@@ -28,6 +29,55 @@ pub struct TrackDragPayload {
     pub track_ids: Vec<i64>,
     pub label: String,
     pub from_playlist_id: Option<i64>,
+}
+
+/// Payload carried while dragging a playlist card inside the Playlists overview to reorder.
+#[derive(Debug, Clone)]
+pub struct PlaylistReorderDragPayload {
+    pub playlist_id: i64,
+    pub name: String,
+    pub color: Color32,
+}
+
+/// Maps number keys `1..=9` to playlist indices `0..=8` and `0` to index `9`.
+pub fn digit_slot_for_key(key: egui::Key) -> Option<usize> {
+    match key {
+        egui::Key::Num1 => Some(0),
+        egui::Key::Num2 => Some(1),
+        egui::Key::Num3 => Some(2),
+        egui::Key::Num4 => Some(3),
+        egui::Key::Num5 => Some(4),
+        egui::Key::Num6 => Some(5),
+        egui::Key::Num7 => Some(6),
+        egui::Key::Num8 => Some(7),
+        egui::Key::Num9 => Some(8),
+        egui::Key::Num0 => Some(9),
+        _ => None,
+    }
+}
+
+/// Pure helper computing a new ordered slice of playlist IDs when dragging `from_idx`
+/// to `insert_before` (`0..=ids.len()`). Returns `None` if order is unchanged.
+pub fn compute_playlist_reorder(
+    ids: &[i64],
+    from_idx: usize,
+    insert_before: usize,
+) -> Option<Vec<i64>> {
+    if from_idx >= ids.len() || insert_before > ids.len() {
+        return None;
+    }
+    if insert_before == from_idx || insert_before == from_idx + 1 {
+        return None;
+    }
+    let mut reordered = ids.to_vec();
+    let item = reordered.remove(from_idx);
+    let target = if insert_before > from_idx {
+        insert_before - 1
+    } else {
+        insert_before
+    };
+    reordered.insert(target, item);
+    Some(reordered)
 }
 
 pub fn start_track_drag(ctx: &egui::Context, track_ids: Vec<i64>, primary_label: &str) {
@@ -177,6 +227,7 @@ pub struct PlaylistViewState {
     pub pending_scroll_row: Option<usize>,
     pub pending_autoplay_focus_id: Option<i64>,
     pub dragging_reorder_idx: Option<usize>,
+    pub dragging_playlist_idx: Option<usize>,
     pub spring_hover_playlists_at: Option<Instant>,
     pub track_context_menu: Option<PlaylistTrackContextMenu>,
     pub overview_context_menu: Option<PlaylistOverviewContextMenu>,
@@ -189,6 +240,11 @@ pub struct PlaylistViewState {
     pub export_custom_dir: Option<PathBuf>,
     pub export_overwrite: bool,
     pub export_move_confirmed: bool,
+    pub export_batch_playlist_ids: Option<Vec<i64>>,
+    pub overview_multi_select: bool,
+    pub overview_checked_ids: HashSet<i64>,
+    pub overview_last_checked_id: Option<i64>,
+    pub last_deleted_playlist_id: Option<i64>,
     pub status_banner: Option<String>,
     pub last_exported_dir: Option<PathBuf>,
 }
@@ -207,6 +263,7 @@ impl Default for PlaylistViewState {
             pending_scroll_row: None,
             pending_autoplay_focus_id: None,
             dragging_reorder_idx: None,
+            dragging_playlist_idx: None,
             spring_hover_playlists_at: None,
             track_context_menu: None,
             overview_context_menu: None,
@@ -219,6 +276,11 @@ impl Default for PlaylistViewState {
             export_custom_dir: None,
             export_overwrite: false,
             export_move_confirmed: false,
+            export_batch_playlist_ids: None,
+            overview_multi_select: false,
+            overview_checked_ids: HashSet::new(),
+            overview_last_checked_id: None,
+            last_deleted_playlist_id: None,
             status_banner: None,
             last_exported_dir: None,
         }
@@ -558,6 +620,8 @@ pub struct PlaylistPanelOutcome {
     pub config_changed: bool,
     pub locate_on_sonic_map: Option<i64>,
     pub edit_tags_track_ids: Vec<i64>,
+    pub pending_undo_entries: Vec<UndoEntry>,
+    pub trigger_undo: bool,
 }
 
 enum TrackListOp {
@@ -568,9 +632,14 @@ enum TrackListOp {
 }
 
 enum PlaylistOverviewAction {
+    SelectPlaylist(PlaylistSummary),
     OpenTracks(PlaylistSummary),
     OpenExport(PlaylistSummary),
     Delete(i64),
+    Reorder {
+        from_idx: usize,
+        insert_before: usize,
+    },
 }
 
 fn pointer_in_rect(ctx: &egui::Context, rect: egui::Rect) -> bool {
@@ -617,11 +686,26 @@ fn commit_active_name(
         } else {
             trimmed
         };
+        let prev_name = state.active_name.clone();
+        let prev_color = playlists
+            .iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| p.color_hex.clone());
         match db.rename_playlist(pid, &target) {
             Ok(()) => {
                 state.active_name = target.clone();
                 state.name_edit_buf = target.clone();
                 state.status_banner = Some(format!("Renamed set -> \"{target}\""));
+                outcome.pending_undo_entries.push(UndoEntry::new(
+                    format!("Rename playlist \"{prev_name}\" -> \"{target}\""),
+                    vec![UndoOp::PlaylistMetaChange {
+                        playlist_id: pid,
+                        before_name: prev_name,
+                        after_name: target,
+                        before_color: prev_color.clone(),
+                        after_color: prev_color,
+                    }],
+                ));
                 outcome.reload_playlists = true;
             }
             Err(err) => {
@@ -638,6 +722,15 @@ fn commit_active_name(
                 state.name_edit_buf = name.clone();
                 state.auto_loaded = true;
                 state.status_banner = Some(format!("Created set \"{name}\""));
+                if let Ok(Some(snap)) = db.get_playlist_snapshot(new_id) {
+                    outcome.pending_undo_entries.push(UndoEntry::new(
+                        format!("Create playlist \"{name}\""),
+                        vec![UndoOp::PlaylistLifecycle {
+                            snapshot: snap,
+                            existed_before: false,
+                        }],
+                    ));
+                }
                 outcome.reload_playlists = true;
             }
             Err(err) => {
@@ -645,6 +738,78 @@ fn commit_active_name(
             }
         }
     }
+}
+
+fn persist_with_items_undo(
+    state: &mut PlaylistViewState,
+    db: &CatalogDb,
+    playlists: &[PlaylistSummary],
+    outcome: &mut PlaylistPanelOutcome,
+    label: impl Into<String>,
+    before: Vec<i64>,
+) {
+    let was_uncreated = state.active_playlist_id.is_none();
+    state.persist_active_playlist(db, playlists);
+    if let Some(pid) = state.active_playlist_id {
+        if was_uncreated {
+            if let Ok(Some(snap)) = db.get_playlist_snapshot(pid) {
+                outcome.pending_undo_entries.push(UndoEntry::new(
+                    label,
+                    vec![UndoOp::PlaylistLifecycle {
+                        snapshot: snap,
+                        existed_before: false,
+                    }],
+                ));
+            }
+        } else if before != state.draft_track_ids {
+            outcome.pending_undo_entries.push(UndoEntry::new(
+                label,
+                vec![UndoOp::PlaylistItemsChange {
+                    playlist_id: pid,
+                    before_track_ids: before,
+                    after_track_ids: state.draft_track_ids.clone(),
+                }],
+            ));
+        }
+    }
+}
+
+pub(crate) fn append_tracks_to_playlist_with_undo(
+    db: &CatalogDb,
+    playlist_id: i64,
+    label: String,
+    track_ids: &[i64],
+) -> Result<((usize, usize), Option<UndoEntry>), String> {
+    let before = db
+        .get_playlist_snapshot(playlist_id)
+        .map_err(|e| e.to_string())?
+        .map(|s| s.track_ids)
+        .unwrap_or_default();
+    let res = db
+        .append_tracks_to_playlist(playlist_id, track_ids)
+        .map_err(|e| e.to_string())?;
+    let entry = if res.0 > 0 {
+        let after = db
+            .get_playlist_snapshot(playlist_id)
+            .map_err(|e| e.to_string())?
+            .map(|s| s.track_ids)
+            .unwrap_or_default();
+        if before != after {
+            Some(UndoEntry::new(
+                label,
+                vec![UndoOp::PlaylistItemsChange {
+                    playlist_id,
+                    before_track_ids: before,
+                    after_track_ids: after,
+                }],
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok((res, entry))
 }
 
 fn sync_playlist_playback_queue(draft_tracks: &[TrackRecord], audio: &mut AudioPlayer) {
@@ -700,6 +865,7 @@ pub fn render_playlist_panel(
     playlists: &[PlaylistSummary],
     draft_tracks: &[TrackRecord],
     is_exporting: bool,
+    last_undo_label: Option<&str>,
     state: &mut PlaylistViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
@@ -752,7 +918,9 @@ pub fn render_playlist_panel(
             "Tracks",
             text_primary(),
         )
-        .on_hover_text("View tracks inside the selected set (drop tracks here to add)")
+        .on_hover_text(
+            "View tracks inside the selected set (drop tracks here to add • Mouse Back/Forward toggles Tracks <-> Playlists)",
+        )
         .clicked()
             && config.set_builder_show_playlists
         {
@@ -767,7 +935,7 @@ pub fn render_playlist_panel(
             text_primary(),
         )
         .on_hover_text(
-            "View all playlists (drag tracks onto any playlist, or hover here while dragging to open)",
+            "View all playlists (drag tracks onto any playlist, hover while dragging, or use Mouse Back/Forward buttons)",
         );
 
         // Spring-loaded Playlists tab when dragging a track from Tracks view or main tabs
@@ -838,6 +1006,25 @@ pub fn render_playlist_panel(
 
     ui.add_space(4.0);
 
+    let modal_open = state.save_as_open
+        || state.confirm_delete_id.is_some()
+        || state.export_modal_open
+        || state.track_context_menu.is_some()
+        || state.overview_context_menu.is_some();
+
+    if !modal_open {
+        let (mouse_back, mouse_forward) = ui.ctx().input(|i| {
+            (
+                i.pointer.button_clicked(egui::PointerButton::Extra1),
+                i.pointer.button_clicked(egui::PointerButton::Extra2),
+            )
+        });
+        if mouse_back || mouse_forward {
+            config.set_builder_show_playlists = !config.set_builder_show_playlists;
+            outcome.config_changed = true;
+        }
+    }
+
     if config.set_builder_show_playlists {
         render_playlists_overview(
             ui,
@@ -846,6 +1033,7 @@ pub fn render_playlist_panel(
             playlists,
             draft_tracks,
             is_exporting,
+            last_undo_label,
             panel_has_focus,
             state,
             audio,
@@ -875,8 +1063,16 @@ pub fn render_playlist_panel(
             if let Some(fid) = state.selection.focused_id() {
                 if let Some(idx) = visible_ids.iter().position(|&id| id == fid) {
                     if idx > 0 {
+                        let before = state.draft_track_ids.clone();
                         state.move_item_up(idx);
-                        state.persist_active_playlist(db, playlists);
+                        persist_with_items_undo(
+                            state,
+                            db,
+                            playlists,
+                            &mut outcome,
+                            format!("Move track up in \"{}\"", state.active_name),
+                            before,
+                        );
                         state.pending_scroll_row = Some(idx - 1);
                         outcome.reload_playlists = true;
                     }
@@ -886,8 +1082,16 @@ pub fn render_playlist_panel(
             if let Some(fid) = state.selection.focused_id() {
                 if let Some(idx) = visible_ids.iter().position(|&id| id == fid) {
                     if idx + 1 < visible_ids.len() {
+                        let before = state.draft_track_ids.clone();
                         state.move_item_down(idx);
-                        state.persist_active_playlist(db, playlists);
+                        persist_with_items_undo(
+                            state,
+                            db,
+                            playlists,
+                            &mut outcome,
+                            format!("Move track down in \"{}\"", state.active_name),
+                            before,
+                        );
                         state.pending_scroll_row = Some(idx + 1);
                         outcome.reload_playlists = true;
                     }
@@ -1000,6 +1204,7 @@ pub fn render_playlist_panel(
         if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
             let targets = selected_playlist_track_ids(&visible_ids, &state.selection);
             if !targets.is_empty() {
+                let before = state.draft_track_ids.clone();
                 delete_playlist_tracks_with_autoplay(
                     &targets,
                     &visible_ids,
@@ -1008,7 +1213,19 @@ pub fn render_playlist_panel(
                     config,
                     audio,
                 );
-                state.persist_active_playlist(db, playlists);
+                let removed_n = targets.len();
+                persist_with_items_undo(
+                    state,
+                    db,
+                    playlists,
+                    &mut outcome,
+                    format!("Remove {removed_n} track(s) from \"{}\"", state.active_name),
+                    before,
+                );
+                state.status_banner = Some(format!(
+                    "Removed {removed_n} track(s) from \"{}\" (Ctrl+Z to Undo)",
+                    state.active_name
+                ));
                 outcome.reload_playlists = true;
             }
         }
@@ -1118,7 +1335,11 @@ pub fn render_playlist_panel(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
             if ui
-                .small_button("+ New")
+                .add(
+                    egui::Button::new("+ New")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
                 .on_hover_text("Create a fresh empty set (type name & press Enter)")
                 .clicked()
             {
@@ -1134,7 +1355,11 @@ pub fn render_playlist_panel(
             }
 
             if ui
-                .small_button("Duplicate…")
+                .add(
+                    egui::Button::new("Duplicate…")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
                 .on_hover_text("Save a copy under a new playlist name")
                 .clicked()
             {
@@ -1190,59 +1415,132 @@ pub fn render_playlist_panel(
             }
         });
 
-        ui.add_space(3.0);
+        ui.add_space(4.0);
+        let can_sort = draft_tracks.len() >= 2;
+        let can_clear = !draft_tracks.is_empty();
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(draft_tracks.len() >= 2, |ui| {
-                if ui
-                    .small_button("BPM ↑")
-                    .on_hover_text("Sort set tracks from lowest to highest BPM")
-                    .clicked()
-                {
-                    state.sort_by_bpm(draft_tracks);
-                    state.persist_active_playlist(db, playlists);
-                    outcome.reload_playlists = true;
-                }
-                if ui
-                    .small_button("Key")
-                    .on_hover_text("Sort set tracks along the Camelot Wheel (1A..12B)")
-                    .clicked()
-                {
-                    state.sort_by_camelot_key(draft_tracks);
-                    state.persist_active_playlist(db, playlists);
-                    outcome.reload_playlists = true;
-                }
-                if ui
-                    .small_button("Smart Flow")
-                    .on_hover_text(
-                        "Auto-order tracks to minimize BPM jumps and harmonic key clashes",
-                    )
-                    .clicked()
-                {
-                    state.sort_by_smart_dj_flow(draft_tracks);
-                    state.persist_active_playlist(db, playlists);
-                    outcome.reload_playlists = true;
-                }
-                if ui
-                    .small_button("Reverse")
-                    .on_hover_text("Reverse track order")
-                    .clicked()
-                {
-                    state.reverse_order();
-                    state.persist_active_playlist(db, playlists);
-                    outcome.reload_playlists = true;
-                }
-            });
-            ui.add_enabled_ui(!draft_tracks.is_empty(), |ui| {
-                if ui
-                    .small_button(RichText::new("Clear").color(accent_amber()))
-                    .on_hover_text("Remove all tracks from this set")
-                    .clicked()
-                {
-                    state.clear_items();
-                    state.persist_active_playlist(db, playlists);
-                    outcome.reload_playlists = true;
-                }
-            });
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+            if ui
+                .add_enabled(
+                    can_sort,
+                    egui::Button::new("BPM")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
+                .on_hover_text("Sort set tracks from lowest to highest BPM")
+                .clicked()
+            {
+                let before = state.draft_track_ids.clone();
+                state.sort_by_bpm(draft_tracks);
+                persist_with_items_undo(
+                    state,
+                    db,
+                    playlists,
+                    &mut outcome,
+                    format!("Sort \"{}\" by BPM", state.active_name),
+                    before,
+                );
+                outcome.reload_playlists = true;
+            }
+            if ui
+                .add_enabled(
+                    can_sort,
+                    egui::Button::new("Key")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
+                .on_hover_text("Sort set tracks along the Camelot Wheel (1A..12B)")
+                .clicked()
+            {
+                let before = state.draft_track_ids.clone();
+                state.sort_by_camelot_key(draft_tracks);
+                persist_with_items_undo(
+                    state,
+                    db,
+                    playlists,
+                    &mut outcome,
+                    format!("Sort \"{}\" by Key", state.active_name),
+                    before,
+                );
+                outcome.reload_playlists = true;
+            }
+            if ui
+                .add_enabled(
+                    can_sort,
+                    egui::Button::new("Smart Flow")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
+                .on_hover_text(
+                    "Auto-order tracks to minimize BPM jumps and harmonic key clashes",
+                )
+                .clicked()
+            {
+                let before = state.draft_track_ids.clone();
+                state.sort_by_smart_dj_flow(draft_tracks);
+                persist_with_items_undo(
+                    state,
+                    db,
+                    playlists,
+                    &mut outcome,
+                    format!("Sort \"{}\" by Smart Flow", state.active_name),
+                    before,
+                );
+                outcome.reload_playlists = true;
+            }
+            if ui
+                .add_enabled(
+                    can_sort,
+                    egui::Button::new("Reverse")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
+                .on_hover_text("Reverse track order")
+                .clicked()
+            {
+                let before = state.draft_track_ids.clone();
+                state.reverse_order();
+                persist_with_items_undo(
+                    state,
+                    db,
+                    playlists,
+                    &mut outcome,
+                    format!("Reverse order of \"{}\"", state.active_name),
+                    before,
+                );
+                outcome.reload_playlists = true;
+            }
+            if ui
+                .add_enabled(
+                    can_clear,
+                    egui::Button::new(RichText::new("Clear").color(accent_amber()))
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
+                .on_hover_text("Remove all tracks from this set (Ctrl+Z to Undo)")
+                .clicked()
+            {
+                let before = state.draft_track_ids.clone();
+                let cleared_count = before.len();
+                state.clear_items();
+                persist_with_items_undo(
+                    state,
+                    db,
+                    playlists,
+                    &mut outcome,
+                    format!("Clear {cleared_count} track(s) from \"{}\"", state.active_name),
+                    before,
+                );
+                state.status_banner = Some(format!(
+                    "Cleared {cleared_count} track(s) from \"{}\" (Ctrl+Z to Undo)",
+                    state.active_name
+                ));
+                outcome.reload_playlists = true;
+            }
+        });
+
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
             if ui
                 .checkbox(&mut config.continuous_autoplay, "Auto-Next")
                 .on_hover_text(
@@ -1258,7 +1556,16 @@ pub fn render_playlist_panel(
     ui.add_space(4.0);
 
     // Export & feedback footer pinned cleanly at the bottom before sizing the track list
-    render_export_footer(ui, is_exporting, !draft_tracks.is_empty(), state);
+    render_export_footer(
+        ui,
+        is_exporting,
+        !draft_tracks.is_empty(),
+        false,
+        playlists,
+        last_undo_label,
+        state,
+        &mut outcome,
+    );
 
     // Track list area fills the remaining height cleanly & acts as reorder + drag-drop target
     let list_height = (ui.available_height() - 28.0).max(90.0);
@@ -1648,11 +1955,37 @@ pub fn render_playlist_panel(
             } else if let Some(dropped) =
                 egui::DragAndDrop::take_payload::<TrackDragPayload>(ui.ctx())
             {
+                let before = state.draft_track_ids.clone();
+                let was_uncreated = state.active_playlist_id.is_none();
                 let (added, skipped) = if let Some(slot) = hovered_insert_slot {
                     state.insert_tracks_at_and_persist(db, playlists, &dropped.track_ids, slot)
                 } else {
                     state.add_tracks_and_persist(db, playlists, &dropped.track_ids)
                 };
+                if added > 0 {
+                    if let Some(pid) = state.active_playlist_id {
+                        if was_uncreated {
+                            if let Ok(Some(snap)) = db.get_playlist_snapshot(pid) {
+                                outcome.pending_undo_entries.push(UndoEntry::new(
+                                    format!("Create playlist \"{}\" ({added} track(s))", state.active_name),
+                                    vec![UndoOp::PlaylistLifecycle {
+                                        snapshot: snap,
+                                        existed_before: false,
+                                    }],
+                                ));
+                            }
+                        } else if before != state.draft_track_ids {
+                            outcome.pending_undo_entries.push(UndoEntry::new(
+                                format!("Add {added} track(s) -> \"{}\"", state.active_name),
+                                vec![UndoOp::PlaylistItemsChange {
+                                    playlist_id: pid,
+                                    before_track_ids: before,
+                                    after_track_ids: state.draft_track_ids.clone(),
+                                }],
+                            ));
+                        }
+                    }
+                }
                 let msg = match (added, skipped) {
                     (0, _) => format!("Track(s) already in \"{}\"", state.active_name),
                     (a, 0) => format!("Added {a} track(s) -> \"{}\"", state.active_name),
@@ -1671,27 +2004,47 @@ pub fn render_playlist_panel(
     }
 
     if let Some(op) = pending_op {
-        match op {
-            TrackListOp::MoveUp(i) => state.move_item_up(i),
-            TrackListOp::MoveDown(i) => state.move_item_down(i),
-            TrackListOp::Remove(ids) => {
+        let before = state.draft_track_ids.clone();
+        let undo_label = match op {
+            TrackListOp::MoveUp(i) => {
+                state.move_item_up(i);
+                format!("Move track up in \"{}\"", state.active_name)
+            }
+            TrackListOp::MoveDown(i) => {
+                state.move_item_down(i);
+                format!("Move track down in \"{}\"", state.active_name)
+            }
+            TrackListOp::Remove(ref ids) => {
                 delete_playlist_tracks_with_autoplay(
-                    &ids,
+                    ids,
                     &visible_ids,
                     draft_tracks,
                     state,
                     config,
                     audio,
                 );
+                format!(
+                    "Remove {} track(s) from \"{}\"",
+                    ids.len(),
+                    state.active_name
+                )
             }
             TrackListOp::Reorder {
                 from_idx,
                 insert_before,
             } => {
                 let _ = state.move_item_to(from_idx, insert_before);
+                format!("Reorder track in \"{}\"", state.active_name)
             }
-        }
-        state.persist_active_playlist(db, playlists);
+        };
+        persist_with_items_undo(
+            state,
+            db,
+            playlists,
+            &mut outcome,
+            undo_label,
+            before,
+        );
         outcome.reload_playlists = true;
     }
 
@@ -1711,6 +2064,8 @@ pub fn render_playlist_panel(
     render_export_modal(
         ui.ctx(),
         config,
+        db,
+        playlists,
         draft_tracks,
         is_exporting,
         state,
@@ -1732,11 +2087,16 @@ pub fn render_playlist_panel(
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_export_footer(
     ui: &mut Ui,
     is_exporting: bool,
     has_tracks: bool,
+    show_playlists: bool,
+    playlists: &[PlaylistSummary],
+    last_undo_label: Option<&str>,
     state: &mut PlaylistViewState,
+    outcome: &mut PlaylistPanelOutcome,
 ) {
     egui::TopBottomPanel::bottom("playlist_export_footer")
         .frame(egui::Frame::none())
@@ -1745,24 +2105,103 @@ fn render_export_footer(
             ui.add_space(4.0);
             full_width_card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let can_open_export = has_tracks && !is_exporting;
+                    let batch_checked_ids: Vec<i64> = if show_playlists && state.overview_multi_select {
+                        playlists
+                            .iter()
+                            .filter(|p| state.overview_checked_ids.contains(&p.id))
+                            .map(|p| p.id)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let batch_non_empty_count = if show_playlists && state.overview_multi_select {
+                        playlists
+                            .iter()
+                            .filter(|p| {
+                                state.overview_checked_ids.contains(&p.id) && p.track_count > 0
+                            })
+                            .count()
+                    } else {
+                        0
+                    };
+                    let in_batch_select = show_playlists && state.overview_multi_select;
+                    let can_open_export = !is_exporting
+                        && if in_batch_select {
+                            batch_non_empty_count > 0
+                        } else {
+                            has_tracks
+                        };
                     ui.add_enabled_ui(can_open_export, |ui| {
                         let btn_text = if is_exporting {
-                            "Exporting Set…"
+                            "Exporting Set…".to_string()
+                        } else if in_batch_select && batch_non_empty_count > 0 {
+                            format!(
+                                "Export {batch_non_empty_count} Set{}…",
+                                if batch_non_empty_count == 1 { "" } else { "s" }
+                            )
                         } else {
-                            "Export Set Folder…"
+                            "Export Set Folder…".to_string()
+                        };
+                        let tooltip = if in_batch_select {
+                            "Export all checked playlists into individual subfolders"
+                        } else {
+                            "Copy or move ordered tracks into a SETS folder or USB drive"
                         };
                         if ui
                             .button(RichText::new(btn_text).strong().color(accent_emerald()))
-                            .on_hover_text(
-                                "Copy or move ordered tracks into a SETS folder or USB drive",
-                            )
+                            .on_hover_text(tooltip)
                             .clicked()
                         {
                             state.export_move_confirmed = false;
+                            if in_batch_select {
+                                state.export_batch_playlist_ids = Some(batch_checked_ids);
+                            } else {
+                                state.export_batch_playlist_ids = None;
+                            }
                             state.export_modal_open = true;
                         }
                     });
+
+                    if show_playlists && !playlists.is_empty() {
+                        let toggle_lbl = if state.overview_multi_select {
+                            "Done Selecting"
+                        } else {
+                            "Select Sets"
+                        };
+                        let toggle_resp = ui
+                            .selectable_label(
+                                state.overview_multi_select,
+                                RichText::new(toggle_lbl).size(11.5).strong(),
+                            )
+                            .on_hover_text(
+                                "Show checkboxes on all playlists to export multiple sets at once",
+                            );
+                        if toggle_resp.clicked() {
+                            state.overview_multi_select = !state.overview_multi_select;
+                            if !state.overview_multi_select {
+                                state.overview_checked_ids.clear();
+                                state.overview_last_checked_id = None;
+                            }
+                        }
+                    }
+
+                    if let Some(undo_lbl) = last_undo_label {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Undo")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(accent_amber()),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            )
+                            .on_hover_text(format!("Undo: {undo_lbl} (Ctrl+Z)"))
+                            .clicked()
+                        {
+                            outcome.trigger_undo = true;
+                        }
+                    }
 
                     if let Some(ref exported_dir) = state.last_exported_dir {
                         if exported_dir.exists()
@@ -1796,12 +2235,18 @@ fn render_playlists_overview(
     playlists: &[PlaylistSummary],
     draft_tracks: &[TrackRecord],
     is_exporting: bool,
+    last_undo_label: Option<&str>,
     panel_has_focus: bool,
     state: &mut PlaylistViewState,
     audio: &mut AudioPlayer,
     engine: &EngineHandle,
     outcome: &mut PlaylistPanelOutcome,
 ) {
+    let existing_pl_ids: HashSet<i64> = playlists.iter().map(|p| p.id).collect();
+    state
+        .overview_checked_ids
+        .retain(|id| existing_pl_ids.contains(id));
+
     // Keyboard navigation across playlists when Playlists overview has focus
     let modal_open = state.save_as_open
         || state.confirm_delete_id.is_some()
@@ -1820,6 +2265,16 @@ fn render_playlists_overview(
         } else if ui.input(|i| i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::W)) {
             let prev = focused_idx.saturating_sub(1);
             state.focused_overview_playlist_id = Some(playlists[prev].id);
+        } else if ui.input(|i| i.key_pressed(egui::Key::Space)) {
+            if let Some(pl) = playlists.get(focused_idx).cloned() {
+                if state.load_playlist(db, &pl) {
+                    state.status_banner = Some(format!(
+                        "Selected \"{}\" (Press P to add tracks)",
+                        pl.name
+                    ));
+                    outcome.reload_playlists = true;
+                }
+            }
         } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some(pl) = playlists.get(focused_idx).cloned() {
                 if state.load_playlist(db, &pl) {
@@ -1868,6 +2323,15 @@ fn render_playlists_overview(
                         state.focused_overview_playlist_id = Some(new_id);
                         state.auto_loaded = true;
                         state.status_banner = Some(format!("Created playlist \"{name}\""));
+                        if let Ok(Some(snap)) = db.get_playlist_snapshot(new_id) {
+                            outcome.pending_undo_entries.push(UndoEntry::new(
+                                format!("Create playlist \"{name}\""),
+                                vec![UndoOp::PlaylistLifecycle {
+                                    snapshot: snap,
+                                    existed_before: false,
+                                }],
+                            ));
+                        }
                         outcome.reload_playlists = true;
                     }
                     Err(err) => {
@@ -1878,18 +2342,33 @@ fn render_playlists_overview(
         });
         ui.add_space(2.0);
         ui.label(
-            RichText::new("Drag tracks onto any playlist to add. Right-click a playlist to customize its color.")
-                .size(11.5)
+            RichText::new("Click box to select P target • Click name or double-click box to open • Drag box to reorder")
+                .size(11.0)
                 .color(text_muted()),
         );
     });
 
     ui.add_space(4.0);
-    render_export_footer(ui, is_exporting, !draft_tracks.is_empty(), state);
+    render_export_footer(
+        ui,
+        is_exporting,
+        !draft_tracks.is_empty(),
+        true,
+        playlists,
+        last_undo_label,
+        state,
+        outcome,
+    );
 
     let list_height = (ui.available_height() - 28.0).max(90.0);
     let mut pending_action: Option<PlaylistOverviewAction> = None;
     let drag_active = egui::DragAndDrop::payload::<TrackDragPayload>(ui.ctx()).is_some();
+    let pl_drag_payload =
+        egui::DragAndDrop::payload::<PlaylistReorderDragPayload>(ui.ctx());
+    let pl_drag_active =
+        !drag_active && (pl_drag_payload.is_some() || state.dragging_playlist_idx.is_some());
+    let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+    let mut hovered_pl_insert_slot: Option<usize> = None;
 
     full_width_card(ui, |ui| {
         if playlists.is_empty() && !drag_active {
@@ -1911,9 +2390,67 @@ fn render_playlists_overview(
                 );
             });
         } else {
+            if state.overview_multi_select {
+                let checked_tracks: usize = playlists
+                    .iter()
+                    .filter(|p| state.overview_checked_ids.contains(&p.id))
+                    .map(|p| p.track_count)
+                    .sum();
+                let checked_secs: f64 = playlists
+                    .iter()
+                    .filter(|p| state.overview_checked_ids.contains(&p.id))
+                    .map(|p| p.total_duration_secs)
+                    .sum();
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button("All")
+                        .on_hover_text("Check all playlists")
+                        .clicked()
+                    {
+                        for p in playlists {
+                            state.overview_checked_ids.insert(p.id);
+                        }
+                    }
+                    if ui
+                        .small_button("Non-Empty")
+                        .on_hover_text("Check all playlists that contain at least 1 track")
+                        .clicked()
+                    {
+                        state.overview_checked_ids.clear();
+                        for p in playlists.iter().filter(|p| p.track_count > 0) {
+                            state.overview_checked_ids.insert(p.id);
+                        }
+                    }
+                    if ui
+                        .small_button("Clear")
+                        .on_hover_text("Uncheck all playlists")
+                        .clicked()
+                    {
+                        state.overview_checked_ids.clear();
+                        state.overview_last_checked_id = None;
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "{} checked • {} track(s) • {}",
+                            state.overview_checked_ids.len(),
+                            checked_tracks,
+                            format_duration_compact(checked_secs)
+                        ))
+                        .size(11.0)
+                        .color(accent_cyan()),
+                    );
+                });
+                ui.add_space(4.0);
+            }
+
+            let scroll_max_h = if state.overview_multi_select {
+                (list_height - 26.0).max(70.0)
+            } else {
+                list_height
+            };
             ScrollArea::vertical()
                 .id_salt("playlist_overview_cards_scroll")
-                .max_height(list_height)
+                .max_height(scroll_max_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let row_font = list_text_size();
@@ -1923,23 +2460,66 @@ fn render_playlists_overview(
 
                     let scroll_row_w = (ui.available_width() - 12.0).max(160.0);
                     let card_inner_w = (scroll_row_w - 16.0).max(132.0);
+                    let shift_down = ui.ctx().input(|i| i.modifiers.shift);
 
                     for (idx, pl) in playlists.iter().enumerate() {
                         let pl_col = playlist_display_color(pl);
                         let is_active = state.active_playlist_id == Some(pl.id);
+                        let is_checked = state.overview_multi_select
+                            && state.overview_checked_ids.contains(&pl.id);
                         let is_kbd_focused = state.focused_overview_playlist_id == Some(pl.id);
-                        let base_fill = if is_active {
-                            tint_surface(pl_col, 0.16)
+                        let is_reorder_src = pl_drag_active
+                            && (state.dragging_playlist_idx == Some(idx)
+                                || pl_drag_payload
+                                    .as_ref()
+                                    .is_some_and(|p| p.playlist_id == pl.id));
+                        let base_fill = if is_reorder_src {
+                            tint_surface(pl_col, 0.28)
+                        } else if is_active {
+                            tint_surface(pl_col, 0.22)
+                        } else if is_checked {
+                            tint_surface(pl_col, 0.14)
                         } else if is_kbd_focused {
-                            tint_surface(pl_col, 0.12)
+                            tint_surface(pl_col, 0.11)
                         } else {
-                            tint_surface(pl_col, 0.07)
+                            tint_surface(pl_col, 0.06)
                         };
-                        let border_stroke = if is_active || is_kbd_focused {
-                            Stroke::new(1.25_f32, pl_col.gamma_multiply(0.7))
+                        let border_stroke = if is_reorder_src || is_active {
+                            Stroke::new(2.0_f32, pl_col)
+                        } else if is_checked {
+                            Stroke::new(1.5_f32, accent_emerald())
+                        } else if is_kbd_focused {
+                            Stroke::new(1.25_f32, pl_col.gamma_multiply(0.75))
                         } else {
                             Stroke::new(1.0_f32, pl_col.gamma_multiply(0.28))
                         };
+
+                        let box_h_id = ui.make_persistent_id(("playlist_box_h", pl.id));
+                        let prev_h = ui.ctx().data(|d| d.get_temp::<f32>(box_h_id)).unwrap_or(46.0);
+                        let predicted_rect = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            Vec2::new(scroll_row_w, prev_h),
+                        );
+                        let box_id = ui.make_persistent_id(("playlist_box_interact", pl.id));
+                        let box_resp = ui
+                            .interact(predicted_rect, box_id, egui::Sense::click_and_drag())
+                            .on_hover_cursor(if pl_drag_active {
+                                egui::CursorIcon::Grabbing
+                            } else {
+                                egui::CursorIcon::Grab
+                            })
+                            .on_hover_text(if idx < 10 {
+                                let k = if idx == 9 { 0 } else { idx + 1 };
+                                format!(
+                                    "Click box to select \"{}\" as P target • Double-click box or click name to open • Drag to reorder • Alt+{k} select • Ctrl+{k} add track",
+                                    pl.name
+                                )
+                            } else {
+                                format!(
+                                    "Click box to select \"{}\" as P target • Double-click box or click name to open • Drag to reorder • Right-click to customize",
+                                    pl.name
+                                )
+                            });
 
                         let card_resp = egui::Frame::none()
                             .fill(base_fill)
@@ -1953,21 +2533,69 @@ fn render_playlists_overview(
                                     ui,
                                     actions_w,
                                     |ui| {
+                                        if state.overview_multi_select {
+                                            let mut checked =
+                                                state.overview_checked_ids.contains(&pl.id);
+                                            if ui
+                                                .checkbox(&mut checked, "")
+                                                .on_hover_text(
+                                                    "Include playlist in multi-set export (Shift+click for range)",
+                                                )
+                                                .changed()
+                                            {
+                                                if shift_down {
+                                                    if let Some(anchor_id) =
+                                                        state.overview_last_checked_id
+                                                    {
+                                                        if let (Some(a), Some(b)) = (
+                                                            playlists
+                                                                .iter()
+                                                                .position(|p| p.id == anchor_id),
+                                                            Some(idx),
+                                                        ) {
+                                                            let (lo, hi) =
+                                                                if a <= b { (a, b) } else { (b, a) };
+                                                            for p in &playlists[lo..=hi] {
+                                                                if checked {
+                                                                    state
+                                                                        .overview_checked_ids
+                                                                        .insert(p.id);
+                                                                } else {
+                                                                    state
+                                                                        .overview_checked_ids
+                                                                        .remove(&p.id);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if checked {
+                                                    state.overview_checked_ids.insert(pl.id);
+                                                } else {
+                                                    state.overview_checked_ids.remove(&pl.id);
+                                                }
+                                                state.overview_last_checked_id = Some(pl.id);
+                                            }
+                                        }
+
                                         let (dot_r, _) = ui.allocate_exact_size(
                                             Vec2::new(10.0, 14.0),
                                             egui::Sense::hover(),
                                         );
                                         ui.painter().circle_filled(dot_r.center(), 4.2, pl_col);
 
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:0width$}",
-                                                idx + 1,
-                                                width = pad_width
-                                            ))
-                                            .monospace()
-                                            .size(sub_font)
-                                            .color(pl_col),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{:0width$}",
+                                                    idx + 1,
+                                                    width = pad_width
+                                                ))
+                                                .monospace()
+                                                .size(sub_font)
+                                                .color(pl_col),
+                                            )
+                                            .selectable(false),
                                         );
 
                                         let name_rt = RichText::new(&pl.name)
@@ -1980,7 +2608,8 @@ fn render_playlists_overview(
                                             ui.add(
                                                 egui::Label::new(name_rt)
                                                     .wrap()
-                                                    .sense(egui::Sense::click()),
+                                                    .selectable(false)
+                                                    .sense(egui::Sense::click_and_drag()),
                                             )
                                         })
                                         .inner
@@ -2027,17 +2656,76 @@ fn render_playlists_overview(
                                         }
                                     },
                                 );
-                                let click_resp = click_resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(format!(
-                                        "Click to view tracks in \"{}\" • Right-click to change color or manage",
+                                let name_tip = if idx < 10 {
+                                    let k = if idx == 9 { 0 } else { idx + 1 };
+                                    format!(
+                                        "Click name to open \"{}\" • Drag to reorder • Alt+{k} select • Ctrl+{k} add track",
                                         pl.name
-                                    ));
+                                    )
+                                } else {
+                                    format!(
+                                        "Click name to open \"{}\" • Drag to reorder • Right-click to change color or manage",
+                                        pl.name
+                                    )
+                                };
+                                let click_resp = click_resp
+                                    .on_hover_cursor(if pl_drag_active {
+                                        egui::CursorIcon::Grabbing
+                                    } else {
+                                        egui::CursorIcon::PointingHand
+                                    })
+                                    .on_hover_text(name_tip);
                                 if click_resp.clicked() {
                                     set_set_builder_focused(ui.ctx(), true);
                                     state.focused_overview_playlist_id = Some(pl.id);
                                     pending_action =
                                         Some(PlaylistOverviewAction::OpenTracks(pl.clone()));
+                                }
+
+                                ui.horizontal(|ui| {
+                                    let indent = if state.overview_multi_select { 52.0 } else { 28.0 };
+                                    ui.add_space(indent);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} track(s) • {}",
+                                                pl.track_count,
+                                                format_duration_compact(pl.total_duration_secs)
+                                            ))
+                                            .monospace()
+                                            .size(sub_font)
+                                            .color(text_muted()),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    if is_active {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("• Selected (P)")
+                                                    .size(sub_font)
+                                                    .strong()
+                                                    .color(pl_col),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    }
+                                });
+
+                                if !drag_active
+                                    && !pl_drag_active
+                                    && (click_resp.drag_started() || box_resp.drag_started())
+                                {
+                                    set_set_builder_focused(ui.ctx(), true);
+                                    state.focused_overview_playlist_id = Some(pl.id);
+                                    state.dragging_playlist_idx = Some(idx);
+                                    egui::DragAndDrop::set_payload(
+                                        ui.ctx(),
+                                        PlaylistReorderDragPayload {
+                                            playlist_id: pl.id,
+                                            name: pl.name.clone(),
+                                            color: pl_col,
+                                        },
+                                    );
                                 }
                                 if click_resp.secondary_clicked() {
                                     set_set_builder_focused(ui.ctx(), true);
@@ -2057,46 +2745,39 @@ fn render_playlists_overview(
                                             just_opened: true,
                                         });
                                 }
-
-                                ui.horizontal(|ui| {
-                                    ui.add_space(28.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} track(s) • {}",
-                                            pl.track_count,
-                                            format_duration_compact(pl.total_duration_secs)
-                                        ))
-                                        .monospace()
-                                        .size(sub_font)
-                                        .color(text_muted()),
-                                    );
-                                    if is_active {
-                                        ui.label(
-                                            RichText::new("• Active")
-                                                .size(sub_font)
-                                                .strong()
-                                                .color(pl_col),
-                                        );
-                                    }
-                                });
                             });
 
                         let card_rect = card_resp.response.rect;
+                        ui.ctx().data_mut(|d| d.insert_temp(box_h_id, card_rect.height()));
+
                         // Left colored strip inside card
+                        let bar_w = if is_active { 5.5_f32 } else { 3.5_f32 };
                         let bar_rect = egui::Rect::from_min_max(
                             egui::pos2(card_rect.left() + 1.0, card_rect.top() + 2.0),
-                            egui::pos2(card_rect.left() + 4.5, card_rect.bottom() - 2.0),
+                            egui::pos2(card_rect.left() + 1.0 + bar_w, card_rect.bottom() - 2.0),
                         );
                         ui.painter()
                             .rect_filled(bar_rect, Rounding::same(2.0), pl_col);
 
-                        // Also allow right-clicking anywhere on the card
-                        if card_resp.response.secondary_clicked() {
+                        if box_resp.double_clicked() {
                             set_set_builder_focused(ui.ctx(), true);
                             state.focused_overview_playlist_id = Some(pl.id);
-                            let pos = card_resp
-                                .response
+                            pending_action =
+                                Some(PlaylistOverviewAction::OpenTracks(pl.clone()));
+                        } else if box_resp.clicked() {
+                            set_set_builder_focused(ui.ctx(), true);
+                            state.focused_overview_playlist_id = Some(pl.id);
+                            pending_action =
+                                Some(PlaylistOverviewAction::SelectPlaylist(pl.clone()));
+                        }
+
+                        // Also allow right-clicking anywhere on the box
+                        if box_resp.secondary_clicked() || card_resp.response.secondary_clicked() {
+                            set_set_builder_focused(ui.ctx(), true);
+                            state.focused_overview_playlist_id = Some(pl.id);
+                            let pos = box_resp
                                 .interact_pointer_pos()
+                                .or_else(|| card_resp.response.interact_pointer_pos())
                                 .unwrap_or(card_rect.center());
                             state.overview_context_menu = Some(PlaylistOverviewContextMenu {
                                 pos,
@@ -2126,13 +2807,41 @@ fn render_playlists_overview(
                                     egui::DragAndDrop::take_payload::<TrackDragPayload>(ui.ctx())
                                 {
                                     let from_other = dropped.from_playlist_id;
+                                    let dst_before = db
+                                        .get_playlist_snapshot(pl.id)
+                                        .ok()
+                                        .flatten()
+                                        .map(|s| s.track_ids)
+                                        .unwrap_or_default();
                                     match db.append_tracks_to_playlist(pl.id, &dropped.track_ids) {
                                         Ok((added, skipped)) => {
+                                            let mut ops = Vec::new();
+                                            if added > 0 {
+                                                let dst_after = db
+                                                    .get_playlist_snapshot(pl.id)
+                                                    .ok()
+                                                    .flatten()
+                                                    .map(|s| s.track_ids)
+                                                    .unwrap_or_default();
+                                                if dst_before != dst_after {
+                                                    ops.push(UndoOp::PlaylistItemsChange {
+                                                        playlist_id: pl.id,
+                                                        before_track_ids: dst_before,
+                                                        after_track_ids: dst_after,
+                                                    });
+                                                }
+                                            }
                                             // If Shift is held while dragging from one playlist to another, move instead of copy
                                             let move_mode = ui.ctx().input(|i| i.modifiers.shift)
                                                 && from_other.is_some_and(|fid| fid != pl.id);
                                             if move_mode {
                                                 if let Some(src_pid) = from_other {
+                                                    let src_before = db
+                                                        .get_playlist_snapshot(src_pid)
+                                                        .ok()
+                                                        .flatten()
+                                                        .map(|s| s.track_ids)
+                                                        .unwrap_or_default();
                                                     let _ = db.remove_tracks_from_playlist(
                                                         src_pid,
                                                         &dropped.track_ids,
@@ -2140,7 +2849,31 @@ fn render_playlists_overview(
                                                     if state.active_playlist_id == Some(src_pid) {
                                                         state.remove_track_ids(&dropped.track_ids);
                                                     }
+                                                    let src_after = db
+                                                        .get_playlist_snapshot(src_pid)
+                                                        .ok()
+                                                        .flatten()
+                                                        .map(|s| s.track_ids)
+                                                        .unwrap_or_default();
+                                                    if src_before != src_after {
+                                                        ops.push(UndoOp::PlaylistItemsChange {
+                                                            playlist_id: src_pid,
+                                                            before_track_ids: src_before,
+                                                            after_track_ids: src_after,
+                                                        });
+                                                    }
                                                 }
+                                            }
+                                            if !ops.is_empty() {
+                                                let verb = if move_mode { "Move" } else { "Add" };
+                                                outcome.pending_undo_entries.push(UndoEntry::new(
+                                                    format!(
+                                                        "{verb} {} track(s) -> \"{}\"",
+                                                        dropped.track_ids.len(),
+                                                        pl.name
+                                                    ),
+                                                    ops,
+                                                ));
                                             }
                                             if is_active && added > 0 {
                                                 let _ = state.load_playlist(db, pl);
@@ -2165,6 +2898,33 @@ fn render_playlists_overview(
                                                 Some(format!("Add to playlist failed: {err}"));
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if pl_drag_active {
+                            if let Some(mpos) = pointer_pos {
+                                if card_rect.expand2(egui::vec2(6.0, 3.0)).contains(mpos) {
+                                    let insert_after = mpos.y >= card_rect.center().y;
+                                    let target_slot = if insert_after { idx + 1 } else { idx };
+                                    hovered_pl_insert_slot = Some(target_slot);
+                                    let line_y = if insert_after {
+                                        card_rect.bottom()
+                                    } else {
+                                        card_rect.top()
+                                    };
+                                    ui.painter().line_segment(
+                                        [
+                                            egui::pos2(card_rect.left() + 4.0, line_y),
+                                            egui::pos2(card_rect.right() - 4.0, line_y),
+                                        ],
+                                        Stroke::new(2.5_f32, accent_cyan()),
+                                    );
+                                    ui.painter().circle_filled(
+                                        egui::pos2(card_rect.left() + 6.0, line_y),
+                                        3.5,
+                                        accent_cyan(),
+                                    );
                                 }
                             }
                         }
@@ -2214,6 +2974,15 @@ fn render_playlists_overview(
                                                 "Created \"{name}\" ({} track(s))",
                                                 state.draft_track_ids.len()
                                             ));
+                                            if let Ok(Some(snap)) = db.get_playlist_snapshot(new_id) {
+                                                outcome.pending_undo_entries.push(UndoEntry::new(
+                                                    format!("Create playlist \"{name}\""),
+                                                    vec![UndoOp::PlaylistLifecycle {
+                                                        snapshot: snap,
+                                                        existed_before: false,
+                                                    }],
+                                                ));
+                                            }
                                             outcome.reload_playlists = true;
                                         }
                                         Err(err) => {
@@ -2226,11 +2995,69 @@ fn render_playlists_overview(
                         }
                     }
                 });
+
+            if pl_drag_active {
+                if let (Some(payload), Some(mpos)) = (pl_drag_payload.as_ref(), pointer_pos) {
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("playlist_reorder_drag_ghost"),
+                    ));
+                    let badge_pos = egui::pos2(mpos.x + 14.0, mpos.y + 12.0);
+                    let galley = painter.layout_no_wrap(
+                        payload.name.clone(),
+                        egui::FontId::proportional(12.0),
+                        text_primary(),
+                    );
+                    let badge_size = egui::vec2(galley.size().x + 24.0, galley.size().y + 10.0);
+                    let badge_rect = egui::Rect::from_min_size(badge_pos, badge_size);
+                    painter.rect_filled(badge_rect, Rounding::same(6.0), bg_elevated());
+                    painter.rect_stroke(
+                        badge_rect,
+                        Rounding::same(6.0),
+                        Stroke::new(1.5_f32, payload.color),
+                    );
+                    painter.circle_filled(
+                        egui::pos2(badge_rect.left() + 10.0, badge_rect.center().y),
+                        4.0,
+                        payload.color,
+                    );
+                    painter.galley(
+                        egui::pos2(badge_rect.left() + 18.0, badge_rect.top() + 5.0),
+                        galley,
+                        text_primary(),
+                    );
+                }
+
+                if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+                    state.dragging_playlist_idx = None;
+                    let _ = egui::DragAndDrop::take_payload::<PlaylistReorderDragPayload>(ui.ctx());
+                } else if ui.ctx().input(|i| i.pointer.any_released()) {
+                    let from_idx = state.dragging_playlist_idx.take();
+                    let _ = egui::DragAndDrop::take_payload::<PlaylistReorderDragPayload>(ui.ctx());
+                    if let (Some(from_idx), Some(insert_before)) =
+                        (from_idx, hovered_pl_insert_slot)
+                    {
+                        pending_action = Some(PlaylistOverviewAction::Reorder {
+                            from_idx,
+                            insert_before,
+                        });
+                    }
+                }
+            }
         }
     });
 
     if let Some(action) = pending_action {
         match action {
+            PlaylistOverviewAction::SelectPlaylist(pl) => {
+                if state.load_playlist(db, &pl) {
+                    state.status_banner = Some(format!(
+                        "Selected \"{}\" (Press P to add tracks)",
+                        pl.name
+                    ));
+                    outcome.reload_playlists = true;
+                }
+            }
             PlaylistOverviewAction::OpenTracks(pl) => {
                 if state.load_playlist(db, &pl) {
                     config.set_builder_show_playlists = false;
@@ -2241,12 +3068,44 @@ fn render_playlists_overview(
             PlaylistOverviewAction::OpenExport(pl) => {
                 if state.load_playlist(db, &pl) {
                     state.export_move_confirmed = false;
+                    state.export_batch_playlist_ids = None;
                     state.export_modal_open = true;
                     outcome.reload_playlists = true;
                 }
             }
             PlaylistOverviewAction::Delete(pid) => {
                 state.confirm_delete_id = Some(pid);
+            }
+            PlaylistOverviewAction::Reorder {
+                from_idx,
+                insert_before,
+            } => {
+                let current_ids: Vec<i64> = playlists.iter().map(|p| p.id).collect();
+                if let Some(new_ids) =
+                    compute_playlist_reorder(&current_ids, from_idx, insert_before)
+                {
+                    match db.reorder_playlists(&new_ids) {
+                        Ok(()) => {
+                            if let Some(moved) = playlists.get(from_idx) {
+                                state.focused_overview_playlist_id = Some(moved.id);
+                            }
+                            if current_ids != new_ids {
+                                outcome.pending_undo_entries.push(UndoEntry::new(
+                                    "Reorder playlists",
+                                    vec![UndoOp::PlaylistOrderChange {
+                                        before_ids: current_ids,
+                                        after_ids: new_ids,
+                                    }],
+                                ));
+                            }
+                            outcome.reload_playlists = true;
+                        }
+                        Err(err) => {
+                            state.status_banner =
+                                Some(format!("Reorder playlists failed: {err}"));
+                        }
+                    }
+                }
             }
         }
     }
@@ -2257,6 +3116,8 @@ fn render_playlists_overview(
     render_export_modal(
         ui.ctx(),
         config,
+        db,
+        playlists,
         draft_tracks,
         is_exporting,
         state,
@@ -2362,8 +3223,20 @@ fn render_track_context_menu(
                         &other_playlists,
                         "copy_pl_scroll",
                         |target_pl| {
-                            match db.append_tracks_to_playlist(target_pl.id, &menu.target_ids) {
-                                Ok((added, skipped)) => {
+                            match append_tracks_to_playlist_with_undo(
+                                db,
+                                target_pl.id,
+                                format!(
+                                    "Copy {} track(s) -> \"{}\"",
+                                    menu.target_ids.len(),
+                                    target_pl.name
+                                ),
+                                &menu.target_ids,
+                            ) {
+                                Ok(((added, skipped), undo_opt)) => {
+                                    if let Some(entry) = undo_opt {
+                                        outcome.pending_undo_entries.push(entry);
+                                    }
                                     state.status_banner = Some(match (added, skipped) {
                                         (0, _) => format!("Already in \"{}\"", target_pl.name),
                                         (a, _) => format!(
@@ -2399,12 +3272,58 @@ fn render_track_context_menu(
                         &other_playlists,
                         "move_pl_scroll",
                         |target_pl| {
+                            let dst_before = db
+                                .get_playlist_snapshot(target_pl.id)
+                                .ok()
+                                .flatten()
+                                .map(|s| s.track_ids)
+                                .unwrap_or_default();
                             match db.append_tracks_to_playlist(target_pl.id, &menu.target_ids) {
                                 Ok((added, _)) => {
+                                    let src_before = state.draft_track_ids.clone();
+                                    let was_uncreated = state.active_playlist_id.is_none();
                                     state.remove_track_ids(&menu.target_ids);
                                     state.persist_active_playlist(db, playlists);
+                                    let mut ops = Vec::new();
+                                    if added > 0 {
+                                        let dst_after = db
+                                            .get_playlist_snapshot(target_pl.id)
+                                            .ok()
+                                            .flatten()
+                                            .map(|s| s.track_ids)
+                                            .unwrap_or_default();
+                                        if dst_before != dst_after {
+                                            ops.push(UndoOp::PlaylistItemsChange {
+                                                playlist_id: target_pl.id,
+                                                before_track_ids: dst_before,
+                                                after_track_ids: dst_after,
+                                            });
+                                        }
+                                    }
+                                    if !was_uncreated {
+                                        if let Some(src_pid) = state.active_playlist_id {
+                                            if src_before != state.draft_track_ids {
+                                                ops.push(UndoOp::PlaylistItemsChange {
+                                                    playlist_id: src_pid,
+                                                    before_track_ids: src_before,
+                                                    after_track_ids: state.draft_track_ids.clone(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    if !ops.is_empty() {
+                                        outcome.pending_undo_entries.push(UndoEntry::new(
+                                            format!(
+                                                "Move {} track(s) \"{}\" -> \"{}\"",
+                                                menu.target_ids.len(),
+                                                state.active_name,
+                                                target_pl.name
+                                            ),
+                                            ops,
+                                        ));
+                                    }
                                     state.status_banner = Some(format!(
-                                        "Moved {} track(s) -> \"{}\"{}",
+                                        "Moved {} track(s) -> \"{}\" (Ctrl+Z to Undo){}",
                                         menu.target_ids.len(),
                                         target_pl.name,
                                         if added == 0 { " (already present)" } else { "" }
@@ -2426,8 +3345,16 @@ fn render_track_context_menu(
                     if menu.primary_idx > 0
                         && ui.selectable_label(false, "Move to Top").clicked()
                     {
+                        let before = state.draft_track_ids.clone();
                         if state.move_item_to(menu.primary_idx, 0) {
-                            state.persist_active_playlist(db, playlists);
+                            persist_with_items_undo(
+                                state,
+                                db,
+                                playlists,
+                                outcome,
+                                format!("Move track to top in \"{}\"", state.active_name),
+                                before,
+                            );
                             outcome.reload_playlists = true;
                         }
                         close_menu = true;
@@ -2435,9 +3362,17 @@ fn render_track_context_menu(
                     if menu.primary_idx + 1 < state.draft_track_ids.len()
                         && ui.selectable_label(false, "Move to Bottom").clicked()
                     {
+                        let before = state.draft_track_ids.clone();
                         let end = state.draft_track_ids.len();
                         if state.move_item_to(menu.primary_idx, end) {
-                            state.persist_active_playlist(db, playlists);
+                            persist_with_items_undo(
+                                state,
+                                db,
+                                playlists,
+                                outcome,
+                                format!("Move track to bottom in \"{}\"", state.active_name),
+                                before,
+                            );
                             outcome.reload_playlists = true;
                         }
                         close_menu = true;
@@ -2458,6 +3393,8 @@ fn render_track_context_menu(
                     )
                     .clicked()
                 {
+                    let before = state.draft_track_ids.clone();
+                    let removed_n = menu.target_ids.len();
                     delete_playlist_tracks_with_autoplay(
                         &menu.target_ids,
                         visible_ids,
@@ -2466,7 +3403,18 @@ fn render_track_context_menu(
                         config,
                         audio,
                     );
-                    state.persist_active_playlist(db, playlists);
+                    persist_with_items_undo(
+                        state,
+                        db,
+                        playlists,
+                        outcome,
+                        format!("Remove {removed_n} track(s) from \"{}\"", state.active_name),
+                        before,
+                    );
+                    state.status_banner = Some(format!(
+                        "Removed {removed_n} track(s) from \"{}\" (Ctrl+Z to Undo)",
+                        state.active_name
+                    ));
                     outcome.reload_playlists = true;
                     close_menu = true;
                 }
@@ -2598,13 +3546,24 @@ fn render_overview_context_menu(
                                     Stroke::new(1.5_f32, text_primary()),
                                 );
                             }
-                            if resp.clicked()
-                                && db.set_playlist_color(menu.playlist.id, Some(hex)).is_ok()
-                            {
-                                menu.playlist.color_hex = Some(hex.to_string());
-                                menu.picker_rgb = [swatch.r(), swatch.g(), swatch.b()];
-                                menu.hex_input = hex.to_string();
-                                outcome.reload_playlists = true;
+                            if resp.clicked() {
+                                let prev_col = menu.playlist.color_hex.clone();
+                                if db.set_playlist_color(menu.playlist.id, Some(hex)).is_ok() {
+                                    outcome.pending_undo_entries.push(UndoEntry::new(
+                                        format!("Change color of \"{}\"", menu.playlist.name),
+                                        vec![UndoOp::PlaylistMetaChange {
+                                            playlist_id: menu.playlist.id,
+                                            before_name: menu.playlist.name.clone(),
+                                            after_name: menu.playlist.name.clone(),
+                                            before_color: prev_col,
+                                            after_color: Some(hex.to_string()),
+                                        }],
+                                    ));
+                                    menu.playlist.color_hex = Some(hex.to_string());
+                                    menu.picker_rgb = [swatch.r(), swatch.g(), swatch.b()];
+                                    menu.hex_input = hex.to_string();
+                                    outcome.reload_playlists = true;
+                                }
                             }
                         }
                     }
@@ -2625,10 +3584,21 @@ fn render_overview_context_menu(
                     )
                     .changed()
                     {
+                        let prev_col = menu.playlist.color_hex.clone();
                         menu.picker_rgb = [picker_col.r(), picker_col.g(), picker_col.b()];
                         let hex = format_hex_rgb(picker_col);
                         menu.hex_input = hex.clone();
                         if db.set_playlist_color(menu.playlist.id, Some(&hex)).is_ok() {
+                            outcome.pending_undo_entries.push(UndoEntry::new(
+                                format!("Change color of \"{}\"", menu.playlist.name),
+                                vec![UndoOp::PlaylistMetaChange {
+                                    playlist_id: menu.playlist.id,
+                                    before_name: menu.playlist.name.clone(),
+                                    after_name: menu.playlist.name.clone(),
+                                    before_color: prev_col,
+                                    after_color: Some(hex.clone()),
+                                }],
+                            ));
                             menu.playlist.color_hex = Some(hex);
                             outcome.reload_playlists = true;
                         }
@@ -2637,10 +3607,22 @@ fn render_overview_context_menu(
                         .small_button("Auto Color")
                         .on_hover_text("Reset to automatic playlist color")
                         .clicked()
-                        && db.set_playlist_color(menu.playlist.id, None).is_ok()
                     {
-                        menu.playlist.color_hex = None;
-                        outcome.reload_playlists = true;
+                        let prev_col = menu.playlist.color_hex.clone();
+                        if db.set_playlist_color(menu.playlist.id, None).is_ok() {
+                            outcome.pending_undo_entries.push(UndoEntry::new(
+                                format!("Reset color of \"{}\"", menu.playlist.name),
+                                vec![UndoOp::PlaylistMetaChange {
+                                    playlist_id: menu.playlist.id,
+                                    before_name: menu.playlist.name.clone(),
+                                    after_name: menu.playlist.name.clone(),
+                                    before_color: prev_col,
+                                    after_color: None,
+                                }],
+                            ));
+                            menu.playlist.color_hex = None;
+                            outcome.reload_playlists = true;
+                        }
                     }
                 });
 
@@ -2763,6 +3745,15 @@ fn render_save_as_modal(
                                 state.auto_loaded = true;
                                 state.status_banner =
                                     Some(format!("Created set \"{name_trimmed}\""));
+                                if let Ok(Some(snap)) = db.get_playlist_snapshot(new_id) {
+                                    outcome.pending_undo_entries.push(UndoEntry::new(
+                                        format!("Duplicate playlist \"{name_trimmed}\""),
+                                        vec![UndoOp::PlaylistLifecycle {
+                                            snapshot: snap,
+                                            existed_before: false,
+                                        }],
+                                    ));
+                                }
                                 state.save_as_open = false;
                                 outcome.reload_playlists = true;
                             }
@@ -2827,6 +3818,7 @@ fn render_delete_modal(
                     .button(RichText::new("Delete Playlist").color(accent_red()))
                     .clicked()
                 {
+                    let snap_opt = db.get_playlist_snapshot(pid).ok().flatten();
                     match db.delete_playlist(pid) {
                         Ok(()) => {
                             if state.active_playlist_id == Some(pid) {
@@ -2836,7 +3828,22 @@ fn render_delete_modal(
                                 state.draft_track_ids.clear();
                                 state.auto_loaded = false;
                             }
-                            state.status_banner = Some(format!("Deleted \"{target_name}\""));
+                            if let Some(snap) = snap_opt {
+                                state.last_deleted_playlist_id = Some(pid);
+                                outcome.pending_undo_entries.push(UndoEntry::new(
+                                    format!(
+                                        "Delete playlist \"{}\" ({} track(s))",
+                                        snap.name,
+                                        snap.track_ids.len()
+                                    ),
+                                    vec![UndoOp::PlaylistLifecycle {
+                                        snapshot: snap,
+                                        existed_before: true,
+                                    }],
+                                ));
+                            }
+                            state.status_banner =
+                                Some(format!("Deleted \"{target_name}\" (Ctrl+Z to Undo)"));
                             state.confirm_delete_id = None;
                             outcome.reload_playlists = true;
                         }
@@ -2860,6 +3867,8 @@ fn render_delete_modal(
 fn render_export_modal(
     ctx: &egui::Context,
     config: &mut AppConfig,
+    db: &CatalogDb,
+    playlists: &[PlaylistSummary],
     draft_tracks: &[TrackRecord],
     is_exporting: bool,
     state: &mut PlaylistViewState,
@@ -2879,30 +3888,97 @@ fn render_export_modal(
         .or_else(|| config.playlist_last_export_dir.clone())
         .or_else(|| default_sets_parent.clone());
 
+    let batch_summaries: Vec<&PlaylistSummary> = state
+        .export_batch_playlist_ids
+        .as_ref()
+        .map(|ids| {
+            let id_set: HashSet<i64> = ids.iter().copied().collect();
+            playlists
+                .iter()
+                .filter(|p| id_set.contains(&p.id))
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_batch_mode = state.export_batch_playlist_ids.is_some();
+
     let raw_name = if state.active_name.trim().is_empty() {
         "New Set"
     } else {
         state.active_name.trim()
     };
     let folder_name = sanitize_windows_folder_name(raw_name);
+    let modal_title = if is_batch_mode {
+        "Export Multiple Playlists to Folder"
+    } else {
+        "Export Set to Folder"
+    };
 
-    egui::Window::new("Export Set to Folder")
+    egui::Window::new(modal_title)
         .collapsible(false)
         .resizable(false)
         .fixed_size([520.0, 0.0])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .open(&mut keep_open)
         .show(ctx, |ui| {
-            let total_bytes: u64 = draft_tracks.iter().map(|t| t.file_size).sum();
-            ui.label(
-                RichText::new(format!(
-                    "Set \"{folder_name}\" ({} track(s) • {})",
-                    draft_tracks.len(),
-                    format_bytes(total_bytes)
-                ))
-                .strong()
-                .color(accent_cyan()),
-            );
+            let batch_non_empty: Vec<&PlaylistSummary> = batch_summaries
+                .iter()
+                .copied()
+                .filter(|p| p.track_count > 0)
+                .collect();
+            let batch_empty_count = batch_summaries.len().saturating_sub(batch_non_empty.len());
+
+            if is_batch_mode {
+                let total_tracks: usize = batch_non_empty.iter().map(|p| p.track_count).sum();
+                let total_secs: f64 = batch_non_empty.iter().map(|p| p.total_duration_secs).sum();
+                ui.label(
+                    RichText::new(format!(
+                        "{} Playlist(s) ({} track(s) • {})",
+                        batch_non_empty.len(),
+                        total_tracks,
+                        format_duration_compact(total_secs)
+                    ))
+                    .strong()
+                    .color(accent_cyan()),
+                );
+                if batch_empty_count > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "{batch_empty_count} empty playlist(s) have 0 tracks and will be skipped."
+                        ))
+                        .size(11.0)
+                        .color(accent_amber()),
+                    );
+                }
+                ui.add_space(4.0);
+                ScrollArea::vertical()
+                    .id_salt("batch_export_preview_scroll")
+                    .max_height(84.0)
+                    .show(ui, |ui| {
+                        for p in &batch_non_empty {
+                            ui.label(
+                                RichText::new(format!(
+                                    "• {} ({} track(s) • {})",
+                                    p.name,
+                                    p.track_count,
+                                    format_duration_compact(p.total_duration_secs)
+                                ))
+                                .size(11.5)
+                                .color(text_primary()),
+                            );
+                        }
+                    });
+            } else {
+                let total_bytes: u64 = draft_tracks.iter().map(|t| t.file_size).sum();
+                ui.label(
+                    RichText::new(format!(
+                        "Set \"{folder_name}\" ({} track(s) • {})",
+                        draft_tracks.len(),
+                        format_bytes(total_bytes)
+                    ))
+                    .strong()
+                    .color(accent_cyan()),
+                );
+            }
             ui.add_space(6.0);
 
             // Destination Folder Picker
@@ -2914,9 +3990,13 @@ fn render_export_modal(
                 .show(ui, |ui| {
                     ui.label(RichText::new("Destination Folder:").strong().size(12.0));
                     if let Some(ref parent) = active_parent {
-                        let full_target = parent.join(&folder_name);
+                        let target_preview = if is_batch_mode {
+                            parent.join("<Playlist Name>")
+                        } else {
+                            parent.join(&folder_name)
+                        };
                         ui.label(
-                            RichText::new(full_target.display().to_string())
+                            RichText::new(target_preview.display().to_string())
                                 .monospace()
                                 .size(11.5)
                                 .color(text_primary()),
@@ -3022,46 +4102,96 @@ fn render_export_modal(
 
             ui.add_space(10.0);
 
-            let can_run = !draft_tracks.is_empty()
+            let has_exportable = if is_batch_mode {
+                !batch_non_empty.is_empty()
+            } else {
+                !draft_tracks.is_empty()
+            };
+            let can_run = has_exportable
                 && active_parent.is_some()
                 && !is_exporting
                 && (state.export_mode == PlaylistExportMode::Copy || state.export_move_confirmed);
 
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(can_run, |ui| {
+                    let run_lbl = if is_batch_mode {
+                        format!(
+                            "Export {} Set{} Now",
+                            batch_non_empty.len(),
+                            if batch_non_empty.len() == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        "Export Set Now".to_string()
+                    };
                     if ui
-                        .button(RichText::new("Export Set Now").strong().color(accent_emerald()))
+                        .button(RichText::new(run_lbl).strong().color(accent_emerald()))
                         .clicked()
                     {
                         if let Some(dest_parent_dir) = active_parent.clone() {
-                            if state.export_mode == PlaylistExportMode::Move {
-                                if let Some(playing_id) = audio.current_track_id() {
-                                    if state.draft_track_ids.contains(&playing_id) {
-                                        audio.stop();
+                            if is_batch_mode {
+                                let mut items = Vec::with_capacity(batch_non_empty.len());
+                                let mut all_ids = HashSet::new();
+                                for p in &batch_non_empty {
+                                    if let Ok(tracks) = db.get_playlist_tracks(p.id) {
+                                        let tids: Vec<i64> =
+                                            tracks.into_iter().map(|t| t.id).collect();
+                                        all_ids.extend(tids.iter().copied());
+                                        items.push(BatchPlaylistExportItem {
+                                            playlist_name: p.name.clone(),
+                                            track_ids: tids,
+                                        });
                                     }
                                 }
+                                if state.export_mode == PlaylistExportMode::Move {
+                                    if let Some(playing_id) = audio.current_track_id() {
+                                        if all_ids.contains(&playing_id) {
+                                            audio.stop();
+                                        }
+                                    }
+                                }
+                                engine.send(EngineCommand::ExportPlaylistsBatch(
+                                    BatchPlaylistExportOptions {
+                                        playlists: items,
+                                        dest_parent_dir,
+                                        mode: state.export_mode,
+                                        prefix_track_numbers: config.playlist_export_prefix_numbers,
+                                        write_m3u8: config.playlist_export_write_m3u8,
+                                        overwrite_existing: state.export_overwrite,
+                                    },
+                                ));
+                            } else {
+                                if state.export_mode == PlaylistExportMode::Move {
+                                    if let Some(playing_id) = audio.current_track_id() {
+                                        if state.draft_track_ids.contains(&playing_id) {
+                                            audio.stop();
+                                        }
+                                    }
+                                }
+                                engine.send(EngineCommand::ExportPlaylist(PlaylistExportOptions {
+                                    playlist_name: folder_name.clone(),
+                                    track_ids: state.draft_track_ids.clone(),
+                                    dest_parent_dir,
+                                    mode: state.export_mode,
+                                    prefix_track_numbers: config.playlist_export_prefix_numbers,
+                                    write_m3u8: config.playlist_export_write_m3u8,
+                                    overwrite_existing: state.export_overwrite,
+                                }));
                             }
-                            engine.send(EngineCommand::ExportPlaylist(PlaylistExportOptions {
-                                playlist_name: folder_name.clone(),
-                                track_ids: state.draft_track_ids.clone(),
-                                dest_parent_dir,
-                                mode: state.export_mode,
-                                prefix_track_numbers: config.playlist_export_prefix_numbers,
-                                write_m3u8: config.playlist_export_write_m3u8,
-                                overwrite_existing: state.export_overwrite,
-                            }));
                             state.export_modal_open = false;
+                            state.export_batch_playlist_ids = None;
                         }
                     }
                 });
                 if ui.button("Cancel").clicked() {
                     state.export_modal_open = false;
+                    state.export_batch_playlist_ids = None;
                 }
             });
         });
 
     if !keep_open {
         state.export_modal_open = false;
+        state.export_batch_playlist_ids = None;
     }
 }
 
@@ -3245,8 +4375,12 @@ mod tests {
             comment: None,
             musical_key: key.map(ToString::to_string),
             file_mtime: None,
+            bitrate_kbps: None,
+            sample_rate_hz: None,
+            audio_fp: None,
             status: TrackStatus::Sorted,
             duplicate_of_path: None,
+            dupe_reason: None,
             batch_id: "batch-1".to_string(),
         })
         .unwrap()
@@ -3380,6 +4514,7 @@ mod tests {
                                     &playlists,
                                     &draft_tracks,
                                     false,
+                                    None,
                                     &mut state,
                                     &mut audio,
                                     &engine,
@@ -3398,6 +4533,659 @@ mod tests {
                 "SidePanel width drifted when show_playlists={show_playlists}: first={first}, last={last}, widths={widths:?}"
             );
         }
+
+        engine.shutdown(std::time::Duration::from_secs(1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drag_reordering_playlists_persists_custom_order_in_db() {
+        assert_eq!(compute_playlist_reorder(&[10, 20, 30], 0, 0), None);
+        assert_eq!(compute_playlist_reorder(&[10, 20, 30], 0, 1), None);
+        assert_eq!(
+            compute_playlist_reorder(&[10, 20, 30], 0, 2),
+            Some(vec![20, 10, 30])
+        );
+        assert_eq!(
+            compute_playlist_reorder(&[10, 20, 30], 0, 3),
+            Some(vec![20, 30, 10])
+        );
+        assert_eq!(
+            compute_playlist_reorder(&[10, 20, 30], 2, 0),
+            Some(vec![30, 10, 20])
+        );
+        assert_eq!(
+            compute_playlist_reorder(&[10, 20, 30], 1, 3),
+            Some(vec![10, 30, 20])
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "muzjetter_pl_reorder_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lib.db");
+        let db = CatalogDb::open(&db_path).unwrap();
+
+        let t1 = seed_track_with_meta(&db, r"C:\music\t1.mp3", Some(126.0), Some("8A"));
+        let p1 = db.create_playlist("Warmup", &[]).unwrap();
+        let p2 = db.create_playlist("Peak", &[]).unwrap();
+        let p3 = db.create_playlist("Closing", &[]).unwrap();
+
+        let initial_ids: Vec<i64> = db.list_playlists().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(initial_ids, vec![p3, p2, p1]);
+
+        let reordered = compute_playlist_reorder(&initial_ids, 2, 0).unwrap();
+        assert_eq!(reordered, vec![p1, p3, p2]);
+        db.reorder_playlists(&reordered).unwrap();
+
+        let after_reorder: Vec<i64> = db.list_playlists().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(after_reorder, vec![p1, p3, p2]);
+
+        // Editing a playlist must not reset the custom drag order.
+        let _ = db.append_tracks_to_playlist(p2, &[t1]).unwrap();
+        let after_edit: Vec<i64> = db.list_playlists().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(after_edit, vec![p1, p3, p2]);
+
+        // Creating a new playlist places it at top while keeping existing custom order.
+        let p4 = db.create_playlist("Afterhours", &[]).unwrap();
+        drop(db);
+
+        let reopened = CatalogDb::open(&db_path).unwrap();
+        let persisted: Vec<i64> = reopened
+            .list_playlists()
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(persisted, vec![p4, p1, p3, p2]);
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn digit_slot_for_key_maps_digits_one_through_zero_to_first_ten_playlists() {
+        assert_eq!(digit_slot_for_key(egui::Key::Num1), Some(0));
+        assert_eq!(digit_slot_for_key(egui::Key::Num5), Some(4));
+        assert_eq!(digit_slot_for_key(egui::Key::Num9), Some(8));
+        assert_eq!(digit_slot_for_key(egui::Key::Num0), Some(9));
+        assert_eq!(digit_slot_for_key(egui::Key::P), None);
+    }
+
+    #[test]
+    fn overview_box_click_selects_without_closing_and_double_click_or_name_opens() {
+        let dir = std::env::temp_dir().join(format!(
+            "muzjetter_overview_click_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = CatalogDb::open(&dir.join("lib.db")).unwrap();
+        let t1 = seed_track_with_meta(&db, r"C:\music\a.mp3", Some(125.0), Some("8A"));
+        let p1 = db.create_playlist("First Crate", &[t1]).unwrap();
+        let p2 = db.create_playlist("Second Crate", &[t1]).unwrap();
+        // Second Crate is created last so it sits first; load First Crate initially
+        let playlists = db.list_playlists().unwrap();
+        let draft_tracks = db.get_playlist_tracks(p1).unwrap();
+
+        let mut state = PlaylistViewState::default();
+        let p1_sum = playlists.iter().find(|p| p.id == p1).unwrap();
+        state.load_playlist(&db, p1_sum);
+        let mut config = AppConfig {
+            set_builder_show_playlists: true,
+            ..Default::default()
+        };
+        let mut audio = AudioPlayer::new(None, 0.5);
+        let mut engine = EngineHandle::spawn(config.clone(), db.clone(), || {});
+        let ctx = egui::Context::default();
+
+        // Warm up 2 frames so box height cache & layout rects settle
+        let mut second_card_pos = Pos2::ZERO;
+        let run_step = |events: Vec<egui::Event>,
+                        time_secs: f64,
+                        cfg: &mut AppConfig,
+                        st: &mut PlaylistViewState,
+                        aud: &mut AudioPlayer|
+         -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                time: Some(time_secs),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::SidePanel::right("overview_click_test_panel")
+                        .default_width(340.0)
+                        .show_inside(ui, |ui| {
+                            let _ = render_playlist_panel(
+                                ui,
+                                cfg,
+                                &db,
+                                &playlists,
+                                &draft_tracks,
+                                false,
+                                None,
+                                st,
+                                aud,
+                                &engine,
+                            );
+                        });
+                    egui::CentralPanel::default().show_inside(ui, |_ui| {});
+                });
+            })
+        };
+
+        for f in 0..3 {
+            let _ = run_step(Vec::new(), f as f64 * 0.05, &mut config, &mut state, &mut audio);
+        }
+        let out = run_step(Vec::new(), 0.25, &mut config, &mut state, &mut audio);
+        let mut second_name_pos = Pos2::ZERO;
+        let mut first_box_bottom_pos = Pos2::ZERO;
+        let mut card_index = 0usize;
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+                if ts.galley.text().contains("Second Crate") && second_name_pos == Pos2::ZERO {
+                    second_name_pos = egui::pos2(ts.pos.x + 12.0, ts.pos.y + 6.0);
+                }
+                if ts.galley.text().contains("1 track(s)") {
+                    if card_index == 0 {
+                        second_card_pos = egui::pos2(ts.pos.x + 20.0, ts.pos.y + 4.0);
+                    } else if card_index == 1 {
+                        first_box_bottom_pos = egui::pos2(ts.pos.x + 20.0, ts.pos.y + 8.0);
+                    }
+                    card_index += 1;
+                }
+            }
+        }
+        assert_ne!(second_card_pos, Pos2::ZERO);
+        assert_ne!(second_name_pos, Pos2::ZERO);
+        assert_ne!(first_box_bottom_pos, Pos2::ZERO);
+
+        // Single-click the box's stats row -> selects p2 as active without closing Playlists overview
+        for ev in [
+            egui::Event::PointerMoved(second_card_pos),
+            egui::Event::PointerButton {
+                pos: second_card_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: second_card_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ] {
+            let _ = run_step(vec![ev], 0.6, &mut config, &mut state, &mut audio);
+        }
+        let _ = run_step(Vec::new(), 0.65, &mut config, &mut state, &mut audio);
+        assert_eq!(state.active_playlist_id, Some(p2));
+        assert!(config.set_builder_show_playlists);
+
+        // Double-click the box -> opens Tracks view for p2
+        let _ = run_step(
+            vec![
+                egui::Event::PointerButton {
+                    pos: second_card_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: second_card_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.70,
+            &mut config,
+            &mut state,
+            &mut audio,
+        );
+        let _ = run_step(
+            vec![
+                egui::Event::PointerButton {
+                    pos: second_card_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: second_card_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.80,
+            &mut config,
+            &mut state,
+            &mut audio,
+        );
+        assert_eq!(state.active_playlist_id, Some(p2));
+        assert!(!config.set_builder_show_playlists);
+
+        // Single-click playlist name -> also opens playlist directly
+        config.set_builder_show_playlists = true;
+        state.load_playlist(&db, p1_sum);
+        for f in 0..2 {
+            let _ = run_step(Vec::new(), 1.0 + f as f64 * 0.05, &mut config, &mut state, &mut audio);
+        }
+        for ev in [
+            egui::Event::PointerMoved(second_name_pos),
+            egui::Event::PointerButton {
+                pos: second_name_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: second_name_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ] {
+            let _ = run_step(vec![ev], 1.15, &mut config, &mut state, &mut audio);
+        }
+        assert_eq!(state.active_playlist_id, Some(p2));
+        assert!(!config.set_builder_show_playlists);
+
+        // Whole-box drag from stats row (not title) reorders p2 down past p1 in DB
+        config.set_builder_show_playlists = true;
+        for f in 0..2 {
+            let _ = run_step(Vec::new(), 1.3 + f as f64 * 0.05, &mut config, &mut state, &mut audio);
+        }
+        let drag_steps = [
+            vec![
+                egui::Event::PointerMoved(second_card_pos),
+                egui::Event::PointerButton {
+                    pos: second_card_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerMoved(egui::pos2(
+                second_card_pos.x,
+                second_card_pos.y + 18.0,
+            ))],
+            vec![egui::Event::PointerMoved(first_box_bottom_pos)],
+            vec![egui::Event::PointerButton {
+                pos: first_box_bottom_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        for (i, evs) in drag_steps.into_iter().enumerate() {
+            let _ = run_step(evs, 1.5 + i as f64 * 0.05, &mut config, &mut state, &mut audio);
+        }
+        let reordered_ids: Vec<i64> = db.list_playlists().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(reordered_ids, vec![p1, p2]);
+
+        engine.shutdown(std::time::Duration::from_secs(1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extra_mouse_buttons_toggle_tracks_and_playlists() {
+        let dir = std::env::temp_dir().join(format!(
+            "muzjetter_mouse_extra_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = CatalogDb::open(&dir.join("lib.db")).unwrap();
+        let t1 = seed_track_with_meta(&db, r"C:\music\m1.mp3", Some(125.0), Some("8A"));
+        let p1 = db.create_playlist("Crate A", &[t1]).unwrap();
+        let playlists = db.list_playlists().unwrap();
+        let draft_tracks = db.get_playlist_tracks(p1).unwrap();
+
+        let mut state = PlaylistViewState::default();
+        state.load_playlist(&db, &playlists[0]);
+        let mut config = AppConfig::default();
+        assert!(!config.set_builder_show_playlists);
+        let mut audio = AudioPlayer::new(None, 0.5);
+        let mut engine = EngineHandle::spawn(config.clone(), db.clone(), || {});
+        let ctx = egui::Context::default();
+
+        let click_extra = |btn: egui::PointerButton,
+                           t: f64,
+                           cfg: &mut AppConfig,
+                           st: &mut PlaylistViewState,
+                           aud: &mut AudioPlayer| {
+            let pos = egui::pos2(1100.0, 400.0);
+            for (dt, evs) in [
+                (0.0, vec![egui::Event::PointerMoved(pos)]),
+                (
+                    0.02,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: btn,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                ),
+                (
+                    0.04,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: btn,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                ),
+            ] {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(1280.0, 800.0),
+                        )),
+                        time: Some(t + dt),
+                        events: evs,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::SidePanel::right("extra_mouse_test_panel")
+                                .default_width(340.0)
+                                .show_inside(ui, |ui| {
+                                    let _ = render_playlist_panel(
+                                        ui,
+                                        cfg,
+                                        &db,
+                                        &playlists,
+                                        &draft_tracks,
+                                        false,
+                                        None,
+                                        st,
+                                        aud,
+                                        &engine,
+                                    );
+                                });
+                            egui::CentralPanel::default().show_inside(ui, |_ui| {});
+                        });
+                    },
+                );
+            }
+        };
+
+        // Back (Extra1) from Tracks -> switches to Playlists
+        click_extra(egui::PointerButton::Extra1, 0.1, &mut config, &mut state, &mut audio);
+        assert!(config.set_builder_show_playlists);
+
+        // Forward (Extra2) from Playlists -> switches back to Tracks
+        click_extra(egui::PointerButton::Extra2, 0.3, &mut config, &mut state, &mut audio);
+        assert!(!config.set_builder_show_playlists);
+
+        // Pressing Back (Extra1) or Forward (Extra2) again continues toggling
+        click_extra(egui::PointerButton::Extra1, 0.5, &mut config, &mut state, &mut audio);
+        assert!(config.set_builder_show_playlists);
+
+        engine.shutdown(std::time::Duration::from_secs(1));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toolbar_bpm_and_clear_wrap_cleanly_at_narrow_width() {
+        let dir = std::env::temp_dir().join(format!(
+            "muzjetter_toolbar_wrap_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = CatalogDb::open(&dir.join("lib.db")).unwrap();
+        let t1 = seed_track_with_meta(&db, r"C:\music\one.mp3", Some(124.0), Some("8A"));
+        let t2 = seed_track_with_meta(&db, r"C:\music\two.mp3", Some(128.0), Some("9A"));
+        let pid = db.create_playlist("Narrow Bag", &[t1, t2]).unwrap();
+        let playlists = db.list_playlists().unwrap();
+        let draft_tracks = db.get_playlist_tracks(pid).unwrap();
+
+        let mut state = PlaylistViewState::default();
+        state.load_playlist(&db, &playlists[0]);
+        let mut config = AppConfig::default();
+        let mut audio = AudioPlayer::new(None, 0.5);
+        let mut engine = EngineHandle::spawn(config.clone(), db.clone(), || {});
+        let ctx = egui::Context::default();
+
+        // Render inside a tight 260px panel (same scenario as screenshot)
+        let mut out = egui::FullOutput::default();
+        for f in 0..3 {
+            out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(f as f64 * 0.05),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        egui::SidePanel::right("narrow_toolbar_test_panel")
+                            .default_width(260.0)
+                            .min_width(240.0)
+                            .show_inside(ui, |ui| {
+                                let _ = render_playlist_panel(
+                                    ui,
+                                    &mut config,
+                                    &db,
+                                    &playlists,
+                                    &draft_tracks,
+                                    false,
+                                    Some("Prev Undo Action"),
+                                    &mut state,
+                                    &mut audio,
+                                    &engine,
+                                );
+                            });
+                        egui::CentralPanel::default().show_inside(ui, |_ui| {});
+                    });
+                },
+            );
+        }
+
+        // Verify zero unsupported arrow glyph in BPM button and Clear sits on 1 single line (height < 26px)
+        let mut found_bpm = false;
+        let mut clear_pos = Pos2::ZERO;
+        let mut undo_pos = Pos2::ZERO;
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+                let txt = ts.galley.text();
+                assert!(!txt.contains('↑'), "unexpected unsupported glyph in `{txt}`");
+                if txt == "BPM" {
+                    found_bpm = true;
+                }
+                if txt == "Clear" {
+                    assert!(
+                        ts.galley.size().y <= 24.0,
+                        "Clear wrapped vertically! height={}",
+                        ts.galley.size().y
+                    );
+                    clear_pos = egui::pos2(ts.pos.x + 8.0, ts.pos.y + 6.0);
+                }
+                if txt == "Undo" {
+                    undo_pos = egui::pos2(ts.pos.x + 8.0, ts.pos.y + 6.0);
+                }
+            }
+        }
+        assert!(found_bpm);
+        assert_ne!(clear_pos, Pos2::ZERO);
+        assert_ne!(undo_pos, Pos2::ZERO);
+
+        // Clicking Clear empties the playlist and emits an UndoEntry
+        let mut clear_outcome = PlaylistPanelOutcome::default();
+        for ev in [
+            egui::Event::PointerMoved(clear_pos),
+            egui::Event::PointerButton {
+                pos: clear_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: clear_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(0.3),
+                    events: vec![ev],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        egui::SidePanel::right("narrow_toolbar_test_panel")
+                            .default_width(260.0)
+                            .min_width(240.0)
+                            .show_inside(ui, |ui| {
+                                clear_outcome = render_playlist_panel(
+                                    ui,
+                                    &mut config,
+                                    &db,
+                                    &playlists,
+                                    &draft_tracks,
+                                    false,
+                                    Some("Prev Undo Action"),
+                                    &mut state,
+                                    &mut audio,
+                                    &engine,
+                                );
+                            });
+                        egui::CentralPanel::default().show_inside(ui, |_ui| {});
+                    });
+                },
+            );
+        }
+        assert!(state.draft_track_ids.is_empty());
+        assert_eq!(clear_outcome.pending_undo_entries.len(), 1);
+        assert!(clear_outcome.pending_undo_entries[0]
+            .label
+            .contains("Clear 2 track(s)"));
+
+        // Re-locate Undo button after Clear added the status banner (panel shifted up cleanly)
+        let after_clear_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1280.0, 800.0),
+                )),
+                time: Some(0.35),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::SidePanel::right("narrow_toolbar_test_panel")
+                        .default_width(260.0)
+                        .min_width(240.0)
+                        .show_inside(ui, |ui| {
+                            let _ = render_playlist_panel(
+                                ui,
+                                &mut config,
+                                &db,
+                                &playlists,
+                                &draft_tracks,
+                                false,
+                                Some("Clear 2 track(s)"),
+                                &mut state,
+                                &mut audio,
+                                &engine,
+                            );
+                        });
+                    egui::CentralPanel::default().show_inside(ui, |_ui| {});
+                });
+            },
+        );
+        for clipped in &after_clear_out.shapes {
+            if let egui::epaint::Shape::Text(ts) = &clipped.shape {
+                if ts.galley.text() == "Undo" {
+                    undo_pos = egui::pos2(ts.pos.x + 8.0, ts.pos.y + 6.0);
+                    break;
+                }
+            }
+        }
+
+        // Clicking inline Undo button triggers outcome.trigger_undo
+        let mut undo_clicked_outcome = PlaylistPanelOutcome::default();
+        for ev in [
+            egui::Event::PointerMoved(undo_pos),
+            egui::Event::PointerButton {
+                pos: undo_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: undo_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1280.0, 800.0),
+                    )),
+                    time: Some(0.45),
+                    events: vec![ev],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        egui::SidePanel::right("narrow_toolbar_test_panel")
+                            .default_width(260.0)
+                            .min_width(240.0)
+                            .show_inside(ui, |ui| {
+                                undo_clicked_outcome = render_playlist_panel(
+                                    ui,
+                                    &mut config,
+                                    &db,
+                                    &playlists,
+                                    &draft_tracks,
+                                    false,
+                                    Some("Clear 2 track(s)"),
+                                    &mut state,
+                                    &mut audio,
+                                    &engine,
+                                );
+                            });
+                        egui::CentralPanel::default().show_inside(ui, |_ui| {});
+                    });
+                },
+            );
+        }
+        assert!(undo_clicked_outcome.trigger_undo);
 
         engine.shutdown(std::time::Duration::from_secs(1));
         drop(db);

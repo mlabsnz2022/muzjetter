@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai_detect::AiVerdict;
 use crate::config::LibraryMode;
-use crate::db::{file_mtime_epoch, normalize_db_path, CatalogDb, TrackRecord};
+use crate::db::{file_mtime_epoch, normalize_db_path, CatalogDb, PlaylistSnapshot, TrackRecord};
 use crate::dedupe::compute_blake3;
 use crate::organizer::{delete_tracks, remove_empty_genre_dir_if_safe, safe_move_file};
 use crate::regene::{rewrite_audio_tags, ReGenreDecision, TagEditPatch, TagFieldEdit};
@@ -99,6 +99,26 @@ pub enum UndoOp {
     RecycleBinDelete {
         deleted: Vec<DeletedTrackSnapshot>,
     },
+    PlaylistItemsChange {
+        playlist_id: i64,
+        before_track_ids: Vec<i64>,
+        after_track_ids: Vec<i64>,
+    },
+    PlaylistMetaChange {
+        playlist_id: i64,
+        before_name: String,
+        after_name: String,
+        before_color: Option<String>,
+        after_color: Option<String>,
+    },
+    PlaylistLifecycle {
+        snapshot: PlaylistSnapshot,
+        existed_before: bool,
+    },
+    PlaylistOrderChange {
+        before_ids: Vec<i64>,
+        after_ids: Vec<i64>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +149,21 @@ impl UndoEntry {
                         affected.insert(d.track.id);
                     }
                 }
+                UndoOp::PlaylistItemsChange {
+                    before_track_ids,
+                    after_track_ids,
+                    ..
+                } => {
+                    for &id in before_track_ids.iter().chain(after_track_ids.iter()) {
+                        affected.insert(id);
+                    }
+                }
+                UndoOp::PlaylistLifecycle { snapshot, .. } => {
+                    for &id in &snapshot.track_ids {
+                        affected.insert(id);
+                    }
+                }
+                UndoOp::PlaylistMetaChange { .. } | UndoOp::PlaylistOrderChange { .. } => {}
             }
         }
         Self {
@@ -667,6 +702,95 @@ pub fn apply_undo_entry(
                     applied += a;
                     failed += f;
                     errors.extend(errs);
+                }
+            }
+            UndoOp::PlaylistItemsChange {
+                playlist_id,
+                before_track_ids,
+                after_track_ids,
+            } => {
+                let target_ids = if is_redo {
+                    after_track_ids
+                } else {
+                    before_track_ids
+                };
+                match db.save_playlist_items(*playlist_id, target_ids) {
+                    Ok(()) => applied += target_ids.len().max(1),
+                    Err(err) => {
+                        failed += 1;
+                        errors.push(format!("Playlist #{playlist_id} items: {err}"));
+                    }
+                }
+            }
+            UndoOp::PlaylistMetaChange {
+                playlist_id,
+                before_name,
+                after_name,
+                before_color,
+                after_color,
+            } => {
+                let (target_name, from_name, target_color, from_color) = if is_redo {
+                    (after_name, before_name, after_color, before_color)
+                } else {
+                    (before_name, after_name, before_color, after_color)
+                };
+                if target_name != from_name {
+                    match db.rename_playlist(*playlist_id, target_name) {
+                        Ok(()) => applied += 1,
+                        Err(err) => {
+                            failed += 1;
+                            errors.push(format!("Playlist #{playlist_id} rename: {err}"));
+                        }
+                    }
+                }
+                if target_color != from_color {
+                    match db.set_playlist_color(*playlist_id, target_color.as_deref()) {
+                        Ok(()) => applied += 1,
+                        Err(err) => {
+                            failed += 1;
+                            errors.push(format!("Playlist #{playlist_id} color: {err}"));
+                        }
+                    }
+                }
+            }
+            UndoOp::PlaylistLifecycle {
+                snapshot,
+                existed_before,
+            } => {
+                let should_exist = if is_redo {
+                    !*existed_before
+                } else {
+                    *existed_before
+                };
+                if should_exist {
+                    match db.restore_playlist_snapshot(snapshot) {
+                        Ok(_) => applied += snapshot.track_ids.len().max(1),
+                        Err(err) => {
+                            failed += 1;
+                            errors.push(format!("Restore playlist \"{}\": {err}", snapshot.name));
+                        }
+                    }
+                } else {
+                    match db.delete_playlist(snapshot.id) {
+                        Ok(()) => applied += 1,
+                        Err(err) => {
+                            failed += 1;
+                            errors.push(format!("Delete playlist \"{}\": {err}", snapshot.name));
+                        }
+                    }
+                }
+            }
+            UndoOp::PlaylistOrderChange {
+                before_ids,
+                after_ids,
+            } => {
+                let target = if is_redo { after_ids } else { before_ids };
+                match db.reorder_playlists(target) {
+                    Ok(()) => applied += 1,
+                    Err(err) => {
+                        failed += 1;
+                        errors.push(format!("Playlist reorder: {err}"));
+                    }
                 }
             }
         }

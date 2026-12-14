@@ -15,8 +15,9 @@ use crate::db::{
     NewTrack, TrackFilter, TrackStatus, ZipCleanupStatus,
 };
 use crate::dedupe::{
-    check_duplicate, compute_blake3, sync_existing_output_library, sync_in_place_library,
-    unique_destination_path, BatchIndex, DuplicateCheckResult,
+    check_duplicate_with_options, compute_blake3, extract_mix_from_name_or_title,
+    sync_existing_output_library, sync_in_place_library, unique_destination_path, BatchIndex,
+    DuplicateCheckResult,
 };
 use crate::disk::{check_disk_status, has_enough_space, DiskHealth};
 use crate::events::{EngineEvent, PassSummary, TaskKind, TaskProgress};
@@ -997,46 +998,106 @@ fn process_loose_audio(
         },
     );
 
-    let dup_res = check_duplicate(
+    let dup_res = check_duplicate_with_options(
         source_path,
         size,
         None,
+        Some(format.ext_str()),
+        meta.artist.as_deref(),
+        meta.title.as_deref(),
+        meta.duration_secs,
+        meta.bitrate_kbps,
+        meta.sample_rate_hz,
         config.dedupe_mode,
+        config.dedupe_protect_mix_variants,
+        config.dedupe_require_name_match,
+        config.dedupe_prefer_higher_quality,
         db,
         batch_index,
     )?;
 
-    let (status, folder_name, matched_dupe, computed_hash) = match dup_res {
-        DuplicateCheckResult::Duplicate {
-            matched_path,
-            blake3_hash,
-        } => (
-            TrackStatus::Dupe,
-            "DUPES".to_string(),
-            Some(matched_path),
-            blake3_hash,
-        ),
-        DuplicateCheckResult::Unique { blake3_hash } => {
-            if let Some(ref genre) = meta.resolved_genre {
-                let resolved_folder = resolve_import_folder_name(
-                    genre,
-                    known_genres,
-                    config,
-                    db,
-                    batch_id,
-                    dry_run,
-                );
-                (TrackStatus::Sorted, resolved_folder, None, blake3_hash)
-            } else {
+    let (status, folder_name, matched_dupe, dupe_reason, computed_hash, computed_fp, upgrade_note) =
+        match dup_res {
+            DuplicateCheckResult::Duplicate {
+                matched_path,
+                blake3_hash,
+                audio_fp,
+                reason,
+                ..
+            } => (
+                TrackStatus::Dupe,
+                "DUPES".to_string(),
+                Some(matched_path),
+                Some(reason),
+                blake3_hash,
+                audio_fp,
+                None,
+            ),
+            DuplicateCheckResult::UpgradeCandidate {
+                matched_path,
+                blake3_hash,
+                audio_fp,
+                reason,
+                ..
+            } => {
+                let (st, fld) = if let Some(ref genre) = meta.resolved_genre {
+                    let resolved_folder = resolve_import_folder_name(
+                        genre,
+                        known_genres,
+                        config,
+                        db,
+                        batch_id,
+                        dry_run,
+                    );
+                    (TrackStatus::Sorted, resolved_folder)
+                } else {
+                    (TrackStatus::Unknown, "UNKNOWN".to_string())
+                };
                 (
-                    TrackStatus::Unknown,
-                    "UNKNOWN".to_string(),
+                    st,
+                    fld,
                     None,
+                    Some(reason),
                     blake3_hash,
+                    audio_fp,
+                    Some(matched_path),
                 )
             }
-        }
-    };
+            DuplicateCheckResult::Unique {
+                blake3_hash,
+                audio_fp,
+            } => {
+                if let Some(ref genre) = meta.resolved_genre {
+                    let resolved_folder = resolve_import_folder_name(
+                        genre,
+                        known_genres,
+                        config,
+                        db,
+                        batch_id,
+                        dry_run,
+                    );
+                    (
+                        TrackStatus::Sorted,
+                        resolved_folder,
+                        None,
+                        None,
+                        blake3_hash,
+                        audio_fp,
+                        None,
+                    )
+                } else {
+                    (
+                        TrackStatus::Unknown,
+                        "UNKNOWN".to_string(),
+                        None,
+                        None,
+                        blake3_hash,
+                        audio_fp,
+                        None,
+                    )
+                }
+            }
+        };
 
     let target_dir = destination_dir_for_genre(output_dir, &folder_name);
     let dest_path = if dry_run {
@@ -1063,7 +1124,17 @@ fn process_loose_audio(
 
     let dest_str = dest_path.to_string_lossy().to_string();
     if status != TrackStatus::Dupe {
-        batch_index.record(size, dest_str.clone(), computed_hash.clone());
+        batch_index.record_audio(
+            size,
+            dest_str.clone(),
+            computed_hash.clone(),
+            computed_fp.clone(),
+            meta.duration_secs,
+            format.ext_str().to_string(),
+            meta.artist.clone(),
+            meta.title.clone(),
+            extract_mix_from_name_or_title(meta.title.as_deref(), &dest_path),
+        );
     }
 
     if dry_run {
@@ -1085,10 +1156,12 @@ fn process_loose_audio(
             format,
             size,
             computed_hash,
+            computed_fp,
             &folder_name,
             &meta,
             status,
             matched_dupe.clone(),
+            dupe_reason,
             batch_id,
         )?;
         let action = match status {
@@ -1101,9 +1174,12 @@ fn process_loose_audio(
         } else {
             "Moved"
         };
-        let msg = match matched_dupe {
-            Some(ref orig) => format!("Duplicate {} -> DUPES ({verb}; matched {})", file_name, orig),
-            None => format!("{verb} {} -> {}\\", file_name, folder_name),
+        let msg = if let Some(ref orig) = matched_dupe {
+            format!("Duplicate {} -> DUPES ({verb}; matched {})", file_name, orig)
+        } else if let Some(ref lower_orig) = upgrade_note {
+            format!("{verb} higher-quality {} -> {}\\ (review duplicate {})", file_name, folder_name, lower_orig)
+        } else {
+            format!("{verb} {} -> {}\\", file_name, folder_name)
         };
         let _ = db.log_activity(
             "info",
@@ -1325,20 +1401,58 @@ where
                     },
                 );
 
-                let dup_res = check_duplicate(
+                let dup_res = check_duplicate_with_options(
                     &staged_path,
                     written_bytes,
                     Some(computed_blake3.clone()),
+                    Some(entry_info.format.ext_str()),
+                    meta.artist.as_deref(),
+                    meta.title.as_deref(),
+                    meta.duration_secs,
+                    meta.bitrate_kbps,
+                    meta.sample_rate_hz,
                     config.dedupe_mode,
+                    config.dedupe_protect_mix_variants,
+                    config.dedupe_require_name_match,
+                    config.dedupe_prefer_higher_quality,
                     db,
                     batch_index,
                 )?;
 
-                let (status, folder_name, matched_dupe) = match dup_res {
-                    DuplicateCheckResult::Duplicate { matched_path, .. } => {
-                        (TrackStatus::Dupe, "DUPES".to_string(), Some(matched_path))
+                let (status, folder_name, matched_dupe, dupe_reason, computed_fp) = match dup_res {
+                    DuplicateCheckResult::Duplicate {
+                        matched_path,
+                        audio_fp,
+                        reason,
+                        ..
+                    } => (
+                        TrackStatus::Dupe,
+                        "DUPES".to_string(),
+                        Some(matched_path),
+                        Some(reason),
+                        audio_fp,
+                    ),
+                    DuplicateCheckResult::UpgradeCandidate {
+                        audio_fp,
+                        reason,
+                        ..
+                    } => {
+                        let (st, fld) = if let Some(ref genre) = meta.resolved_genre {
+                            let resolved_folder = resolve_import_folder_name(
+                                genre,
+                                known_genres,
+                                config,
+                                db,
+                                batch_id,
+                                dry_run,
+                            );
+                            (TrackStatus::Sorted, resolved_folder)
+                        } else {
+                            (TrackStatus::Unknown, "UNKNOWN".to_string())
+                        };
+                        (st, fld, None, Some(reason), audio_fp)
                     }
-                    DuplicateCheckResult::Unique { .. } => {
+                    DuplicateCheckResult::Unique { audio_fp, .. } => {
                         if let Some(ref genre) = meta.resolved_genre {
                             let resolved_folder = resolve_import_folder_name(
                                 genre,
@@ -1348,9 +1462,9 @@ where
                                 batch_id,
                                 dry_run,
                             );
-                            (TrackStatus::Sorted, resolved_folder, None)
+                            (TrackStatus::Sorted, resolved_folder, None, None, audio_fp)
                         } else {
-                            (TrackStatus::Unknown, "UNKNOWN".to_string(), None)
+                            (TrackStatus::Unknown, "UNKNOWN".to_string(), None, None, audio_fp)
                         }
                     }
                 };
@@ -1375,7 +1489,17 @@ where
 
                 let dest_str = dest_path.to_string_lossy().to_string();
                 if status != TrackStatus::Dupe {
-                    batch_index.record(written_bytes, dest_str.clone(), Some(computed_blake3.clone()));
+                    batch_index.record_audio(
+                        written_bytes,
+                        dest_str.clone(),
+                        Some(computed_blake3.clone()),
+                        computed_fp.clone(),
+                        meta.duration_secs,
+                        entry_info.format.ext_str().to_string(),
+                        meta.artist.clone(),
+                        meta.title.clone(),
+                        extract_mix_from_name_or_title(meta.title.as_deref(), &dest_path),
+                    );
                 }
 
                 let stored_file_name = dest_path
@@ -1393,10 +1517,12 @@ where
                     entry_info.format,
                     written_bytes,
                     Some(computed_blake3),
+                    computed_fp,
                     &folder_name,
                     &meta,
                     status,
                     matched_dupe,
+                    dupe_reason,
                     batch_id,
                 )?;
 
@@ -1838,10 +1964,12 @@ fn insert_track_record(
     format: AudioFormat,
     file_size: u64,
     blake3_hash: Option<String>,
+    audio_fp: Option<String>,
     genre: &str,
     meta: &TrackMetadata,
     status: TrackStatus,
     duplicate_of_path: Option<String>,
+    dupe_reason: Option<String>,
     batch_id: &str,
 ) -> Result<()> {
     let record = NewTrack {
@@ -1867,8 +1995,12 @@ fn insert_track_record(
         comment: meta.comment.clone(),
         musical_key: meta.musical_key.clone(),
         file_mtime: file_mtime_epoch(dest_path),
+        bitrate_kbps: meta.bitrate_kbps,
+        sample_rate_hz: meta.sample_rate_hz,
+        audio_fp,
         status,
         duplicate_of_path,
+        dupe_reason,
         batch_id: batch_id.to_string(),
     };
     db.insert_track(&record)?;

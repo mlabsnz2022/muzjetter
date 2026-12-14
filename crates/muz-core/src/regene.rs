@@ -1268,8 +1268,12 @@ mod tests {
                 comment: None,
                 musical_key: None,
                 file_mtime: Some(100),
+                bitrate_kbps: None,
+                sample_rate_hz: None,
+                audio_fp: None,
                 status: TrackStatus::Sorted,
                 duplicate_of_path: None,
+                dupe_reason: None,
                 batch_id: "b1".to_string(),
             })
             .unwrap();

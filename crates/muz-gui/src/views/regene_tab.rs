@@ -111,6 +111,7 @@ pub struct ReGenreViewState {
     pub search: String,
     pub focus_search_requested: bool,
     pub selection: MultiSelectState,
+    pub last_visible_ids: Vec<i64>,
     pub pending_scroll_row: Option<usize>,
     pub pending_autoplay_focus_id: Option<i64>,
     pub show_shortcuts_help: bool,
@@ -142,6 +143,7 @@ impl Default for ReGenreViewState {
             search: String::new(),
             focus_search_requested: false,
             selection: MultiSelectState::default(),
+            last_visible_ids: Vec::new(),
             pending_scroll_row: None,
             pending_autoplay_focus_id: None,
             show_shortcuts_help: false,
@@ -885,6 +887,7 @@ pub fn render_regene_tab(
     }
 
     let visible_track_ids: Vec<i64> = filtered_proposals.iter().map(|p| p.track_id).collect();
+    state.last_visible_ids = visible_track_ids.clone();
     state.selection.retain_visible(&visible_track_ids);
     if let Some(aid) = state.pending_autoplay_focus_id.take() {
         if let Some(idx) = visible_track_ids.iter().position(|&id| id == aid) {
@@ -2332,6 +2335,7 @@ pub fn render_regene_tab(
                     all_genres.insert(g.genre.clone());
                 }
             }
+            all_genres.insert("LOOPS".to_string());
 
             let needle = state.override_genre_input.trim().to_lowercase();
             let mut filtered: Vec<String> = all_genres
@@ -3130,7 +3134,39 @@ fn render_regene_context_menu(
 
                     ui.separator();
 
-                    // --- Section 4: Recycle Bin ---
+                    // --- Section 4: Utility Buckets & Recycle Bin ---
+                    let loops_lbl = if config.is_in_place_mode() {
+                        "Tag as LOOPS"
+                    } else {
+                        "Move to LOOPS"
+                    };
+                    if (config.is_in_place_mode() || config.output_dir.is_some())
+                        && ui
+                            .selectable_label(false, loops_lbl)
+                            .on_hover_text(if config.is_in_place_mode() {
+                                "Write LOOPS genre tag to selected track(s)"
+                            } else {
+                                "Move selected track(s) to <Output>\\LOOPS\\"
+                            })
+                            .clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if menu.target_track_ids.contains(&playing_id) {
+                                if config.regene_auto_advance_play {
+                                    acted_track_ids = menu.target_track_ids.clone();
+                                } else {
+                                    audio.stop();
+                                }
+                            }
+                        }
+                        engine.send(EngineCommand::MoveTracksToLoops {
+                            track_ids: menu.target_track_ids.clone(),
+                        });
+                        for id in &menu.target_track_ids {
+                            state.selection.checked_ids.remove(id);
+                        }
+                        close_menu = true;
+                    }
                     if ui
                         .selectable_label(false, "Move to Recycle Bin (Delete)")
                         .clicked()

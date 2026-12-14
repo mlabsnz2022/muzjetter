@@ -5,21 +5,22 @@ use std::path::Path;
 use egui::{RichText, ScrollArea, Ui};
 use egui_extras::{Column, TableBuilder};
 use muz_core::{
-    resolve_existing_genre_dir, AiVerdict, AppConfig, EngineCommand, EngineHandle, GenreCount,
-    GenreEngine, LibraryColumn, TagEditPatch, TagFieldEdit, TrackFilter, TrackRecord, TrackStatus,
+    resolve_existing_genre_dir, AiVerdict, AppConfig, DuplicateGroup, DuplicateMatchKind,
+    DuplicateScanReport, EngineCommand, EngineHandle, GenreCount, GenreEngine, LibraryColumn,
+    TagEditPatch, TagFieldEdit, TrackFilter, TrackRecord, TrackStatus,
 };
 
 use crate::audio::{
-    next_track_index_after_delete, render_inline_scrubber, shift_digit_seek_fraction, AudioPlayer,
-    PlaybackQueueItem, PlaybackSource,
+    format_mm_ss, next_track_index_after_delete, render_inline_scrubber,
+    shift_digit_seek_fraction, AudioPlayer, PlaybackQueueItem, PlaybackSource,
 };
 use crate::theme::{
-    accent_amber, accent_cyan, accent_emerald, accent_red, adaptive_table_prepare,
-    adaptive_table_record_widths, bg_elevated, border_subtle, compact_vector_toggle_button,
-    context_menu_frame, format_bytes, full_width_card, list_header_height, list_row_height,
-    list_text_secondary_size, list_text_size, prominent_search_bar, responsive_split_bar,
-    status_pill, styled_tab_button, text_muted, text_on_accent, text_primary, toolbar_wrapped,
-    ui_icon_button, TableColumnSpec, UiIcon,
+    accent_amber, accent_cyan, accent_emerald, accent_purple, accent_red, adaptive_table_prepare,
+    adaptive_table_record_widths, bg_elevated, bg_surface, border_subtle,
+    compact_vector_toggle_button, context_menu_frame, format_bytes, full_width_card,
+    list_header_height, list_row_height, list_text_secondary_size, list_text_size,
+    prominent_search_bar, responsive_split_bar, status_pill, styled_tab_button, text_muted,
+    text_on_accent, text_primary, toolbar_wrapped, ui_icon_button, TableColumnSpec, UiIcon,
 };
 use crate::views::dashboard::open_in_explorer;
 use crate::views::genre_ui::genre_color;
@@ -128,15 +129,34 @@ pub struct TrackContextMenu {
     pub just_opened: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DuplicateInspectorFilter {
+    #[default]
+    Verified,
+    Exact,
+    AudioFingerprint,
+    Upgrades,
+    ReviewPossible,
+}
+
 #[derive(Default)]
 pub struct LibraryViewState {
     pub filter: TrackFilter,
+    pub dupe_filter: DuplicateInspectorFilter,
+    pub dupe_checked_groups: BTreeSet<String>,
+    pub dupe_last_clicked_group: Option<String>,
+    pub dupe_focused_group: Option<String>,
+    pub dupe_play_from_start: bool,
+    pub dupe_auto_scanned: bool,
+    pub dupe_show_unpaired: bool,
+    pub confirm_trash_exact_dupes: bool,
     pub search: String,
     pub genre_filters: BTreeSet<String>,
     pub exclude_genre_filters: bool,
     pub sort_col: Option<SortColumn>,
     pub sort_asc: bool,
     pub selection: MultiSelectState,
+    pub last_visible_ids: Vec<i64>,
     pub pending_scroll_row: Option<usize>,
     pub pending_autoplay_focus_id: Option<i64>,
     pub focus_search_requested: bool,
@@ -215,7 +235,9 @@ pub fn render_library(
     tracks: &[TrackRecord],
     library_genres: &[GenreCount],
     ai_badges: &HashMap<i64, (AiVerdict, f32)>,
+    duplicate_report: Option<&DuplicateScanReport>,
     is_rescanning_db: bool,
+    is_scanning_duplicates: bool,
     active_playlist_name: &str,
     playlist_panel_visible: bool,
     state: &mut LibraryViewState,
@@ -229,6 +251,24 @@ pub fn render_library(
         let shown_count = tracks.len();
         let mut rescan_clicked = false;
         let mut toggle_set_clicked = false;
+        let verified_dupe_count = duplicate_report
+            .map(|r| r.groups.iter().filter(|g| g.is_verified()).count())
+            .unwrap_or(0);
+        let count_label = if state.filter == TrackFilter::Dupe {
+            let needle = state.search.trim().to_lowercase();
+            let g_cnt = duplicate_report
+                .map(|r| {
+                    r.groups
+                        .iter()
+                        .filter(|g| group_matches_filter(g, state.dupe_filter))
+                        .filter(|g| dupe_group_matches_search(g, &needle))
+                        .count()
+                })
+                .unwrap_or(0);
+            format!("Showing {g_cnt} group(s)")
+        } else {
+            format!("Showing {shown_count} track(s)")
+        };
 
         responsive_split_bar(
             ui,
@@ -240,6 +280,7 @@ pub fn render_library(
                         ("All", TrackFilter::All),
                         ("Tagged", TrackFilter::Sorted),
                         ("Untagged", TrackFilter::Unknown),
+                        ("Duplicates", TrackFilter::Dupe),
                     ]
                 } else {
                     &[
@@ -250,7 +291,14 @@ pub fn render_library(
                     ]
                 };
                 for &(label, f) in filters {
-                    if styled_tab_button(ui, state.filter == f, label, text_primary()).clicked() {
+                    let display_lbl = if f == TrackFilter::Dupe && verified_dupe_count > 0 {
+                        format!("{label} ({verified_dupe_count})")
+                    } else {
+                        label.to_string()
+                    };
+                    if styled_tab_button(ui, state.filter == f, &display_lbl, text_primary())
+                        .clicked()
+                    {
                         state.filter = f;
                         outcome.query_changed = true;
                     }
@@ -274,7 +322,7 @@ pub fn render_library(
             },
             |ui| {
                 ui.label(
-                    RichText::new(format!("Showing {shown_count} track(s)"))
+                    RichText::new(&count_label)
                         .size(12.0)
                         .color(text_muted()),
                 );
@@ -488,6 +536,21 @@ pub fn render_library(
 
     ui.add_space(6.0);
 
+    if state.filter == TrackFilter::Dupe {
+        render_duplicates_inspector(
+            ui,
+            config,
+            tracks,
+            duplicate_report,
+            is_scanning_duplicates,
+            state,
+            audio,
+            engine,
+        );
+        render_more_genres_window(ui.ctx(), config, library_genres, state, &mut outcome);
+        return outcome;
+    }
+
     if tracks.is_empty() {
         state.selection.retain_visible(&[]);
         full_width_card(ui, |ui| {
@@ -513,6 +576,7 @@ pub fn render_library(
     }
 
     let sorted_ids: Vec<i64> = sorted_tracks.iter().map(|t| t.id).collect();
+    state.last_visible_ids = sorted_ids.clone();
     state.selection.retain_visible(&sorted_ids);
     if let Some(aid) = state.pending_autoplay_focus_id.take() {
         if let Some(idx) = sorted_ids.iter().position(|&id| id == aid) {
@@ -695,7 +759,7 @@ pub fn render_library(
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.selection.clear_highlight();
         }
-        if ui.input(|i| i.key_pressed(egui::Key::P)) {
+        if !ctrl && ui.input(|i| !i.modifiers.alt && i.key_pressed(egui::Key::P)) {
             let targets = selected_or_focused_in_order(&sorted_ids, &state.selection);
             if !targets.is_empty() {
                 outcome.add_to_playlist_ids = targets;
@@ -1531,6 +1595,946 @@ pub fn render_library(
     outcome
 }
 
+fn match_kind_color(kind: DuplicateMatchKind) -> egui::Color32 {
+    match kind {
+        DuplicateMatchKind::ExactByte | DuplicateMatchKind::StrictSize => accent_amber(),
+        DuplicateMatchKind::AudioFingerprint => accent_cyan(),
+        DuplicateMatchKind::MetadataDuration => accent_purple(),
+        DuplicateMatchKind::SonicSimilarity => accent_emerald(),
+    }
+}
+
+fn dupe_diff_summary(group: &DuplicateGroup) -> Option<String> {
+    if group.members.len() < 2 {
+        return None;
+    }
+    let first = &group.members[0];
+    let second = &group.members[1];
+    if !first
+        .track
+        .extension
+        .eq_ignore_ascii_case(&second.track.extension)
+    {
+        return Some(format!(
+            "Diff Format: {} vs {}",
+            first.track.extension.to_uppercase(),
+            second.track.extension.to_uppercase()
+        ));
+    }
+    if let (Some(b1), Some(b2)) = (first.track.bitrate_kbps, second.track.bitrate_kbps) {
+        if b1.abs_diff(b2) >= 24 {
+            return Some(format!("Diff Bitrate: {b1} vs {b2} kbps"));
+        }
+    }
+    if !first.track.genre.eq_ignore_ascii_case(&second.track.genre) {
+        return Some(format!(
+            "Diff Folder: {} vs {}",
+            first.track.genre, second.track.genre
+        ));
+    }
+    if let (Some(d1), Some(d2)) = (first.track.duration_secs, second.track.duration_secs) {
+        let diff = (d1 - d2).abs();
+        if diff >= 1.0 {
+            return Some(format!("Diff Length: {:.1}s", diff));
+        }
+    }
+    if group.is_quarantined_dupe {
+        return Some("Quarantined in DUPES\\".to_string());
+    }
+    None
+}
+
+fn group_matches_filter(group: &DuplicateGroup, filter: DuplicateInspectorFilter) -> bool {
+    match filter {
+        DuplicateInspectorFilter::Verified => group.is_verified(),
+        DuplicateInspectorFilter::Exact => matches!(
+            group.match_kind,
+            DuplicateMatchKind::ExactByte | DuplicateMatchKind::StrictSize
+        ),
+        DuplicateInspectorFilter::AudioFingerprint => {
+            matches!(group.match_kind, DuplicateMatchKind::AudioFingerprint)
+        }
+        DuplicateInspectorFilter::Upgrades => group.has_quality_upgrade,
+        DuplicateInspectorFilter::ReviewPossible => !group.is_verified(),
+    }
+}
+
+fn dupe_group_matches_search(g: &DuplicateGroup, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    g.reason.to_lowercase().contains(needle_lower)
+        || g.members.iter().any(|m| {
+            m.track.file_name.to_lowercase().contains(needle_lower)
+                || m.track.file_path.to_lowercase().contains(needle_lower)
+                || m.track.genre.to_lowercase().contains(needle_lower)
+                || m.track
+                    .artist
+                    .as_deref()
+                    .is_some_and(|a| a.to_lowercase().contains(needle_lower))
+                || m.track
+                    .title
+                    .as_deref()
+                    .is_some_and(|t| t.to_lowercase().contains(needle_lower))
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_duplicates_inspector(
+    ui: &mut Ui,
+    config: &AppConfig,
+    tracks: &[TrackRecord],
+    duplicate_report: Option<&DuplicateScanReport>,
+    is_scanning_duplicates: bool,
+    state: &mut LibraryViewState,
+    audio: &mut AudioPlayer,
+    engine: &EngineHandle,
+) {
+    let in_place = config.is_in_place_mode();
+
+    // Auto-run a fast catalog duplicate pass when opening Duplicates for the first time
+    if duplicate_report.is_none() && !state.dupe_auto_scanned && !is_scanning_duplicates {
+        state.dupe_auto_scanned = true;
+        engine.send(EngineCommand::ScanLibraryDuplicates {
+            compute_audio_fps: false,
+        });
+    }
+
+    full_width_card(ui, |ui| {
+        toolbar_wrapped(ui, |ui| {
+            let deep_lbl = if is_scanning_duplicates {
+                "Scanning Duplicates..."
+            } else {
+                "Deep Audio Fingerprint Scan"
+            };
+            if ui
+                .add_enabled(
+                    !is_scanning_duplicates,
+                    egui::Button::new(
+                        RichText::new(deep_lbl)
+                            .strong()
+                            .color(text_on_accent()),
+                    )
+                    .fill(accent_cyan()),
+                )
+                .on_hover_text(
+                    "Computes tag-invariant audio fingerprints to find re-tagged, cross-format, and hidden duplicate tracks",
+                )
+                .clicked()
+            {
+                engine.send(EngineCommand::ScanLibraryDuplicates {
+                    compute_audio_fps: true,
+                });
+            }
+
+            if ui
+                .add_enabled(
+                    !is_scanning_duplicates,
+                    egui::Button::new("Quick Refresh"),
+                )
+                .on_hover_text("Re-check exact hashes, fingerprints, title+duration & Sonic DNA")
+                .clicked()
+            {
+                engine.send(EngineCommand::ScanLibraryDuplicates {
+                    compute_audio_fps: false,
+                });
+            }
+
+            if let Some(report) = duplicate_report {
+                ui.separator();
+                let ver_n = report.groups.iter().filter(|g| g.is_verified()).count();
+                let exact_n = report
+                    .groups
+                    .iter()
+                    .filter(|g| group_matches_filter(g, DuplicateInspectorFilter::Exact))
+                    .count();
+                let fp_n = report
+                    .groups
+                    .iter()
+                    .filter(|g| group_matches_filter(g, DuplicateInspectorFilter::AudioFingerprint))
+                    .count();
+                let upg_n = report
+                    .groups
+                    .iter()
+                    .filter(|g| group_matches_filter(g, DuplicateInspectorFilter::Upgrades))
+                    .count();
+                let rev_n = report
+                    .groups
+                    .iter()
+                    .filter(|g| group_matches_filter(g, DuplicateInspectorFilter::ReviewPossible))
+                    .count();
+
+                for (lbl, flt, col) in [
+                    (format!("Verified ({ver_n})"), DuplicateInspectorFilter::Verified, text_primary()),
+                    (format!("Exact ({exact_n})"), DuplicateInspectorFilter::Exact, accent_amber()),
+                    (format!("Audio Match ({fp_n})"), DuplicateInspectorFilter::AudioFingerprint, accent_cyan()),
+                    (
+                        format!("Upgrades ({upg_n})"),
+                        DuplicateInspectorFilter::Upgrades,
+                        if upg_n > 0 { accent_emerald() } else { text_muted() },
+                    ),
+                    (format!("Review Possible ({rev_n})"), DuplicateInspectorFilter::ReviewPossible, accent_purple()),
+                ] {
+                    if styled_tab_button(ui, state.dupe_filter == flt, &lbl, col).clicked() {
+                        state.dupe_filter = flt;
+                    }
+                }
+
+                ui.separator();
+
+                let mut drop_preview = !state.dupe_play_from_start;
+                if ui
+                    .checkbox(&mut drop_preview, "A/B Drop Preview")
+                    .on_hover_text("Play 35% into the track so you hear vocals, bassline & mastering right away instead of drum intros")
+                    .changed()
+                {
+                    state.dupe_play_from_start = !drop_preview;
+                }
+
+                if ver_n > 0
+                    && ui
+                        .button(
+                            RichText::new(format!("Clean All Verified ({ver_n})"))
+                                .strong()
+                                .color(accent_red()),
+                        )
+                        .on_hover_text(
+                            "Keep the best/recommended copy in each Verified duplicate group and move inferior copies to Recycle Bin (preserves playlists)",
+                        )
+                        .clicked()
+                {
+                    state.confirm_trash_exact_dupes = true;
+                }
+
+                if ui
+                    .small_button("Reset Ignored")
+                    .on_hover_text("Show any pairs you previously marked as Not a Dupe")
+                    .clicked()
+                {
+                    engine.send(EngineCommand::ClearIgnoredDuplicatePairs);
+                }
+            }
+        });
+
+        // Visible group list & batch selection toolbar
+        if let Some(report) = duplicate_report {
+            let needle = state.search.trim().to_lowercase();
+            let filtered_ids: Vec<String> = report
+                .groups
+                .iter()
+                .filter(|g| group_matches_filter(g, state.dupe_filter))
+                .filter(|g| dupe_group_matches_search(g, &needle))
+                .map(|g| g.group_id.clone())
+                .collect();
+            let filtered_set: BTreeSet<&str> = filtered_ids.iter().map(String::as_str).collect();
+            state
+                .dupe_checked_groups
+                .retain(|gid| filtered_set.contains(gid.as_str()));
+
+            if !filtered_ids.is_empty() {
+                ui.add_space(4.0);
+                let all_checked = filtered_ids
+                    .iter()
+                    .all(|gid| state.dupe_checked_groups.contains(gid));
+                let sel_count = state.dupe_checked_groups.len();
+                ui.horizontal_wrapped(|ui| {
+                    let mut all_flag = all_checked;
+                    if ui
+                        .checkbox(&mut all_flag, format!("Select All ({})", filtered_ids.len()))
+                        .changed()
+                    {
+                        if all_flag {
+                            for gid in &filtered_ids {
+                                state.dupe_checked_groups.insert(gid.clone());
+                            }
+                        } else {
+                            state.dupe_checked_groups.clear();
+                        }
+                    }
+
+                    if sel_count > 0 {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("{sel_count} group(s) selected"))
+                                .strong()
+                                .color(accent_cyan()),
+                        );
+                        if ui
+                            .button(
+                                RichText::new(format!("Not a Dupe — Dismiss ({sel_count})"))
+                                    .strong(),
+                            )
+                            .on_hover_text("Dismiss all selected groups permanently")
+                            .clicked()
+                        {
+                            for g in &report.groups {
+                                if state.dupe_checked_groups.contains(&g.group_id) {
+                                    let ids: Vec<i64> = g.members.iter().map(|m| m.track.id).collect();
+                                    engine.send(EngineCommand::IgnoreDuplicateGroup { track_ids: ids });
+                                }
+                            }
+                            state.dupe_checked_groups.clear();
+                        }
+                        if ui
+                            .button(
+                                RichText::new(format!("Keep Best & Trash Rest ({sel_count})"))
+                                    .strong()
+                                    .color(accent_red()),
+                            )
+                            .on_hover_text(
+                                "Keep recommended copy in each selected group, preserve playlists, and trash inferior copies",
+                            )
+                            .clicked()
+                        {
+                            for g in &report.groups {
+                                if state.dupe_checked_groups.contains(&g.group_id) {
+                                    for other in &g.members {
+                                        if other.track.id != g.recommended_keep_id {
+                                            if audio.current_track_id() == Some(other.track.id) {
+                                                audio.stop();
+                                            }
+                                            engine.send(EngineCommand::SwapDuplicateTrack {
+                                                keep_track_id: g.recommended_keep_id,
+                                                replace_track_id: other.track.id,
+                                                trash_replaced: true,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            state.dupe_checked_groups.clear();
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Shortcuts: ↑/↓ focus • 1/2 A-B play • I Not a Dupe • Del Keep Best & Trash Rest")
+                                .size(11.0)
+                                .color(text_muted()),
+                        );
+                    }
+                });
+            }
+        }
+
+        if state.confirm_trash_exact_dupes {
+            if let Some(report) = duplicate_report {
+                let verified_groups: Vec<&DuplicateGroup> = report
+                    .groups
+                    .iter()
+                    .filter(|g| g.is_verified())
+                    .collect();
+                let remove_pairs: Vec<(i64, i64)> = verified_groups
+                    .iter()
+                    .flat_map(|g| {
+                        g.members
+                            .iter()
+                            .filter(|m| m.track.id != g.recommended_keep_id)
+                            .map(move |m| (g.recommended_keep_id, m.track.id))
+                    })
+                    .collect();
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Keep recommended copies across {} verified group(s) and move {} duplicate file(s) to {} (playlists preserved)?",
+                            verified_groups.len(),
+                            remove_pairs.len(),
+                            if config.delete_to_recycle_bin {
+                                "Recycle Bin"
+                            } else {
+                                "Trash (Permanent)"
+                            }
+                        ))
+                        .strong()
+                        .color(accent_amber()),
+                    );
+                    if ui
+                        .button(RichText::new("Confirm Cleanup").strong().color(accent_red()))
+                        .clicked()
+                    {
+                        for (keep_id, replace_id) in remove_pairs {
+                            if audio.current_track_id() == Some(replace_id) {
+                                audio.stop();
+                            }
+                            engine.send(EngineCommand::SwapDuplicateTrack {
+                                keep_track_id: keep_id,
+                                replace_track_id: replace_id,
+                                trash_replaced: true,
+                            });
+                        }
+                        state.confirm_trash_exact_dupes = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.confirm_trash_exact_dupes = false;
+                    }
+                });
+            } else {
+                state.confirm_trash_exact_dupes = false;
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+
+    let Some(report) = duplicate_report else {
+        full_width_card(ui, |ui| {
+            ui.label(
+                RichText::new("Preparing duplicate scan of your library...")
+                    .color(text_muted()),
+            );
+        });
+        return;
+    };
+
+    let needle = state.search.trim().to_lowercase();
+    let visible_groups: Vec<&DuplicateGroup> = report
+        .groups
+        .iter()
+        .filter(|g| group_matches_filter(g, state.dupe_filter))
+        .filter(|g| dupe_group_matches_search(g, &needle))
+        .collect();
+
+    let grouped_ids: BTreeSet<i64> = report
+        .groups
+        .iter()
+        .flat_map(|g| g.members.iter().map(|m| m.track.id))
+        .collect();
+    let unpaired_dupes: Vec<&TrackRecord> = if !in_place {
+        tracks
+            .iter()
+            .filter(|t| t.status == TrackStatus::Dupe && !grouped_ids.contains(&t.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if visible_groups.is_empty() && unpaired_dupes.is_empty() {
+        full_width_card(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "No duplicate tracks matched this view ({} track(s) checked).",
+                        report.scanned_tracks
+                    ))
+                    .strong()
+                    .color(accent_emerald()),
+                );
+                ui.label(
+                    RichText::new(
+                        "Tip: Click \"Deep Audio Fingerprint Scan\" above to detect re-tagged or cross-format duplicates (WAV/FLAC/MP3) across your whole library.",
+                    )
+                    .size(12.0)
+                    .color(text_muted()),
+                );
+            });
+        });
+        return;
+    }
+
+    let use_drop_preview = !state.dupe_play_from_start;
+    let visible_group_ids: Vec<String> = visible_groups.iter().map(|g| g.group_id.clone()).collect();
+    if state
+        .dupe_focused_group
+        .as_ref()
+        .is_none_or(|fg| !visible_group_ids.contains(fg))
+    {
+        state.dupe_focused_group = visible_group_ids.first().cloned();
+    }
+
+    // Keyboard triage when no modal or text input owns keyboard focus
+    let keyboard_free = !ui.ctx().wants_keyboard_input()
+        && !state.confirm_trash_exact_dupes
+        && !state.more_genres_open;
+    if keyboard_free && !visible_groups.is_empty() {
+        let cur_idx = state
+            .dupe_focused_group
+            .as_ref()
+            .and_then(|fg| visible_group_ids.iter().position(|id| id == fg))
+            .unwrap_or(0);
+        let step_down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+        let step_up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+        let no_mods = ui.input(|i| {
+            !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift
+        });
+        let play_copy_a = no_mods && ui.input(|i| i.key_pressed(egui::Key::Num1));
+        let play_copy_b = no_mods && ui.input(|i| i.key_pressed(egui::Key::Num2));
+        let ignore_focused = ui.input(|i| i.key_pressed(egui::Key::I));
+        let delete_focused = ui.input(|i| i.key_pressed(egui::Key::Delete));
+
+        if step_down && cur_idx + 1 < visible_groups.len() {
+            state.dupe_focused_group = Some(visible_group_ids[cur_idx + 1].clone());
+        } else if step_up && cur_idx > 0 {
+            state.dupe_focused_group = Some(visible_group_ids[cur_idx - 1].clone());
+        }
+
+        if let Some(fg) = visible_groups.get(cur_idx).copied() {
+            if play_copy_a {
+                if let Some(m) = fg.members.first() {
+                    audio.play_track(
+                        m.track.id,
+                        Path::new(&m.track.file_path),
+                        m.track.duration_secs,
+                        use_drop_preview,
+                    );
+                }
+            } else if play_copy_b {
+                if let Some(m) = fg.members.get(1) {
+                    audio.play_track(
+                        m.track.id,
+                        Path::new(&m.track.file_path),
+                        m.track.duration_secs,
+                        use_drop_preview,
+                    );
+                }
+            } else if ignore_focused {
+                let ids: Vec<i64> = fg.members.iter().map(|m| m.track.id).collect();
+                engine.send(EngineCommand::IgnoreDuplicateGroup { track_ids: ids });
+                state.dupe_checked_groups.remove(&fg.group_id);
+                state.dupe_focused_group = visible_group_ids
+                    .get(cur_idx + 1)
+                    .or_else(|| cur_idx.checked_sub(1).and_then(|p| visible_group_ids.get(p)))
+                    .cloned();
+            } else if delete_focused && fg.members.len() >= 2 {
+                for other in &fg.members {
+                    if other.track.id != fg.recommended_keep_id {
+                        if audio.current_track_id() == Some(other.track.id) {
+                            audio.stop();
+                        }
+                        engine.send(EngineCommand::SwapDuplicateTrack {
+                            keep_track_id: fg.recommended_keep_id,
+                            replace_track_id: other.track.id,
+                            trash_replaced: true,
+                        });
+                    }
+                }
+                state.dupe_checked_groups.remove(&fg.group_id);
+                state.dupe_focused_group = visible_group_ids
+                    .get(cur_idx + 1)
+                    .or_else(|| cur_idx.checked_sub(1).and_then(|p| visible_group_ids.get(p)))
+                    .cloned();
+            }
+        }
+    }
+
+    let (shift_down, _) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
+    let row_font = list_text_size();
+    let sub_font = list_text_secondary_size();
+
+    ScrollArea::vertical()
+        .id_salt("duplicates_inspector_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for group in &visible_groups {
+                let kind_col = match_kind_color(group.match_kind);
+                let is_focused = state
+                    .dupe_focused_group
+                    .as_deref()
+                    == Some(group.group_id.as_str());
+                let card_stroke = if is_focused {
+                    egui::Stroke::new(1.5_f32, accent_cyan())
+                } else {
+                    egui::Stroke::new(1.0_f32, border_subtle())
+                };
+                egui::Frame::none()
+                    .fill(bg_surface())
+                    .stroke(card_stroke)
+                    .rounding(egui::Rounding::same(8.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                    .show(ui, |ui| {
+                        // Cluster header strip
+                        ui.horizontal_wrapped(|ui| {
+                            let mut checked = state.dupe_checked_groups.contains(&group.group_id);
+                            if ui.checkbox(&mut checked, "").changed() {
+                                state.dupe_focused_group = Some(group.group_id.clone());
+                                if shift_down {
+                                    if let (Some(prev_gid), Some(cur_pos)) = (
+                                        state.dupe_last_clicked_group.as_deref(),
+                                        visible_group_ids.iter().position(|id| id == &group.group_id),
+                                    ) {
+                                        if let Some(prev_pos) =
+                                            visible_group_ids.iter().position(|id| id == prev_gid)
+                                        {
+                                            let (lo, hi) = if prev_pos <= cur_pos {
+                                                (prev_pos, cur_pos)
+                                            } else {
+                                                (cur_pos, prev_pos)
+                                            };
+                                            for gid in &visible_group_ids[lo..=hi] {
+                                                if checked {
+                                                    state.dupe_checked_groups.insert(gid.clone());
+                                                } else {
+                                                    state.dupe_checked_groups.remove(gid);
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if checked {
+                                    state.dupe_checked_groups.insert(group.group_id.clone());
+                                } else {
+                                    state.dupe_checked_groups.remove(&group.group_id);
+                                }
+                                state.dupe_last_clicked_group = Some(group.group_id.clone());
+                            }
+
+                            status_pill(ui, group.match_kind.label(), kind_col);
+                            ui.label(
+                                RichText::new(&group.reason)
+                                    .size(sub_font)
+                                    .color(text_muted()),
+                            );
+                            if let Some(diff) = dupe_diff_summary(group) {
+                                status_pill(ui, &diff, text_muted());
+                            }
+                            if group.has_quality_upgrade {
+                                status_pill(ui, "Quality Upgrade Available", accent_emerald());
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("Not a Dupe")
+                                        .on_hover_text(
+                                            "Dismiss ALL tracks in this group as separate songs permanently",
+                                        )
+                                        .clicked()
+                                    {
+                                        let ids: Vec<i64> =
+                                            group.members.iter().map(|m| m.track.id).collect();
+                                        engine.send(EngineCommand::IgnoreDuplicateGroup {
+                                            track_ids: ids,
+                                        });
+                                        state.dupe_checked_groups.remove(&group.group_id);
+                                    }
+
+                                    if group.members.len() >= 2
+                                        && ui
+                                            .small_button(
+                                                RichText::new("Keep Best & Trash Rest")
+                                                    .strong()
+                                                    .color(accent_emerald()),
+                                            )
+                                            .on_hover_text(
+                                                "Keeps the recommended copy, preserves playlists, and removes the other copy(ies)",
+                                            )
+                                            .clicked()
+                                    {
+                                        for other in &group.members {
+                                            if other.track.id != group.recommended_keep_id {
+                                                if audio.current_track_id() == Some(other.track.id) {
+                                                    audio.stop();
+                                                }
+                                                engine.send(EngineCommand::SwapDuplicateTrack {
+                                                    keep_track_id: group.recommended_keep_id,
+                                                    replace_track_id: other.track.id,
+                                                    trash_replaced: true,
+                                                });
+                                            }
+                                        }
+                                        state.dupe_checked_groups.remove(&group.group_id);
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(5.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        for (m_idx, member) in group.members.iter().enumerate() {
+                            let t = &member.track;
+                            let is_playing = audio.current_track_id() == Some(t.id);
+                            let is_rec = t.id == group.recommended_keep_id;
+                            let other_id = group
+                                .members
+                                .iter()
+                                .find(|o| o.track.id != t.id)
+                                .map(|o| o.track.id);
+
+                            egui::Frame::none()
+                                .fill(if is_playing {
+                                    bg_elevated()
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .rounding(egui::Rounding::same(6.0))
+                                .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let play_lbl = if is_playing { "⏹ Stop" } else { "▶ Play" };
+                                        let play_btn = egui::Button::new(
+                                            RichText::new(play_lbl).size(sub_font).color(
+                                                if is_playing {
+                                                    accent_emerald()
+                                                } else {
+                                                    text_primary()
+                                                },
+                                            ),
+                                        );
+                                        if ui.add(play_btn).clicked() {
+                                            state.dupe_focused_group = Some(group.group_id.clone());
+                                            if is_playing {
+                                                audio.stop();
+                                            } else {
+                                                audio.play_track(
+                                                    t.id,
+                                                    Path::new(&t.file_path),
+                                                    t.duration_secs,
+                                                    use_drop_preview,
+                                                );
+                                            }
+                                        }
+
+                                        if is_rec {
+                                            status_pill(ui, "Keep", accent_emerald());
+                                        }
+                                        if member.is_quarantined {
+                                            status_pill(ui, "DUPES\\", accent_amber());
+                                        }
+
+                                        ui.label(
+                                            RichText::new(track_display_label(t))
+                                                .size(row_font)
+                                                .strong()
+                                                .color(if is_playing {
+                                                    accent_emerald()
+                                                } else {
+                                                    text_primary()
+                                                }),
+                                        );
+
+                                        status_pill(ui, &t.genre, genre_color(&t.genre));
+                                        status_pill(ui, &member.quality_label, accent_cyan());
+
+                                        let dur_str = t
+                                            .duration_secs
+                                            .map(format_mm_ss)
+                                            .unwrap_or_else(|| "-".to_string());
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} • {}",
+                                                dur_str,
+                                                format_bytes(t.file_size)
+                                            ))
+                                            .size(sub_font)
+                                            .color(text_muted()),
+                                        );
+
+                                        if !member.playlist_names.is_empty() {
+                                            status_pill(
+                                                ui,
+                                                &format!("Set: {}", member.playlist_names.join(", ")),
+                                                accent_purple(),
+                                            );
+                                        }
+
+                                        if is_playing {
+                                            let _ = render_inline_scrubber(
+                                                ui,
+                                                ("dupe_scrub", t.id),
+                                                140.0,
+                                                audio,
+                                            );
+                                        }
+
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if group.members.len() > 2
+                                                    && ui
+                                                        .small_button("×")
+                                                        .on_hover_text(
+                                                            "Dismiss just this track from the group (Not a Dupe)",
+                                                        )
+                                                        .clicked()
+                                                {
+                                                    for other in &group.members {
+                                                        if other.track.id != t.id {
+                                                            engine.send(
+                                                                EngineCommand::IgnoreDuplicatePair {
+                                                                    track_id_a: t.id,
+                                                                    track_id_b: other.track.id,
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                }
+
+                                                if let Some(parent) = Path::new(&t.file_path).parent() {
+                                                    if ui_icon_button(
+                                                        ui,
+                                                        UiIcon::OpenFolder,
+                                                        egui::Vec2::splat(20.0),
+                                                        text_muted(),
+                                                    )
+                                                    .on_hover_text("Reveal file in Explorer")
+                                                    .clicked()
+                                                    {
+                                                        open_in_explorer(parent);
+                                                    }
+                                                }
+
+                                                if let Some(oid) = other_id {
+                                                    if !in_place && member.is_quarantined {
+                                                        if ui
+                                                            .small_button(
+                                                                RichText::new("Promote to Library")
+                                                                    .color(accent_cyan()),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Swap this copy into the active library folder and move the replaced copy into DUPES\\",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            if audio.current_track_id() == Some(oid) {
+                                                                audio.stop();
+                                                            }
+                                                            engine.send(
+                                                                EngineCommand::SwapDuplicateTrack {
+                                                                    keep_track_id: t.id,
+                                                                    replace_track_id: oid,
+                                                                    trash_replaced: false,
+                                                                },
+                                                            );
+                                                        }
+                                                    } else if !in_place
+                                                        && !member.is_quarantined
+                                                        && m_idx > 0
+                                                        && ui
+                                                            .small_button("Move -> DUPES\\")
+                                                            .on_hover_text(
+                                                                "Move this copy to DUPES\\ and preserve playlists on the kept copy",
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        if audio.current_track_id() == Some(t.id) {
+                                                            audio.stop();
+                                                        }
+                                                        engine.send(
+                                                            EngineCommand::MoveTrackToDupes {
+                                                                dupe_track_id: t.id,
+                                                                original_track_id: oid,
+                                                                reason: group.reason.clone(),
+                                                            },
+                                                        );
+                                                    }
+
+                                                    if ui
+                                                        .small_button("Keep & Trash Other")
+                                                        .on_hover_text(
+                                                            "Keep this file (moving from DUPES\\ if needed) and move other copies to Recycle Bin",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        for other in &group.members {
+                                                            if other.track.id != t.id {
+                                                                if audio.current_track_id()
+                                                                    == Some(other.track.id)
+                                                                {
+                                                                    audio.stop();
+                                                                }
+                                                                engine.send(
+                                                                    EngineCommand::SwapDuplicateTrack {
+                                                                        keep_track_id: t.id,
+                                                                        replace_track_id: other.track.id,
+                                                                        trash_replaced: true,
+                                                                    },
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                    ui.label(
+                                        RichText::new(&t.file_path)
+                                            .size((sub_font - 0.5).max(10.5))
+                                            .color(text_muted()),
+                                    );
+                                });
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+
+            if !unpaired_dupes.is_empty() {
+                ui.add_space(6.0);
+                full_width_card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let arrow = if state.dupe_show_unpaired { "▾" } else { "▸" };
+                        if ui
+                            .button(format!(
+                                "{arrow} Quarantined DUPES\\ Files Missing Original ({})",
+                                unpaired_dupes.len()
+                            ))
+                            .clicked()
+                        {
+                            state.dupe_show_unpaired = !state.dupe_show_unpaired;
+                        }
+                    });
+                    if state.dupe_show_unpaired {
+                        ui.add_space(4.0);
+                        for t in unpaired_dupes {
+                            let is_playing = audio.current_track_id() == Some(t.id);
+                            ui.horizontal_wrapped(|ui| {
+                                let play_lbl = if is_playing { "⏹ Stop" } else { "▶ Play" };
+                                if ui.small_button(play_lbl).clicked() {
+                                    if is_playing {
+                                        audio.stop();
+                                    } else {
+                                        audio.play_track(
+                                            t.id,
+                                            Path::new(&t.file_path),
+                                            t.duration_secs,
+                                            config.needle_drop_preview,
+                                        );
+                                    }
+                                }
+                                ui.label(
+                                    RichText::new(track_display_label(t))
+                                        .size(row_font)
+                                        .color(text_primary()),
+                                );
+                                if let Some(ref orig) = t.duplicate_of_path {
+                                    ui.label(
+                                        RichText::new(format!("(Previously matched: {orig})"))
+                                            .size(sub_font)
+                                            .color(text_muted()),
+                                    );
+                                }
+                                if let Some(parent) = Path::new(&t.file_path).parent() {
+                                    if ui_icon_button(
+                                        ui,
+                                        UiIcon::OpenFolder,
+                                        egui::Vec2::splat(20.0),
+                                        text_muted(),
+                                    )
+                                    .clicked()
+                                    {
+                                        open_in_explorer(parent);
+                                    }
+                                }
+                                if ui
+                                    .small_button(RichText::new("Trash").color(accent_red()))
+                                    .clicked()
+                                {
+                                    if is_playing {
+                                        audio.stop();
+                                    }
+                                    engine.send(EngineCommand::DeleteTracks {
+                                        ids: vec![t.id],
+                                        permanent: !config.delete_to_recycle_bin,
+                                    });
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+}
+
 fn selected_or_focused_in_order(sorted_ids: &[i64], selection: &MultiSelectState) -> Vec<i64> {
     if !selection.checked_ids.is_empty() {
         sorted_ids
@@ -1600,6 +2604,8 @@ pub(crate) fn collect_all_genres(
             all_genres.insert(g.genre.clone());
         }
     }
+    // Keep LOOPS assignable even when "Hide files in LOOPS folder from Library" filters it out.
+    all_genres.insert("LOOPS".to_string());
     all_genres
 }
 
@@ -2002,6 +3008,22 @@ fn render_track_context_menu(
                             close_menu = true;
                         }
                     }
+                    if let Some(orig_path) = tracks
+                        .iter()
+                        .find(|t| t.id == menu.primary_track_id)
+                        .and_then(|t| t.duplicate_of_path.as_deref())
+                    {
+                        if let Some(orig_parent) = Path::new(orig_path).parent() {
+                            if ui
+                                .selectable_label(false, "Reveal Original in Explorer")
+                                .on_hover_text(orig_path)
+                                .clicked()
+                            {
+                                open_in_explorer(orig_parent);
+                                close_menu = true;
+                            }
+                        }
+                    }
                     if ui.selectable_label(false, "Copy File Path").clicked() {
                         ctx.copy_text(menu.primary_path.clone());
                         close_menu = true;
@@ -2050,6 +3072,34 @@ fn render_track_context_menu(
                             }
                         }
                         engine.send(EngineCommand::MoveTracksToAiFolder {
+                            track_ids: menu.target_ids.clone(),
+                        });
+                        for id in &menu.target_ids {
+                            state.selection.checked_ids.remove(id);
+                        }
+                        close_menu = true;
+                    }
+                    let loops_lbl = if in_place {
+                        "Tag as LOOPS"
+                    } else {
+                        "Move to LOOPS"
+                    };
+                    if (in_place || config.output_dir.is_some())
+                        && ui
+                            .selectable_label(false, loops_lbl)
+                            .on_hover_text(if in_place {
+                                "Write LOOPS genre tag to selected track(s)"
+                            } else {
+                                "Move selected track(s) to <Output>\\LOOPS\\"
+                            })
+                            .clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if menu.target_ids.contains(&playing_id) {
+                                audio.stop();
+                            }
+                        }
+                        engine.send(EngineCommand::MoveTracksToLoops {
                             track_ids: menu.target_ids.clone(),
                         });
                         for id in &menu.target_ids {
@@ -2697,8 +3747,12 @@ mod tests {
             comment: None,
             musical_key: None,
             file_mtime: None,
+            bitrate_kbps: None,
+            sample_rate_hz: None,
+            audio_fp: None,
             status: TrackStatus::Sorted,
             duplicate_of_path: None,
+            dupe_reason: None,
             processed_at: "2026-12-06T03:00:00Z".to_string(),
             batch_id: "b1".to_string(),
         }

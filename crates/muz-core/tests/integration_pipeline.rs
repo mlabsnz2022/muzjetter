@@ -16,20 +16,21 @@ use muz_core::db::ZipCleanupStatus;
 use muz_core::stability::{FileStability, StabilityTracker};
 use muz_core::{
     apply_approved_regene_proposals, apply_approved_regene_proposals_with_progress,
-    apply_undo_entry, classify_genre_similarity, delete_pending_zips, delete_tracks, download_ai_detector_model, download_effnet_model,
-    edit_tracks_tags, find_similar_genre_pairs, inspect_ai_tag_hint_from_text,
-    inspect_watch_folder_safety, is_ai_detector_model_installed, is_model_installed,
-    is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label,
+    apply_undo_entry, classify_genre_similarity, delete_pending_zips, delete_tracks,
+    download_ai_detector_model, download_effnet_model, edit_tracks_tags, find_similar_genre_pairs,
+    inspect_ai_tag_hint_from_text, inspect_watch_folder_safety, is_ai_detector_model_installed,
+    is_model_installed, is_watch_dir_acknowledged, keep_pending_zips, map_discogs_label,
     match_existing_genre_on_import, merge_genre_folder, move_tracks_to_ai_folder, normalize_db_path,
-    reassign_track_genre, reassign_tracks_genre, rescan_library_database, resolve_ambiguous_zip,
-    run_ai_detection_scan, run_processing_pass, run_regene_analysis, run_sonic_map_build,
-    sanitize_windows_folder_name, undo_last_batch, AiAudioAnalyzer, AiTrackAnalysis, AiVerdict,
-    AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode, DeletedTrackSnapshot,
-    DiscogsEffNetAnalyzer, DuplicateGenreImportPolicy, FakeprintOnnxAnalyzer, GenreAnalyzer,
-    GenreCount, GenreEngine, GenrePrediction, GenreSimilarityKind, ImportGenreMatch, LibraryMode,
-    ReGenreDecision, ReGenreProposal, ReGenreScope, RiskLevel, TagEditPatch, TagFieldEdit,
-    TagRestoreScope, TrackFilter, UndoEntry, UndoOp, UndoRedoStack, ZipKind,
-    CURRENT_DISCLAIMER_VERSION,
+    reassign_track_genre, reassign_tracks_genre, reassign_tracks_genre_with_mode,
+    rescan_library_database, resolve_ambiguous_zip, run_ai_detection_scan, run_processing_pass,
+    run_regene_analysis, run_sonic_map_build, sanitize_windows_folder_name,
+    scan_library_duplicates, swap_duplicate_track, undo_last_batch, AiAudioAnalyzer,
+    AiTrackAnalysis, AiVerdict, AmbiguousZipPolicy, AppConfig, CatalogDb, DedupeMode,
+    DeletedTrackSnapshot, DiscogsEffNetAnalyzer, DuplicateGenreImportPolicy, DuplicateMatchKind,
+    FakeprintOnnxAnalyzer, GenreAnalyzer, GenreCount, GenreEngine, GenrePrediction,
+    GenreSimilarityKind, ImportGenreMatch, LibraryMode, ReGenreDecision, ReGenreProposal,
+    ReGenreScope, RiskLevel, TagEditPatch, TagFieldEdit, TagRestoreScope, TrackFilter, UndoEntry,
+    UndoOp, UndoRedoStack, ZipKind, CURRENT_DISCLAIMER_VERSION,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -2088,8 +2089,12 @@ fn rescan_db_backfills_missing_bpm_from_filename_and_duration() {
         comment: None,
         musical_key: None,
         file_mtime: None,
+        bitrate_kbps: None,
+        sample_rate_hz: None,
+        audio_fp: None,
         status: muz_core::db::TrackStatus::Sorted,
         duplicate_of_path: None,
+        dupe_reason: None,
         batch_id: "legacy_row".to_string(),
     })
     .unwrap();
@@ -2315,6 +2320,140 @@ fn playlist_move_export_moves_files_and_removes_from_catalog() {
         .unwrap()
         .is_empty());
     assert!(db.get_playlist_tracks(pl_id).unwrap().is_empty());
+}
+
+#[test]
+fn batch_playlist_export_handles_collisions_and_shared_move_tracks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    let copy_dest = tmp.path().join("usb_copy");
+    let move_dest = tmp.path().join("usb_move");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(&copy_dest).unwrap();
+    fs::create_dir_all(&move_dest).unwrap();
+
+    write_synthetic_mp3(
+        &watch.join("shared.mp3"),
+        Some("House"),
+        Some("Artist A"),
+        Some("Shared"),
+        0xD1,
+    );
+    write_synthetic_mp3(
+        &watch.join("peak.mp3"),
+        Some("Techno"),
+        Some("Artist B"),
+        Some("Peak"),
+        0xD2,
+    );
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let all_tracks = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    let id_shared = all_tracks
+        .iter()
+        .find(|t| t.file_name == "shared.mp3")
+        .unwrap()
+        .id;
+    let id_peak = all_tracks
+        .iter()
+        .find(|t| t.file_name == "peak.mp3")
+        .unwrap()
+        .id;
+
+    // 1. Copy batch: includes colliding sanitized folder names + empty playlist skipped
+    let copy_summary = muz_core::export_playlists_batch(
+        &db,
+        &muz_core::BatchPlaylistExportOptions {
+            playlists: vec![
+                muz_core::BatchPlaylistExportItem {
+                    playlist_name: "House / Tech".to_string(),
+                    track_ids: vec![id_shared],
+                },
+                muz_core::BatchPlaylistExportItem {
+                    playlist_name: "House : Tech".to_string(),
+                    track_ids: vec![id_peak],
+                },
+                muz_core::BatchPlaylistExportItem {
+                    playlist_name: "Empty Set".to_string(),
+                    track_ids: vec![],
+                },
+            ],
+            dest_parent_dir: copy_dest.clone(),
+            mode: muz_core::PlaylistExportMode::Copy,
+            prefix_track_numbers: true,
+            write_m3u8: true,
+            overwrite_existing: false,
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+
+    assert_eq!(copy_summary.playlists_exported, 2);
+    assert_eq!(copy_summary.playlists_skipped_empty, 1);
+    assert_eq!(copy_summary.exported_count, 2);
+    assert_eq!(copy_summary.failed_count, 0);
+    assert!(copy_dest
+        .join("House - Tech")
+        .join("01 - shared.mp3")
+        .is_file());
+    assert!(copy_dest
+        .join("House - Tech")
+        .join("House - Tech.m3u8")
+        .is_file());
+    assert!(copy_dest
+        .join("House - Tech (2)")
+        .join("01 - peak.mp3")
+        .is_file());
+    assert!(!copy_dest.join("Empty Set").exists());
+
+    // 2. Move batch: shared.mp3 appears in BOTH playlists and must succeed in both sets
+    let move_summary = muz_core::export_playlists_batch(
+        &db,
+        &muz_core::BatchPlaylistExportOptions {
+            playlists: vec![
+                muz_core::BatchPlaylistExportItem {
+                    playlist_name: "Crate One".to_string(),
+                    track_ids: vec![id_shared, id_peak],
+                },
+                muz_core::BatchPlaylistExportItem {
+                    playlist_name: "Crate Two".to_string(),
+                    track_ids: vec![id_shared],
+                },
+            ],
+            dest_parent_dir: move_dest.clone(),
+            mode: muz_core::PlaylistExportMode::Move,
+            prefix_track_numbers: false,
+            write_m3u8: false,
+            overwrite_existing: false,
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+
+    assert_eq!(move_summary.playlists_exported, 2);
+    assert_eq!(move_summary.exported_count, 3);
+    assert_eq!(move_summary.failed_count, 0);
+    assert!(move_dest.join("Crate One").join("shared.mp3").is_file());
+    assert!(move_dest.join("Crate One").join("peak.mp3").is_file());
+    assert!(move_dest.join("Crate Two").join("shared.mp3").is_file());
+    assert!(db
+        .list_tracks(TrackFilter::All, "", None, 100)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -4039,4 +4178,767 @@ fn apply_approved_regene_reports_progress_and_supports_cancel() {
     assert_eq!(events_rest.last().map(|e| (e.0, e.1)), Some((2, 2)));
     assert_eq!(db.regene_counts().unwrap().approved, 0);
     assert_eq!(db.regene_counts().unwrap().applied, 3);
+}
+
+fn write_melodic_wav(
+    path: &Path,
+    genre: Option<&str>,
+    artist: Option<&str>,
+    title: Option<&str>,
+    freq_hz: f32,
+    duration_secs: f32,
+) {
+    let sample_rate: u32 = 22_050;
+    let total_samples = (sample_rate as f32 * duration_secs) as usize;
+    let mut pcm: Vec<u8> = Vec::with_capacity(total_samples * 2);
+    for i in 0..total_samples {
+        let t = i as f32 / sample_rate as f32;
+        let mod_f = freq_hz * (1.0 + 0.15 * (t * 0.7).sin());
+        let val = 0.45 * (2.0 * std::f32::consts::PI * mod_f * t).sin()
+            + 0.25 * (2.0 * std::f32::consts::PI * (mod_f * 1.5) * t).sin()
+            + 0.15 * (2.0 * std::f32::consts::PI * (mod_f * 2.2) * t).cos();
+        let s16 = (val.clamp(-0.95, 0.95) * i16::MAX as f32) as i16;
+        pcm.extend_from_slice(&s16.to_le_bytes());
+    }
+
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    let riff_size = 4 + (8 + 16) + (8 + pcm.len() as u32);
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    fs::write(path, &wav).unwrap();
+
+    if genre.is_some() || artist.is_some() || title.is_some() {
+        let mut tag = Tag::new(TagType::RiffInfo);
+        if let Some(g) = genre {
+            tag.set_genre(g.to_string());
+        }
+        if let Some(a) = artist {
+            tag.set_artist(a.to_string());
+        }
+        if let Some(ti) = title {
+            tag.set_title(ti.to_string());
+        }
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+}
+
+#[test]
+fn retagged_track_still_caught_by_audio_fingerprint_dedupe() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    let src1 = watch.join("Artist - Deep Pulse.wav");
+    write_melodic_wav(&src1, Some("House"), Some("Artist"), Some("Deep Pulse"), 180.0, 18.0);
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let cfg = AppConfig {
+        watch_dir: Some(watch.clone()),
+        output_dir: Some(out.clone()),
+        dedupe_mode: DedupeMode::ExactAndAudioFingerprint,
+        stability_delay_secs: 0,
+        ..Default::default()
+    };
+
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let first_tracks = db.list_tracks(TrackFilter::Sorted, "", None, 50).unwrap();
+    assert_eq!(first_tracks.len(), 1);
+    assert!(first_tracks[0].audio_fp.is_some());
+    let orig_size = first_tracks[0].file_size;
+
+    // Simulate user editing embedded tags (which changes byte size and BLAKE3 hash)
+    let patch = TagEditPatch {
+        genre: TagFieldEdit::Keep,
+        artist: TagFieldEdit::Set("Artist Rewritten".to_string()),
+        title: TagFieldEdit::Keep,
+        album: TagFieldEdit::Keep,
+        bpm: TagFieldEdit::Keep,
+        musical_key: TagFieldEdit::Keep,
+        comment: TagFieldEdit::Set("Extended Re-tag Note for Size Diff".to_string()),
+    };
+    let edit_res = edit_tracks_tags(&db, &[first_tracks[0].id], &patch);
+    assert!(edit_res[0].success);
+
+    // Import an unmodified download of the identical audio under a new filename
+    let src2 = watch.join("Artist - Deep Pulse (Second Download).wav");
+    write_melodic_wav(&src2, Some("House"), Some("Artist"), Some("Deep Pulse"), 180.0, 18.0);
+    assert_eq!(fs::metadata(&src2).unwrap().len(), orig_size);
+
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let dupes = db.list_tracks(TrackFilter::Dupe, "", None, 50).unwrap();
+    assert_eq!(dupes.len(), 1, "expected re-tagged track to catch fresh download via audio_fp");
+    assert!(dupes[0].duplicate_of_path.is_some());
+    assert!(dupes[0]
+        .dupe_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("Identical Audio")));
+}
+
+#[test]
+fn library_duplicate_scanner_surfaces_cross_folder_pairs_swap_with_playlists_and_ignore() {
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let house_dir = out.join("MUSIC").join("House");
+    let techno_dir = out.join("MUSIC").join("Techno");
+    fs::create_dir_all(&house_dir).unwrap();
+    fs::create_dir_all(&techno_dir).unwrap();
+
+    let copy1 = house_dir.join("Track A.wav");
+    let copy2 = techno_dir.join("Track A (Retagged).wav");
+    write_melodic_wav(&copy1, Some("House"), Some("DJ A"), Some("Neon"), 240.0, 18.0);
+    write_melodic_wav(
+        &copy2,
+        Some("Techno"),
+        Some("DJ A"),
+        Some("Neon Different Metadata"),
+        240.0,
+        18.0,
+    );
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let cfg = AppConfig {
+        output_dir: Some(out.clone()),
+        library_mode: LibraryMode::Organizer,
+        dedupe_mode: DedupeMode::ExactAndAudioFingerprint,
+        ..Default::default()
+    };
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+
+    let all = db.list_tracks(TrackFilter::All, "", None, 50).unwrap();
+    assert_eq!(all.len(), 2);
+    let copy1_rec = all.iter().find(|t| t.file_name == "Track A.wav").unwrap().clone();
+    let copy2_rec = all
+        .iter()
+        .find(|t| t.file_name == "Track A (Retagged).wav")
+        .unwrap()
+        .clone();
+
+    // Put copy2 into a playlist before swapping
+    let pl_id = db.create_playlist("Peak Set", &[copy2_rec.id]).unwrap();
+
+    let report = scan_library_duplicates(&db, &cfg, true, |_, _, _| {}).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.groups[0].match_kind, DuplicateMatchKind::AudioFingerprint);
+    assert_eq!(report.groups[0].members.len(), 2);
+
+    // Swap keeping copy1 and moving copy2 to DUPES\ (playlist membership must transfer to copy1!)
+    swap_duplicate_track(
+        &db,
+        Some(&out),
+        LibraryMode::Organizer,
+        copy1_rec.id,
+        copy2_rec.id,
+        false,
+        false,
+    )
+    .unwrap();
+
+    let pl_tracks = db.get_playlist_tracks(pl_id).unwrap();
+    assert_eq!(pl_tracks.len(), 1);
+    assert_eq!(pl_tracks[0].id, copy1_rec.id);
+
+    let after_swap_report = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert_eq!(after_swap_report.groups.len(), 1);
+    assert!(after_swap_report.groups[0].is_quarantined_dupe);
+
+    // Marking "Not a Dupe" suppresses the pair from future scans
+    db.ignore_duplicate_pair(copy1_rec.id, copy2_rec.id).unwrap();
+    let after_ignore = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert!(after_ignore.groups.is_empty());
+}
+
+#[test]
+fn mix_variant_guard_separates_radio_vs_extended_but_pairs_copy_suffixes() {
+    let tmp = TempDir::new().unwrap();
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let cfg = AppConfig {
+        dedupe_protect_mix_variants: true,
+        ..Default::default()
+    };
+
+    let make_track = |name: &str, title: &str, dur: f64| muz_core::db::NewTrack {
+        file_path: tmp.path().join(name).to_string_lossy().to_string(),
+        original_path: tmp.path().join(name).to_string_lossy().to_string(),
+        source_zip: None,
+        file_name: name.to_string(),
+        extension: "mp3".to_string(),
+        file_size: 4_000_000,
+        blake3_hash: None,
+        genre: "House".to_string(),
+        genre_source: "ID3 Tag".to_string(),
+        raw_tag_genre: Some("House".to_string()),
+        artist: Some("Groove Syndicate".to_string()),
+        title: Some(title.to_string()),
+        album: None,
+        bpm: Some(126.0),
+        duration_secs: Some(dur),
+        comment: None,
+        musical_key: None,
+        file_mtime: None,
+        bitrate_kbps: Some(320),
+        sample_rate_hz: Some(44_100),
+        audio_fp: None,
+        status: muz_core::db::TrackStatus::Sorted,
+        duplicate_of_path: None,
+        dupe_reason: None,
+        batch_id: "t1".to_string(),
+    };
+
+    db.insert_track(&make_track("radio.mp3", "Solar Flare (Radio Edit)", 210.0))
+        .unwrap();
+    db.insert_track(&make_track("extended.mp3", "Solar Flare (Extended Mix)", 210.0))
+        .unwrap();
+
+    db.insert_track(&make_track("night_orig.mp3", "Night Drive (Original Mix)", 360.0))
+        .unwrap();
+    db.insert_track(&make_track("night_copy.mp3", "Night Drive (1)", 361.0))
+        .unwrap();
+
+    let report = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.groups[0].match_kind, DuplicateMatchKind::MetadataDuration);
+    let names: Vec<&str> = report.groups[0]
+        .members
+        .iter()
+        .map(|m| m.track.file_name.as_str())
+        .collect();
+    assert!(names.contains(&"night_orig.mp3"));
+    assert!(names.contains(&"night_copy.mp3"));
+}
+
+#[test]
+fn track_can_still_be_moved_to_loops_when_hide_loops_is_enabled() {
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let house_dir = out.join("MUSIC").join("House");
+    fs::create_dir_all(&house_dir).unwrap();
+    let wav_path = house_dir.join("drum_loop_124.wav");
+    write_synthetic_wav(&wav_path, Some("House"), 42);
+
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let genre_engine = GenreEngine::new(&default_genre_aliases());
+    rescan_library_database(&db, Some(&out), &genre_engine, false).unwrap();
+
+    let visible_before = db
+        .list_tracks_filtered(TrackFilter::All, "", None, true, 50)
+        .unwrap();
+    assert_eq!(visible_before.len(), 1);
+
+    let res = reassign_tracks_genre_with_mode(
+        &db,
+        Some(&out),
+        &[visible_before[0].id],
+        "LOOPS",
+        LibraryMode::Organizer,
+    );
+    assert!(res[0].success);
+    assert!(out.join("LOOPS").join("drum_loop_124.wav").is_file());
+    assert!(!wav_path.exists());
+
+    let visible_after_hidden = db
+        .list_tracks_filtered(TrackFilter::All, "", None, true, 50)
+        .unwrap();
+    assert!(visible_after_hidden.is_empty());
+
+    let visible_after_shown = db
+        .list_tracks_filtered(TrackFilter::All, "", None, false, 50)
+        .unwrap();
+    assert_eq!(visible_after_shown.len(), 1);
+    assert_eq!(visible_after_shown[0].genre, "LOOPS");
+}
+
+#[test]
+fn mix_guard_separates_original_vs_vocal_with_trailing_label_and_blocks_cross_artist_title_match() {
+    let tmp = TempDir::new().unwrap();
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let cfg = AppConfig {
+        dedupe_protect_mix_variants: true,
+        dedupe_mode: DedupeMode::ExactAndAudioFingerprint,
+        ..Default::default()
+    };
+
+    let make_row = |name: &str, artist: Option<&str>, title: Option<&str>, dur: f64, fp: Option<&str>| {
+        muz_core::db::NewTrack {
+            file_path: tmp.path().join(name).to_string_lossy().to_string(),
+            original_path: tmp.path().join(name).to_string_lossy().to_string(),
+            source_zip: None,
+            file_name: name.to_string(),
+            extension: "mp3".to_string(),
+            file_size: 8_000_000,
+            blake3_hash: None,
+            genre: "Tech House".to_string(),
+            genre_source: "ID3 Tag".to_string(),
+            raw_tag_genre: Some("Tech House".to_string()),
+            artist: artist.map(ToString::to_string),
+            title: title.map(ToString::to_string),
+            album: None,
+            bpm: Some(128.0),
+            duration_secs: Some(dur),
+            comment: None,
+            musical_key: None,
+            file_mtime: None,
+            bitrate_kbps: Some(320),
+            sample_rate_hz: Some(44_100),
+            audio_fp: fp.map(ToString::to_string),
+            status: muz_core::db::TrackStatus::Sorted,
+            duplicate_of_path: None,
+            dupe_reason: None,
+            batch_id: "t1".to_string(),
+        }
+    };
+
+    // 1. Original Mix vs Vocal Mix with trailing release label [Brick Frequency], even if sharing an audio fp
+    let shared_afp3 = "afp3:55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa";
+    db.insert_track(&make_row(
+        "Jam collective - My Boots (Original Mix) [Brick Frequency].mp3",
+        Some("Jam Collective"),
+        Some("My Boots (Original Mix) [Brick Frequency]"),
+        270.0,
+        Some(shared_afp3),
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "Jam collective - My Boots (Vocal Mix) [Brick Frequency].mp3",
+        Some("Jam Collective"),
+        Some("My Boots (Vocal Mix) [Brick Frequency]"),
+        270.0,
+        Some(shared_afp3),
+    ))
+    .unwrap();
+
+    // 2. Different artists / Unknown Artist sharing the same track name
+    db.insert_track(&make_row(
+        "Dreams.mp3",
+        Some("Unknown Artist"),
+        Some("Dreams"),
+        240.0,
+        None,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "Artist Beta - Dreams.mp3",
+        Some("Artist Beta"),
+        Some("Dreams"),
+        240.0,
+        None,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "Artist Gamma - Dreams.mp3",
+        Some("Artist Gamma"),
+        Some("Dreams"),
+        240.0,
+        None,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "Dreams Untagged.mp3",
+        None,
+        Some("Dreams"),
+        240.0,
+        None,
+    ))
+    .unwrap();
+
+    // 3. Legacy polluted afp1 strings must be ignored cleanly
+    db.insert_track(&make_row(
+        "Willow Mosc - Dance Trip.mp3",
+        Some("Willow Mosc"),
+        Some("Dance Trip"),
+        276.0,
+        Some("afp1:0000000000000000000000000000000000000000000000000000000000000000"),
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "Blindada - London to Ibiza.mp3",
+        Some("Blindada"),
+        Some("London to Ibiza"),
+        276.0,
+        Some("afp1:0000000000000000000000000000000000000000000000000000000000000000"),
+    ))
+    .unwrap();
+
+    let report = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert!(
+        report.groups.is_empty(),
+        "expected 0 false groups, got: {:?}",
+        report.groups.iter().map(|g| &g.reason).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn ignore_duplicate_group_dismisses_all_pairwise_edges_of_cluster_permanently() {
+    let tmp = TempDir::new().unwrap();
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let cfg = AppConfig::default();
+
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        let id = db
+            .insert_track(&muz_core::db::NewTrack {
+                file_path: tmp.path().join(format!("copy_{i}.mp3")).to_string_lossy().to_string(),
+                original_path: tmp.path().join(format!("copy_{i}.mp3")).to_string_lossy().to_string(),
+                source_zip: None,
+                file_name: format!("copy_{i}.mp3"),
+                extension: "mp3".to_string(),
+                file_size: 5_000_000,
+                blake3_hash: None,
+                genre: "House".to_string(),
+                genre_source: "ID3 Tag".to_string(),
+                raw_tag_genre: Some("House".to_string()),
+                artist: Some("Cluster Artist".to_string()),
+                title: Some("Cluster Track".to_string()),
+                album: None,
+                bpm: Some(125.0),
+                duration_secs: Some(300.0),
+                comment: None,
+                musical_key: None,
+                file_mtime: None,
+                bitrate_kbps: Some(320),
+                sample_rate_hz: Some(44_100),
+                audio_fp: Some("afp3:55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa".to_string()),
+                status: muz_core::db::TrackStatus::Sorted,
+                duplicate_of_path: None,
+                dupe_reason: None,
+                batch_id: "b1".to_string(),
+            })
+            .unwrap();
+        ids.push(id);
+    }
+
+    let before = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert_eq!(before.groups.len(), 1);
+    assert_eq!(before.groups[0].members.len(), 4);
+
+    // Dismissing the whole group in 1 call must eliminate every pairwise edge immediately
+    db.ignore_duplicate_group(&ids).unwrap();
+    let after = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert!(
+        after.groups.is_empty(),
+        "expected cluster to disappear completely after ignore_duplicate_group"
+    );
+}
+
+#[test]
+fn low_entropy_repetitive_audio_is_rejected_by_afp2_entropy_guard() {
+    let tmp = TempDir::new().unwrap();
+    let flat_wav = tmp.path().join("flat_tone.wav");
+    // Unmodulated steady tone has constant inter-band ratios across frames -> near-zero differential bits
+    let sample_rate: u32 = 22_050;
+    let total_samples = (sample_rate as usize) * 20;
+    let mut pcm: Vec<u8> = Vec::with_capacity(total_samples * 2);
+    for i in 0..total_samples {
+        let t = i as f32 / sample_rate as f32;
+        let val = 0.5 * (2.0 * std::f32::consts::PI * 220.0 * t).sin();
+        let s16 = (val * i16::MAX as f32) as i16;
+        pcm.extend_from_slice(&s16.to_le_bytes());
+    }
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    let riff_size = 4 + (8 + 16) + (8 + pcm.len() as u32);
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    fs::write(&flat_wav, &wav).unwrap();
+
+    let fp_res = muz_core::compute_audio_fingerprint(&flat_wav);
+    assert!(
+        fp_res.is_err(),
+        "expected constant/low-entropy waveform to be rejected instead of generating a colliding fingerprint, got {fp_res:?}"
+    );
+}
+
+#[test]
+fn robust_name_checking_blocks_unrelated_titles_and_hidden_loops_but_keeps_true_dupes() {
+    let tmp = TempDir::new().unwrap();
+    let db = CatalogDb::open(&tmp.path().join("catalog.db")).unwrap();
+    let cfg = AppConfig {
+        hide_loops_in_library: true,
+        dedupe_require_name_match: true,
+        dedupe_protect_mix_variants: true,
+        ..Default::default()
+    };
+
+    let shared_afp3 = "afp3:55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa55aa";
+    let make_row = |path: &str, name: &str, genre: &str, artist: &str, title: &str, dur: f64| {
+        muz_core::db::NewTrack {
+            file_path: path.to_string(),
+            original_path: path.to_string(),
+            source_zip: None,
+            file_name: name.to_string(),
+            extension: "mp3".to_string(),
+            file_size: 14_000_000,
+            blake3_hash: None,
+            genre: genre.to_string(),
+            genre_source: "ID3 Tag".to_string(),
+            raw_tag_genre: Some(genre.to_string()),
+            artist: Some(artist.to_string()),
+            title: Some(title.to_string()),
+            album: None,
+            bpm: Some(128.0),
+            duration_secs: Some(dur),
+            comment: None,
+            musical_key: None,
+            file_mtime: None,
+            bitrate_kbps: Some(320),
+            sample_rate_hz: Some(44_100),
+            audio_fp: Some(shared_afp3.to_string()),
+            status: muz_core::db::TrackStatus::Sorted,
+            duplicate_of_path: None,
+            dupe_reason: None,
+            batch_id: "b1".to_string(),
+        }
+    };
+
+    // Hidden LOOPS should be excluded when hide_loops_in_library is true
+    db.insert_track(&make_row(
+        "D:\\Out\\LOOPS\\128_Echoes_Full_a.wav",
+        "128_Echoes_Full_a.wav",
+        "LOOPS",
+        "",
+        "128_Echoes_Full_a",
+        8.0,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "D:\\Out\\LOOPS\\128_Echoes_Full_b.wav",
+        "128_Echoes_Full_b.wav",
+        "LOOPS",
+        "",
+        "128_Echoes_Full_b",
+        8.0,
+    ))
+    .unwrap();
+
+    // Completely unrelated songs sharing ~6:00 length must NOT pair even if audio_fp collides
+    db.insert_track(&make_row(
+        "D:\\Out\\MUSIC\\Tech House\\Angel Heredia - Onit (Original Mix) [La Pera].mp3",
+        "Angel Heredia - Onit (Original Mix) [La Pera].mp3",
+        "Tech House",
+        "Angel Heredia",
+        "Onit (Original Mix)",
+        360.0,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "D:\\Out\\MUSIC\\Techno\\Nicolas Barnes - First Winter Night (Original Mix).mp3",
+        "Nicolas Barnes - First Winter Night (Original Mix).mp3",
+        "Techno",
+        "Nicolas Barnes",
+        "First Winter Night (Original Mix)",
+        358.0,
+    ))
+    .unwrap();
+
+    // Same artist, completely different titles must NOT pair
+    db.insert_track(&make_row(
+        "D:\\Out\\MUSIC\\House\\BWHYLE - Threshold (Radio Edit).mp3",
+        "BWHYLE - Threshold (Radio Edit).mp3",
+        "House",
+        "BWHYLE",
+        "Threshold (Radio Edit)",
+        200.0,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "D:\\Out\\MUSIC\\Tech House\\BWHYLE - Torsion (Radio Edit).mp3",
+        "BWHYLE - Torsion (Radio Edit).mp3",
+        "Tech House",
+        "BWHYLE",
+        "Torsion (Radio Edit)",
+        200.0,
+    ))
+    .unwrap();
+
+    // Genuine duplicate with label & track number variations SHOULD still match!
+    db.insert_track(&make_row(
+        "D:\\Out\\MUSIC\\House\\Taranco - Hold Me (Original Mix) [Manifest].mp3",
+        "Taranco - Hold Me (Original Mix) [Manifest].mp3",
+        "House",
+        "Taranco",
+        "Hold Me (Original Mix)",
+        360.0,
+    ))
+    .unwrap();
+    db.insert_track(&make_row(
+        "D:\\Out\\MUSIC\\Tech House\\01 - Taranco feat. Guest - Hold Me.mp3",
+        "01 - Taranco feat. Guest - Hold Me.mp3",
+        "Tech House",
+        "Taranco feat. Guest",
+        "Hold Me",
+        361.0,
+    ))
+    .unwrap();
+
+    let report = scan_library_duplicates(&db, &cfg, false, |_, _, _| {}).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    let names: Vec<&str> = report.groups[0]
+        .members
+        .iter()
+        .map(|m| m.track.file_name.as_str())
+        .collect();
+    assert!(names.contains(&"Taranco - Hold Me (Original Mix) [Manifest].mp3"));
+    assert!(names.contains(&"01 - Taranco feat. Guest - Hold Me.mp3"));
+}
+
+#[test]
+fn playlist_undo_redo_recovers_clear_delete_move_rename_color_and_order() {
+    let tmp = TempDir::new().unwrap();
+    let watch = tmp.path().join("watch");
+    let out = tmp.path().join("out");
+    fs::create_dir_all(&watch).unwrap();
+    fs::create_dir_all(&out).unwrap();
+
+    write_synthetic_mp3(&watch.join("a.mp3"), Some("House"), Some("A"), Some("Track A"), 0x11);
+    write_synthetic_mp3(&watch.join("b.mp3"), Some("House"), Some("B"), Some("Track B"), 0x12);
+    write_synthetic_mp3(&watch.join("c.mp3"), Some("Techno"), Some("C"), Some("Track C"), 0x13);
+
+    let cfg = AppConfig {
+        watch_dir: Some(watch),
+        output_dir: Some(out.clone()),
+        stability_delay_secs: 0,
+        disclaimer_accepted_version: CURRENT_DISCLAIMER_VERSION,
+        ..Default::default()
+    };
+    let db = CatalogDb::open(&tmp.path().join("lib.db")).unwrap();
+    let mut stability = StabilityTracker::new();
+    let cancel = AtomicBool::new(false);
+    run_processing_pass(&cfg, &db, &mut stability, &cancel, Some(false), |_| {}).unwrap();
+
+    let tracks = db.list_tracks(TrackFilter::All, "", None, 100).unwrap();
+    let t1 = tracks.iter().find(|t| t.file_name == "a.mp3").unwrap().id;
+    let t2 = tracks.iter().find(|t| t.file_name == "b.mp3").unwrap().id;
+    let t3 = tracks.iter().find(|t| t.file_name == "c.mp3").unwrap().id;
+
+    let p1 = db.create_playlist("Warmup", &[t1, t2]).unwrap();
+    db.set_playlist_color(p1, Some("#FB7185")).unwrap();
+    let p2 = db.create_playlist("Peak", &[t3]).unwrap();
+
+    // 1. Clear playlist -> Undo restores tracks in exact order -> Redo clears again
+    db.save_playlist_items(p1, &[]).unwrap();
+    let clear_entry = UndoEntry::new(
+        "Clear 2 track(s)",
+        vec![UndoOp::PlaylistItemsChange {
+            playlist_id: p1,
+            before_track_ids: vec![t1, t2],
+            after_track_ids: Vec::new(),
+        }],
+    );
+    let (_, failed, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &clear_entry, false);
+    assert_eq!(failed, 0);
+    assert_eq!(
+        db.get_playlist_tracks(p1).unwrap().iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![t1, t2]
+    );
+    let (_, failed, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &clear_entry, true);
+    assert_eq!(failed, 0);
+    assert!(db.get_playlist_tracks(p1).unwrap().is_empty());
+    let (_, _, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &clear_entry, false);
+
+    // 2. Delete playlist -> Undo recreates playlist with original ID, color, position & tracks
+    let snap_p1 = db.get_playlist_snapshot(p1).unwrap().unwrap();
+    db.delete_playlist(p1).unwrap();
+    assert!(db.get_playlist_snapshot(p1).unwrap().is_none());
+    let del_entry = UndoEntry::new(
+        "Delete playlist Warmup",
+        vec![UndoOp::PlaylistLifecycle {
+            snapshot: snap_p1.clone(),
+            existed_before: true,
+        }],
+    );
+    let (_, failed, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &del_entry, false);
+    assert_eq!(failed, 0);
+    let restored = db.get_playlist_snapshot(p1).unwrap().expect("restored snapshot");
+    assert_eq!(restored.name, "Warmup");
+    assert_eq!(restored.color_hex.as_deref(), Some("#FB7185"));
+    assert_eq!(restored.track_ids, vec![t1, t2]);
+
+    // 3. Move track between playlists -> Undo restores source & removes from destination atomically
+    db.append_tracks_to_playlist(p2, &[t2]).unwrap();
+    db.save_playlist_items(p1, &[t1]).unwrap();
+    let move_entry = UndoEntry::new(
+        "Move track Warmup -> Peak",
+        vec![
+            UndoOp::PlaylistItemsChange {
+                playlist_id: p2,
+                before_track_ids: vec![t3],
+                after_track_ids: vec![t3, t2],
+            },
+            UndoOp::PlaylistItemsChange {
+                playlist_id: p1,
+                before_track_ids: vec![t1, t2],
+                after_track_ids: vec![t1],
+            },
+        ],
+    );
+    let (_, failed, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &move_entry, false);
+    assert_eq!(failed, 0);
+    assert_eq!(
+        db.get_playlist_tracks(p1).unwrap().iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![t1, t2]
+    );
+    assert_eq!(
+        db.get_playlist_tracks(p2).unwrap().iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![t3]
+    );
+
+    // 4. Rename + Color + Overview reorder Undo/Redo
+    db.rename_playlist(p1, "Warmup Renamed").unwrap();
+    db.set_playlist_color(p1, Some("#38BDF8")).unwrap();
+    let meta_entry = UndoEntry::new(
+        "Meta update",
+        vec![UndoOp::PlaylistMetaChange {
+            playlist_id: p1,
+            before_name: "Warmup".to_string(),
+            after_name: "Warmup Renamed".to_string(),
+            before_color: Some("#FB7185".to_string()),
+            after_color: Some("#38BDF8".to_string()),
+        }],
+    );
+    let (_, failed, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &meta_entry, false);
+    assert_eq!(failed, 0);
+    let meta_back = db.get_playlist_snapshot(p1).unwrap().unwrap();
+    assert_eq!(meta_back.name, "Warmup");
+    assert_eq!(meta_back.color_hex.as_deref(), Some("#FB7185"));
+
+    db.reorder_playlists(&[p1, p2]).unwrap();
+    let order_entry = UndoEntry::new(
+        "Reorder",
+        vec![UndoOp::PlaylistOrderChange {
+            before_ids: vec![p2, p1],
+            after_ids: vec![p1, p2],
+        }],
+    );
+    let (_, failed, _) = apply_undo_entry(&db, Some(&out), LibraryMode::Organizer, &order_entry, false);
+    assert_eq!(failed, 0);
+    let ids: Vec<i64> = db.list_playlists().unwrap().iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec![p2, p1]);
 }

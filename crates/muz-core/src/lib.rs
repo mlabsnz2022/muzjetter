@@ -34,10 +34,14 @@ pub use config::{
 pub use db::{
     file_mtime_epoch, normalize_db_path, ActivityRecord, AiDetectionCounts, AiDetectionRow,
     AmbiguousZipRecord, CatalogDb, DashboardStats, DbRescanSummary, GenreCount, PendingZipRecord,
-    PlaylistSummary, ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord, TrackStatus,
-    ZipCleanupStatus,
+    PlaylistSnapshot, PlaylistSummary, ReGenreCounts, ReGenreProposalRow, TrackFilter, TrackRecord,
+    TrackStatus, ZipCleanupStatus,
 };
-pub use dedupe::sync_in_place_library;
+pub use dedupe::{
+    audio_fingerprint_similarity, audio_quality_rank, compute_audio_fingerprint,
+    move_track_to_dupes, scan_library_duplicates, swap_duplicate_track, sync_in_place_library,
+    DuplicateGroup, DuplicateMatchKind, DuplicateMember, DuplicateScanReport,
+};
 pub use disk::{check_disk_status, has_enough_space, DiskHealth, DiskStatus};
 pub use events::{EngineCommand, EngineEvent, PassSummary, TaskKind, TaskProgress};
 pub use genre::{
@@ -67,8 +71,9 @@ pub use organizer::{
     ZipDeleteResult,
 };
 pub use playlist::{
-    export_playlist, format_numbered_export_filename, PlaylistExportMode, PlaylistExportOptions,
-    PlaylistExportSummary,
+    export_playlist, export_playlists_batch, format_numbered_export_filename,
+    BatchPlaylistExportItem, BatchPlaylistExportOptions, BatchPlaylistExportSummary,
+    PlaylistExportMode, PlaylistExportOptions, PlaylistExportSummary,
 };
 pub use regene::{
     apply_approved_regene_proposals, apply_approved_regene_proposals_with_mode,

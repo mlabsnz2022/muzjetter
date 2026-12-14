@@ -277,14 +277,14 @@ pub const HELP_TOPICS: &[HelpTopic] = &[
         category: "Audio Audition",
         title: "Inline Player, Glitch-Free Scrubbing, Device Recovery & Auto-Play Next",
         keywords: "play pause scrub seek needle drop mute output device rodio declick disconnect usb dac recover delete continuous autoplay",
-        body: "Click any track title to play/stop immediately, or navigate with Up/Down or W/S and press Space. Shift+0-9 jumps to 0%-90% of the track, Left/A and Right/D seek +/-10s (+/-30s with Shift), and M mutes. DeclickSource micro-fades remove seek clicks, and if an outboard DAC or audio driver disconnects mid-track, a virtual clock keeps tracking playback seamlessly and restores audio automatically once the device returns. Auto-play Next, Continuous Autoplay, Auto-play Next after Delete, and Needle-drop % (5%-80%) can all be toggled right on toolbars or in Settings.",
+        body: "Click any track title to play/stop immediately, or navigate with Up/Down or W/S and press Space. Shift+0-9 jumps to 0%-90% of the track, Left/A and Right/D seek +/-10s (+/-30s with Shift), Ctrl+Mouse Wheel over any playbar scrubs quickly (+Shift for fine steps), and the header Master Volume knob supports drag or Ctrl+Wheel (M / right-click mutes). DeclickSource micro-fades remove seek clicks, and if an outboard DAC or audio driver disconnects mid-track, a virtual clock keeps tracking playback seamlessly and restores audio automatically once the device returns.",
     },
     HelpTopic {
         id: "set_builder",
         category: "LIBRARY",
         title: "DJ Set / Playlist Builder, Focus Controls & SETS\\ Export",
-        keywords: "set playlist builder m3u8 export order copy move numbered sets ai detector drag reorder focus tab f6 camelot smart flow color",
-        body: "Press P or drag tracks from LIBRARY, Sonic Map, Re-genre Lab, or AI Detector straight into Set Builder playlists stored in SQLite. Press Tab or F6 (or click inside Set Builder) to give it Up/Down/Enter/Space/Delete/Alt+Up/Alt+Down keyboard focus, drag rows to reorder or hover over Playlists to move between colored playlists, right-click playlists for custom swatch/RGB colors, sort by Key or Smart Flow (Camelot harmonic & BPM transition cues), and export numbered files (01 - ...) + .m3u8 into <Output>\\SETS\\ or USB.",
+        keywords: "set playlist builder m3u8 export order copy move numbered sets ai detector drag reorder focus tab f6 camelot smart flow color multi select batch ctrl alt",
+        body: "Press P (or Ctrl+1..0 to route directly to playlists 1-10, Alt+1..0 to select target playlist 1-10) or drag tracks from LIBRARY, Sonic Map, Re-genre Lab, or AI Detector straight into Set Builder playlists stored in SQLite. Use Mouse Back/Forward buttons to toggle between Tracks and Playlists views. In Playlists view, single-click a playlist box to set it as the P target, click its name or double-click the box to open it, drag anywhere on a box to reorder, right-click for custom swatch/RGB colors, or toggle Select Sets next to Export Set Folder to check multiple playlists for batch export.",
     },
     HelpTopic {
         id: "sonic_map",
@@ -312,7 +312,7 @@ pub const HELP_TOPICS: &[HelpTopic] = &[
         category: "Safety & Automation",
         title: "50-Step Undo, Redo & Action History (Ctrl+Z / Ctrl+Y)",
         keywords: "undo redo history ctrl z y shift bin recycle delete tag merge quick assign regene",
-        body: "Use Ctrl+Z (Undo), Ctrl+Y / Ctrl+Shift+Z (Redo), or the top-bar Undo/Redo/History buttons to inspect and jump backward or forward through up to 50 recent actions: genre reclassifications, duplicate folder merges, Quick-Assign moves, multi-field Edit Tags changes, Re-genre Approve/Override/Keep/Apply passes, AI Detector ignores/quarantine moves, and Recycle Bin deletions (including automatic NTFS $Recycle.Bin fallback).",
+        body: "Use Ctrl+Z (Undo), Ctrl+Y / Ctrl+Shift+Z (Redo), the inline Undo button in Set Builder, or the top-bar Undo/Redo/History buttons to step through up to 50 recent actions: playlist edits (Clear, track Remove/Move/Sort/Reorder, Deleted Playlists, Rename & Colors), genre reclassifications, duplicate folder merges, Quick-Assign moves, Edit Tags changes, Re-genre passes, AI ignores/moves, and Recycle Bin deletions (with automatic NTFS $Recycle.Bin fallback).",
     },
     HelpTopic {
         id: "genre_families_merge",
@@ -346,8 +346,8 @@ pub const HELP_TOPICS: &[HelpTopic] = &[
         id: "shortcuts",
         category: "Reference",
         title: "Complete Keyboard Shortcuts Cheat Sheet",
-        keywords: "shortcuts keys hotkeys f1 g e p space enter w a s d 0 9 1 6 shift ctrl z y undo redo tab f6 alt",
-        body: "F1: Context Help | 1..6: Switch tabs | Tab / F6: Switch keyboard focus between Main View & Set Builder | Alt+Up/Down: Move track in Set Builder | Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z: Undo / Redo | Up/Down or W/S: Navigate active panel (+Shift select) | Space: Play/Pause | Enter: Play next (or open playlist) | Left/A & Right/D: Seek -10s/+10s (+Shift 30s) | Shift+0..9: Needle-drop | M: Mute | G: Assign Genre | E: Edit Tags | P: Add to Set | Ctrl+F or /: Search | Del: Recycle Bin / Remove from Set.",
+        keywords: "shortcuts keys hotkeys f1 g e p space enter w a s d 0 9 1 6 shift ctrl z y undo redo tab f6 alt mouse wheel",
+        body: "F1: Context Help | 1..6: Switch tabs | Tab / F6: Switch keyboard focus between Main View & Set Builder | Alt+Up/Down: Move track in Set Builder | Alt+1..0: Select playlist #1..10 for P | Ctrl+1..0: Send playing/selected track(s) to playlist #1..10 | Ctrl+Wheel (hover playbar / volume knob): Scrub track / adjust Master Volume (+Shift fine) | Mouse Back/Forward: Toggle Tracks <-> Playlists | Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z: Undo / Redo | Up/Down or W/S: Navigate active panel (+Shift select) | Space: Play/Pause | Enter: Play next (or open playlist) | Left/A & Right/D: Seek -10s/+10s (+Shift 30s) | Shift+0..9: Needle-drop | M: Mute | G: Assign Genre | E: Edit Tags | P: Add to Set | Ctrl+F or /: Search | Del: Recycle Bin / Remove from Set.",
     },
 ];
 

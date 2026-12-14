@@ -5,10 +5,14 @@ use serde::{Deserialize, Serialize};
 use crate::ai_detect::AiScanSummary;
 use crate::config::AppConfig;
 use crate::db::DbRescanSummary;
+use crate::dedupe::DuplicateScanReport;
 use crate::disk::DiskStatus;
-use crate::history::HistorySnapshot;
+use crate::history::{HistorySnapshot, UndoEntry};
 use crate::organizer::{MergeGenreFolderSummary, TidyFoldersSummary};
-use crate::playlist::{PlaylistExportOptions, PlaylistExportSummary};
+use crate::playlist::{
+    BatchPlaylistExportOptions, BatchPlaylistExportSummary, PlaylistExportOptions,
+    PlaylistExportSummary,
+};
 use crate::regene::{ReGenreAnalysisSummary, ReGenreDecision, ReGenreScope, TagEditPatch};
 use crate::scanner::ZipKind;
 use crate::sonic_map::SonicMapBuildSummary;
@@ -32,6 +36,7 @@ pub enum TaskKind {
     AnalyzingSonicMap,
     MergingGenreFolders,
     ApplyingReGenre,
+    ScanningDuplicates,
 }
 
 impl TaskKind {
@@ -53,6 +58,7 @@ impl TaskKind {
             Self::AnalyzingSonicMap => "Building Sonic Map",
             Self::MergingGenreFolders => "Merging Genre Folders",
             Self::ApplyingReGenre => "Applying Re-genre Changes",
+            Self::ScanningDuplicates => "Scanning Library Duplicates",
         }
     }
 }
@@ -131,6 +137,7 @@ pub enum EngineEvent {
     AiDetectionFinished(AiScanSummary),
     SonicMapAnalysisFinished(SonicMapBuildSummary),
     PlaylistExportFinished(PlaylistExportSummary),
+    BatchPlaylistExportFinished(BatchPlaylistExportSummary),
     TidyFoldersFinished(TidyFoldersSummary),
     GenreFolderMerged(MergeGenreFolderSummary),
     EmptyGenreFoldersCleaned { removed_count: usize },
@@ -154,6 +161,8 @@ pub enum EngineEvent {
     },
     UpdateInstallFailed(String),
     CatalogChanged,
+    DuplicateScanFinished(DuplicateScanReport),
+    DuplicateResolved(String),
     HistoryChanged(HistorySnapshot),
     HistoryActionFinished {
         is_redo: bool,
@@ -222,6 +231,30 @@ pub enum EngineCommand {
     MoveTracksToAiFolder {
         track_ids: Vec<i64>,
     },
+    MoveTracksToLoops {
+        track_ids: Vec<i64>,
+    },
+    ScanLibraryDuplicates {
+        compute_audio_fps: bool,
+    },
+    SwapDuplicateTrack {
+        keep_track_id: i64,
+        replace_track_id: i64,
+        trash_replaced: bool,
+    },
+    MoveTrackToDupes {
+        dupe_track_id: i64,
+        original_track_id: i64,
+        reason: String,
+    },
+    IgnoreDuplicatePair {
+        track_id_a: i64,
+        track_id_b: i64,
+    },
+    IgnoreDuplicateGroup {
+        track_ids: Vec<i64>,
+    },
+    ClearIgnoredDuplicatePairs,
     EditTracksTags {
         track_ids: Vec<i64>,
         patch: TagEditPatch,
@@ -233,9 +266,11 @@ pub enum EngineCommand {
         track_ids: Vec<i64>,
     },
     ExportPlaylist(PlaylistExportOptions),
+    ExportPlaylistsBatch(BatchPlaylistExportOptions),
     ClearActivityLog,
     UndoSteps(usize),
     RedoSteps(usize),
+    RecordUndoEntry(UndoEntry),
     ClearHistory,
     TidyOutputFolders,
     DownloadAllModels,

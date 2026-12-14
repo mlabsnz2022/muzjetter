@@ -188,8 +188,12 @@ pub struct TrackRecord {
     pub comment: Option<String>,
     pub musical_key: Option<String>,
     pub file_mtime: Option<i64>,
+    pub bitrate_kbps: Option<u32>,
+    pub sample_rate_hz: Option<u32>,
+    pub audio_fp: Option<String>,
     pub status: TrackStatus,
     pub duplicate_of_path: Option<String>,
+    pub dupe_reason: Option<String>,
     pub processed_at: String,
     pub batch_id: String,
 }
@@ -214,8 +218,12 @@ pub struct NewTrack {
     pub comment: Option<String>,
     pub musical_key: Option<String>,
     pub file_mtime: Option<i64>,
+    pub bitrate_kbps: Option<u32>,
+    pub sample_rate_hz: Option<u32>,
+    pub audio_fp: Option<String>,
     pub status: TrackStatus,
     pub duplicate_of_path: Option<String>,
+    pub dupe_reason: Option<String>,
     pub batch_id: String,
 }
 
@@ -294,6 +302,17 @@ pub struct PlaylistSummary {
     pub total_bytes: u64,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistSnapshot {
+    pub id: i64,
+    pub name: String,
+    pub color_hex: Option<String>,
+    pub position: Option<i64>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub track_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -489,8 +508,12 @@ impl CatalogDb {
                 comment TEXT,
                 musical_key TEXT,
                 file_mtime INTEGER,
+                bitrate_kbps INTEGER,
+                sample_rate_hz INTEGER,
+                audio_fp TEXT,
                 status TEXT NOT NULL,
                 duplicate_of_path TEXT,
+                dupe_reason TEXT,
                 processed_at TEXT NOT NULL,
                 batch_id TEXT NOT NULL
             );
@@ -631,6 +654,13 @@ impl CatalogDb {
                 galaxy_y REAL NOT NULL DEFAULT 0.0,
                 analyzed_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS ignored_duplicate_pairs (
+                track_id_a INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                track_id_b INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (track_id_a, track_id_b)
+            );
             "#,
         )?;
 
@@ -647,6 +677,10 @@ impl CatalogDb {
             ("comment", "TEXT"),
             ("musical_key", "TEXT"),
             ("file_mtime", "INTEGER"),
+            ("bitrate_kbps", "INTEGER"),
+            ("sample_rate_hz", "INTEGER"),
+            ("audio_fp", "TEXT"),
+            ("dupe_reason", "TEXT"),
         ] {
             if !existing_cols.contains(col_name) {
                 conn.execute(
@@ -655,6 +689,10 @@ impl CatalogDb {
                 )?;
             }
         }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_audio_fp ON tracks(audio_fp)",
+            [],
+        )?;
         let mut playlist_cols = HashSet::new();
         {
             let mut stmt = conn.prepare("PRAGMA table_info(playlists)")?;
@@ -665,6 +703,31 @@ impl CatalogDb {
         }
         if !playlist_cols.contains("color_hex") {
             conn.execute("ALTER TABLE playlists ADD COLUMN color_hex TEXT", [])?;
+        }
+        if !playlist_cols.contains("position") {
+            conn.execute("ALTER TABLE playlists ADD COLUMN position INTEGER", [])?;
+        }
+        // Backfill missing playlist positions once in current display order
+        let has_null_pos: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlists WHERE position IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_null_pos {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM playlists ORDER BY COALESCE(position, 2147483647) ASC, updated_at DESC, LOWER(name) ASC",
+            )?;
+            let ordered: Vec<i64> = stmt
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
+            for (pos, pid) in ordered.into_iter().enumerate() {
+                conn.execute(
+                    "UPDATE playlists SET position = ?1 WHERE id = ?2",
+                    params![pos as i64, pid],
+                )?;
+            }
         }
         Ok(())
     }
@@ -679,13 +742,15 @@ impl CatalogDb {
                 file_size, blake3_hash, genre, genre_source, raw_tag_genre,
                 artist, title, album, bpm, duration_secs,
                 comment, musical_key, file_mtime,
-                status, duplicate_of_path, processed_at, batch_id
+                bitrate_kbps, sample_rate_hz, audio_fp,
+                status, duplicate_of_path, dupe_reason, processed_at, batch_id
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15,
                 ?16, ?17, ?18,
-                ?19, ?20, ?21, ?22
+                ?19, ?20, ?21,
+                ?22, ?23, ?24, ?25, ?26
             )
             ON CONFLICT(file_path) DO UPDATE SET
                 file_size = excluded.file_size,
@@ -701,8 +766,12 @@ impl CatalogDb {
                 comment = excluded.comment,
                 musical_key = excluded.musical_key,
                 file_mtime = excluded.file_mtime,
+                bitrate_kbps = COALESCE(excluded.bitrate_kbps, tracks.bitrate_kbps),
+                sample_rate_hz = COALESCE(excluded.sample_rate_hz, tracks.sample_rate_hz),
+                audio_fp = COALESCE(excluded.audio_fp, tracks.audio_fp),
                 status = excluded.status,
                 duplicate_of_path = excluded.duplicate_of_path,
+                dupe_reason = COALESCE(excluded.dupe_reason, tracks.dupe_reason),
                 processed_at = excluded.processed_at,
                 batch_id = excluded.batch_id
             "#,
@@ -725,8 +794,12 @@ impl CatalogDb {
                 track.comment,
                 track.musical_key,
                 track.file_mtime,
+                track.bitrate_kbps.map(|v| v as i64),
+                track.sample_rate_hz.map(|v| v as i64),
+                track.audio_fp,
                 track.status.as_str(),
                 track.duplicate_of_path,
+                track.dupe_reason,
                 now,
                 track.batch_id,
             ],
@@ -782,6 +855,260 @@ impl CatalogDb {
         conn.execute(
             "UPDATE tracks SET blake3_hash = ?1 WHERE id = ?2",
             params![blake3_hash, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_track_audio_fp(&self, id: i64, audio_fp: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tracks SET audio_fp = ?1 WHERE id = ?2",
+            params![audio_fp, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_track_quality_meta(
+        &self,
+        id: i64,
+        bitrate_kbps: Option<u32>,
+        sample_rate_hz: Option<u32>,
+        duration_secs: Option<f64>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET bitrate_kbps = COALESCE(?1, bitrate_kbps),
+                sample_rate_hz = COALESCE(?2, sample_rate_hz),
+                duration_secs = COALESCE(?3, duration_secs)
+            WHERE id = ?4
+            "#,
+            params![
+                bitrate_kbps.map(|v| v as i64),
+                sample_rate_hz.map(|v| v as i64),
+                duration_secs,
+                id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_tracks_by_audio_fp(&self, audio_fp: &str) -> Result<Vec<TrackRecord>> {
+        if !audio_fp.starts_with("afp3:") {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM tracks WHERE audio_fp = ?1 AND status != 'Dupe' ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![audio_fp], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_tracks_with_audio_fp(&self) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM tracks WHERE audio_fp LIKE 'afp3:%' AND status != 'Dupe' ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_all_tracks_for_dedupe(&self, hide_loops: bool) -> Result<Vec<TrackRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut sql = String::from("SELECT * FROM tracks WHERE 1=1");
+        if hide_loops {
+            sql.push_str(EXCLUDE_LOOPS_SQL);
+        }
+        sql.push_str(" ORDER BY id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_track)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_track_playlist_names(&self) -> Result<HashMap<i64, Vec<String>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT pi.track_id, p.name
+            FROM playlist_items pi
+            JOIN playlists p ON p.id = pi.playlist_id
+            ORDER BY p.name ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (tid, name) = row?;
+            let entry = map.entry(tid).or_default();
+            if !entry.contains(&name) {
+                entry.push(name);
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn ignore_duplicate_pair(&self, id_a: i64, id_b: i64) -> Result<()> {
+        if id_a == id_b {
+            return Ok(());
+        }
+        let (a, b) = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO ignored_duplicate_pairs (track_id_a, track_id_b, created_at) VALUES (?1, ?2, ?3)",
+            params![a, b, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn ignore_duplicate_group(&self, track_ids: &[i64]) -> Result<()> {
+        if track_ids.len() < 2 {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for i in 0..track_ids.len() {
+            for j in (i + 1)..track_ids.len() {
+                let id_a = track_ids[i];
+                let id_b = track_ids[j];
+                if id_a == id_b {
+                    continue;
+                }
+                let (a, b) = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
+                tx.execute(
+                    "INSERT OR IGNORE INTO ignored_duplicate_pairs (track_id_a, track_id_b, created_at) VALUES (?1, ?2, ?3)",
+                    params![a, b, now],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_ignored_duplicate_pairs(&self) -> Result<HashSet<(i64, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT track_id_a, track_id_b FROM ignored_duplicate_pairs")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = HashSet::new();
+        for row in rows {
+            let (a, b) = row?;
+            out.insert(if a < b { (a, b) } else { (b, a) });
+        }
+        Ok(out)
+    }
+
+    pub fn clear_ignored_duplicate_pairs(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let removed = conn.execute("DELETE FROM ignored_duplicate_pairs", [])?;
+        Ok(removed)
+    }
+
+    pub fn transfer_playlist_memberships(&self, from_track_id: i64, to_track_id: i64) -> Result<usize> {
+        if from_track_id == to_track_id {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().unwrap();
+        let moved = conn.execute(
+            r#"
+            INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
+            SELECT playlist_id, ?2, position, added_at
+            FROM playlist_items
+            WHERE track_id = ?1
+            "#,
+            params![from_track_id, to_track_id],
+        )?;
+        conn.execute(
+            "DELETE FROM playlist_items WHERE track_id = ?1",
+            params![from_track_id],
+        )?;
+        Ok(moved)
+    }
+
+    pub fn promote_dupe_track_record(
+        &self,
+        keep_id: i64,
+        new_path: &Path,
+        genre: &str,
+        status: TrackStatus,
+        genre_source: &str,
+    ) -> Result<()> {
+        let path_str = new_path.to_string_lossy().to_string();
+        let file_name = new_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let file_mtime = file_mtime_epoch(new_path);
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET file_path = ?1,
+                file_name = ?2,
+                genre = ?3,
+                status = ?4,
+                genre_source = ?5,
+                file_mtime = COALESCE(?6, file_mtime),
+                duplicate_of_path = NULL,
+                dupe_reason = NULL
+            WHERE id = ?7
+            "#,
+            params![
+                path_str,
+                file_name,
+                genre,
+                status.as_str(),
+                genre_source,
+                file_mtime,
+                keep_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn demote_track_to_dupe(
+        &self,
+        track_id: i64,
+        dupe_path: &Path,
+        matched_original_path: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let path_str = dupe_path.to_string_lossy().to_string();
+        let file_name = dupe_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let file_mtime = file_mtime_epoch(dupe_path);
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tracks
+            SET file_path = ?1,
+                file_name = ?2,
+                genre = 'DUPES',
+                status = 'Dupe',
+                file_mtime = COALESCE(?3, file_mtime),
+                duplicate_of_path = ?4,
+                dupe_reason = ?5
+            WHERE id = ?6
+            "#,
+            params![path_str, file_name, file_mtime, matched_original_path, reason, track_id],
         )?;
         Ok(())
     }
@@ -2842,7 +3169,7 @@ impl CatalogDb {
             LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
             LEFT JOIN tracks t ON t.id = pi.track_id
             GROUP BY p.id
-            ORDER BY p.updated_at DESC, LOWER(p.name) ASC
+            ORDER BY COALESCE(p.position, 2147483647) ASC, p.updated_at DESC, LOWER(p.name) ASC
             "#,
         )?;
         let rows = stmt.query_map([], |r| {
@@ -2911,7 +3238,11 @@ impl CatalogDb {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO playlists (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            "UPDATE playlists SET position = COALESCE(position, 0) + 1",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO playlists (name, created_at, updated_at, position) VALUES (?1, ?2, ?3, 0)",
             params![trimmed, now, now],
         )
         .with_context(|| format!("A playlist named \"{trimmed}\" already exists"))?;
@@ -2932,6 +3263,19 @@ impl CatalogDb {
         Ok(playlist_id)
     }
 
+    pub fn reorder_playlists(&self, ordered_playlist_ids: &[i64]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for (pos, &pid) in ordered_playlist_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlists SET position = ?1 WHERE id = ?2",
+                params![pos as i64, pid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn save_playlist_items(&self, playlist_id: i64, track_ids: &[i64]) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().unwrap();
@@ -2946,11 +3290,14 @@ impl CatalogDb {
             if !seen.insert(tid) {
                 continue;
             }
-            tx.execute(
-                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
-                params![playlist_id, tid, pos, now],
+            let inserted = tx.execute(
+                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at)
+                 SELECT ?1, id, ?2, ?3 FROM tracks WHERE id = ?4",
+                params![playlist_id, pos, now, tid],
             )?;
-            pos += 1;
+            if inserted > 0 {
+                pos += 1;
+            }
         }
         tx.execute(
             "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
@@ -2958,6 +3305,123 @@ impl CatalogDb {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn get_playlist_snapshot(&self, playlist_id: i64) -> Result<Option<PlaylistSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let header: Option<PlaylistSnapshot> = conn
+            .query_row(
+                "SELECT name, color_hex, position, created_at, updated_at FROM playlists WHERE id = ?1",
+                params![playlist_id],
+                |r| {
+                    Ok(PlaylistSnapshot {
+                        id: playlist_id,
+                        name: r.get(0)?,
+                        color_hex: r.get(1)?,
+                        position: r.get(2)?,
+                        created_at: r.get(3)?,
+                        updated_at: r.get(4)?,
+                        track_ids: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut snap) = header else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare(
+            "SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![playlist_id], |r| r.get::<_, i64>(0))?;
+        for r in rows {
+            snap.track_ids.push(r?);
+        }
+        Ok(Some(snap))
+    }
+
+    pub fn restore_playlist_snapshot(&self, snap: &PlaylistSnapshot) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let mut target_name = snap.name.clone();
+        let name_taken: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM playlists WHERE LOWER(name) = LOWER(?1)",
+            params![target_name],
+            |r| r.get(0),
+        )?;
+        if name_taken > 0 {
+            let mut suffix = 2usize;
+            loop {
+                let candidate = if suffix == 2 {
+                    format!("{} (Restored)", snap.name)
+                } else {
+                    format!("{} (Restored {suffix})", snap.name)
+                };
+                let exists: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM playlists WHERE LOWER(name) = LOWER(?1)",
+                    params![candidate],
+                    |r| r.get(0),
+                )?;
+                if exists == 0 {
+                    target_name = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+
+        let id_taken: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM playlists WHERE id = ?1",
+            params![snap.id],
+            |r| r.get(0),
+        )?;
+        let restored_id = if id_taken == 0 {
+            tx.execute(
+                "INSERT INTO playlists (id, name, color_hex, created_at, updated_at, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    snap.id,
+                    target_name,
+                    snap.color_hex,
+                    snap.created_at,
+                    snap.updated_at,
+                    snap.position,
+                ],
+            )?;
+            snap.id
+        } else {
+            tx.execute(
+                "INSERT INTO playlists (name, color_hex, created_at, updated_at, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    target_name,
+                    snap.color_hex,
+                    snap.created_at,
+                    snap.updated_at,
+                    snap.position,
+                ],
+            )?;
+            tx.last_insert_rowid()
+        };
+
+        let mut pos = 0i64;
+        let mut seen = HashSet::new();
+        for &tid in &snap.track_ids {
+            if !seen.insert(tid) {
+                continue;
+            }
+            let inserted = tx.execute(
+                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at)
+                 SELECT ?1, id, ?2, ?3 FROM tracks WHERE id = ?4",
+                params![restored_id, pos, now, tid],
+            )?;
+            if inserted > 0 {
+                pos += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(restored_id)
     }
 
     pub fn append_tracks_to_playlist(
@@ -3267,8 +3731,18 @@ fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {
         comment: r.get("comment").unwrap_or(None),
         musical_key: r.get("musical_key").unwrap_or(None),
         file_mtime: r.get("file_mtime").unwrap_or(None),
+        bitrate_kbps: r
+            .get::<_, Option<i64>>("bitrate_kbps")
+            .unwrap_or(None)
+            .map(|v| v.max(0) as u32),
+        sample_rate_hz: r
+            .get::<_, Option<i64>>("sample_rate_hz")
+            .unwrap_or(None)
+            .map(|v| v.max(0) as u32),
+        audio_fp: r.get("audio_fp").unwrap_or(None),
         status: TrackStatus::from_db_str(&status_str),
         duplicate_of_path: r.get("duplicate_of_path")?,
+        dupe_reason: r.get("dupe_reason").unwrap_or(None),
         processed_at: r.get("processed_at")?,
         batch_id: r.get("batch_id")?,
     })

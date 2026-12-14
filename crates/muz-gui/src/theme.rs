@@ -1639,6 +1639,12 @@ pub fn render_playhead_scrubber(
     let bar_right = (rect.right() - horizontal_pad).max(bar_left + 10.0);
     let bar_w = (bar_right - bar_left).max(1.0);
 
+    let mut wheel_scrubbed = false;
+    if let Some((dy, fine_shift)) = consume_ctrl_wheel_delta(ui.ctx(), resp.hovered() || resp.dragged()) {
+        *pos_secs = compute_wheel_scrub_secs(*pos_secs, total, dy, fine_shift);
+        wheel_scrubbed = true;
+    }
+
     if let Some(px) = resp
         .interact_pointer_pos()
         .filter(|_| resp.dragged() || resp.clicked())
@@ -1723,14 +1729,278 @@ pub fn render_playhead_scrubber(
         if let Some(hpos) = ui.ctx().pointer_hover_pos() {
             let hover_frac = ((hpos.x - bar_left) / bar_w).clamp(0.0, 1.0) as f64;
             let hover_secs = hover_frac * total;
-            resp = resp.on_hover_text(format!("Seek to {}", format_scrubber_time(hover_secs)));
+            resp = resp.on_hover_text(format!(
+                "Seek to {} • Ctrl+Wheel: Quick scrub (Shift for fine)",
+                format_scrubber_time(hover_secs)
+            ));
         }
     }
 
     let dragged = resp.dragged();
-    let committed = resp.drag_stopped() || (resp.clicked() && !dragged);
+    let committed = wheel_scrubbed || resp.drag_stopped() || (resp.clicked() && !dragged);
     let clicked = resp.clicked();
     (dragged, committed, clicked)
+}
+
+/// Consumes mouse-wheel delta when `hovered` and `Ctrl`/`Cmd` is held,
+/// clearing scroll/zoom events so surrounding `ScrollArea`s and UI zoom stay idle.
+pub fn consume_ctrl_wheel_delta(ctx: &egui::Context, hovered: bool) -> Option<(f32, bool)> {
+    if !hovered {
+        return None;
+    }
+    let result = ctx.input_mut(|i| {
+        let ctrl = i.modifiers.ctrl || i.modifiers.command;
+        if !ctrl {
+            return None;
+        }
+        let shift = i.modifiers.shift;
+        let mut dy = if i.raw_scroll_delta.y.abs() >= 0.001 {
+            i.raw_scroll_delta.y
+        } else if shift && i.raw_scroll_delta.x.abs() >= 0.001 {
+            // egui flips MouseWheel delta.y into delta.x when Shift is held
+            i.raw_scroll_delta.x
+        } else if i.smooth_scroll_delta.y.abs() >= 0.001 {
+            i.smooth_scroll_delta.y
+        } else if shift && i.smooth_scroll_delta.x.abs() >= 0.001 {
+            i.smooth_scroll_delta.x
+        } else {
+            0.0
+        };
+        if dy.abs() < 0.001 {
+            for ev in &i.events {
+                if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                    let px = match unit {
+                        egui::MouseWheelUnit::Point => delta.y,
+                        egui::MouseWheelUnit::Line => delta.y * 40.0,
+                        egui::MouseWheelUnit::Page => delta.y * 200.0,
+                    };
+                    dy += px;
+                }
+            }
+        }
+        if dy.abs() < 0.001 {
+            return None;
+        }
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+        i.raw_scroll_delta = egui::Vec2::ZERO;
+        i.events.retain(|e| {
+            !matches!(
+                e,
+                egui::Event::MouseWheel { .. } | egui::Event::Zoom(_)
+            )
+        });
+        Some((dy, shift))
+    });
+    if result.is_some() {
+        let suppress_id = egui::Id::new("muz_suppress_zoom_this_pass");
+        let prev_zoom = ctx.options(|o| o.zoom_with_keyboard);
+        if prev_zoom {
+            ctx.data_mut(|d| d.insert_temp(suppress_id, true));
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        }
+    }
+    result
+}
+
+/// Restores `zoom_with_keyboard` on frames after `consume_ctrl_wheel_delta` suppressed a Ctrl+Wheel zoom.
+pub fn restore_ctrl_wheel_zoom_flag(ctx: &egui::Context) {
+    let suppress_id = egui::Id::new("muz_suppress_zoom_this_pass");
+    if ctx.data_mut(|d| d.get_temp::<bool>(suppress_id)).unwrap_or(false) {
+        ctx.data_mut(|d| d.insert_temp(suppress_id, false));
+        ctx.options_mut(|o| o.zoom_with_keyboard = true);
+    }
+}
+
+/// Computes target playback position (in seconds) after a `Ctrl+MouseWheel` notch over a playbar.
+pub fn compute_wheel_scrub_secs(
+    current_secs: f64,
+    total_secs: f64,
+    scroll_y: f32,
+    fine_shift: bool,
+) -> f64 {
+    let total = total_secs.max(0.1);
+    let notches = (scroll_y / 40.0) as f64;
+    let step = if fine_shift {
+        1.5
+    } else if total < 20.0 {
+        (total * 0.12).max(0.5)
+    } else {
+        (total * 0.045).clamp(5.0, 20.0)
+    };
+    (current_secs + notches * step).clamp(0.0, total)
+}
+
+/// Computes normalized volume (`0.0..=1.0`) after a `Ctrl+MouseWheel` notch over the volume knob.
+pub fn compute_wheel_volume(current_vol: f32, scroll_y: f32, fine_shift: bool) -> f32 {
+    let notches = scroll_y / 40.0;
+    let step = if fine_shift { 0.02 } else { 0.05 };
+    (current_vol + notches * step).clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct VolumeKnobOutcome {
+    pub volume: f32,
+    pub volume_changed: bool,
+    pub drag_committed: bool,
+    pub toggle_mute: bool,
+}
+
+/// Compact rotary Master Volume dial with drag, Ctrl+MouseWheel, right/middle-click mute,
+/// and double-click default reset (`85%`).
+pub fn render_volume_knob(ui: &mut Ui, volume: f32, is_muted: bool) -> VolumeKnobOutcome {
+    let mut out = VolumeKnobOutcome {
+        volume: volume.clamp(0.0, 1.0),
+        ..Default::default()
+    };
+
+    let p = palette();
+    let pct_val = (out.volume * 100.0).round() as u8;
+    let tip = format!(
+        "Master Volume: {}%{} • Drag or Ctrl+Wheel to adjust (Shift for fine) • Click % or Right-click to mute • Double-click to reset (85%)",
+        pct_val,
+        if is_muted { " (Muted)" } else { "" }
+    );
+
+    let (knob_resp, pct_resp) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::click_and_drag());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+
+            if resp.double_clicked() {
+                out.volume = 0.85;
+                out.volume_changed = true;
+                out.drag_committed = true;
+                if is_muted {
+                    out.toggle_mute = true;
+                }
+            } else if resp.dragged() {
+                let delta = resp.drag_delta();
+                let dv = (-delta.y + delta.x * 0.5) / 140.0;
+                if dv.abs() > 0.0001 {
+                    out.volume = (out.volume + dv).clamp(0.0, 1.0);
+                    out.volume_changed = true;
+                    if dv > 0.0 && is_muted && out.volume > 0.0 {
+                        out.toggle_mute = true;
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                out.drag_committed = true;
+            }
+            if resp.secondary_clicked() || resp.middle_clicked() {
+                out.toggle_mute = true;
+            }
+
+            let level_col = if is_muted {
+                p.accent_amber
+            } else {
+                accent_cyan()
+            };
+            if ui.is_rect_visible(rect) {
+                let painter = ui.painter();
+                let c = rect.center();
+                let arc_r = 11.2_f32;
+                let cap_r = 8.4_f32;
+                let start_ang = 0.75 * std::f32::consts::PI; // 7 o'clock
+                let sweep = 1.5 * std::f32::consts::PI; // 270 deg clockwise to 5 o'clock
+                let segments = 18usize;
+
+                let arc_pts = |end_frac: f32| -> Vec<egui::Pos2> {
+                    let end_frac = end_frac.clamp(0.0, 1.0);
+                    let segs = ((segments as f32 * end_frac).ceil() as usize).max(2);
+                    (0..=segs)
+                        .map(|s| {
+                            let t = end_frac * (s as f32 / segs as f32);
+                            let ang = start_ang + sweep * t;
+                            egui::pos2(c.x + arc_r * ang.cos(), c.y + arc_r * ang.sin())
+                        })
+                        .collect()
+                };
+
+                let track_col = blend_color(p.border_subtle, p.text_muted, 0.3);
+                painter.add(egui::Shape::line(
+                    arc_pts(1.0),
+                    Stroke::new(2.4_f32, track_col),
+                ));
+
+                if out.volume > 0.01 {
+                    painter.add(egui::Shape::line(
+                        arc_pts(out.volume),
+                        Stroke::new(2.7_f32, level_col),
+                    ));
+                }
+
+                let cap_fill = if resp.hovered() || resp.dragged() {
+                    blend_color(p.bg_elevated, level_col, 0.16)
+                } else {
+                    p.bg_elevated
+                };
+                let rim_col = if resp.hovered() || resp.dragged() {
+                    level_col
+                } else {
+                    p.border_subtle
+                };
+                painter.circle(c, cap_r, cap_fill, Stroke::new(1.1_f32, rim_col));
+
+                let ptr_ang = start_ang + sweep * out.volume;
+                let p_inner =
+                    egui::pos2(c.x + 2.2 * ptr_ang.cos(), c.y + 2.2 * ptr_ang.sin());
+                let p_outer =
+                    egui::pos2(c.x + (cap_r - 1.4) * ptr_ang.cos(), c.y + (cap_r - 1.4) * ptr_ang.sin());
+                painter.line_segment([p_inner, p_outer], Stroke::new(2.0_f32, level_col));
+            }
+
+            let pct_lbl = if is_muted {
+                "MUTE".to_string()
+            } else {
+                format!("{pct_val}%")
+            };
+            let pct_col = if is_muted { p.accent_amber } else { text_muted() };
+            let pct_resp = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(38.0, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(pct_lbl)
+                                    .monospace()
+                                    .size(11.0)
+                                    .strong()
+                                    .color(pct_col),
+                            )
+                            .selectable(false)
+                            .sense(egui::Sense::click()),
+                        )
+                    },
+                )
+                .inner
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if pct_resp.clicked() {
+                out.toggle_mute = true;
+            }
+
+            (resp, pct_resp)
+        })
+        .inner;
+
+    if let Some((dy, fine_shift)) =
+        consume_ctrl_wheel_delta(ui.ctx(), knob_resp.hovered() || pct_resp.hovered())
+    {
+        out.volume = compute_wheel_volume(out.volume, dy, fine_shift);
+        out.volume_changed = true;
+        out.drag_committed = true;
+        if dy > 0.0 && is_muted && out.volume > 0.0 {
+            out.toggle_mute = true;
+        }
+    }
+
+    let _ = knob_resp.on_hover_text(tip.clone());
+    let _ = pct_resp.on_hover_text(tip);
+
+    out
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2333,5 +2603,124 @@ mod tests {
 
         set_list_text_size(f32::NAN);
         assert_eq!(list_text_size(), 13.0);
+    }
+
+    #[test]
+    fn wheel_scrub_and_volume_helpers_compute_expected_steps_and_consume_ctrl_wheel() {
+        // Playbar scrub math: ~4.5% per notch (clamped 5..20s), 1.5s when Shift held
+        assert!((compute_wheel_scrub_secs(30.0, 200.0, 40.0, false) - 39.0).abs() < 0.01);
+        assert!((compute_wheel_scrub_secs(30.0, 200.0, -40.0, false) - 21.0).abs() < 0.01);
+        assert!((compute_wheel_scrub_secs(30.0, 200.0, 40.0, true) - 31.5).abs() < 0.01);
+        assert_eq!(compute_wheel_scrub_secs(2.0, 200.0, -80.0, false), 0.0);
+        assert_eq!(compute_wheel_scrub_secs(195.0, 200.0, 80.0, false), 200.0);
+
+        // Volume wheel math: 5% normal, 2% with Shift, clamped 0..1
+        assert!((compute_wheel_volume(0.50, 40.0, false) - 0.55).abs() < 0.001);
+        assert!((compute_wheel_volume(0.50, -40.0, false) - 0.45).abs() < 0.001);
+        assert!((compute_wheel_volume(0.50, 40.0, true) - 0.52).abs() < 0.001);
+        assert_eq!(compute_wheel_volume(0.98, 80.0, false), 1.0);
+        assert_eq!(compute_wheel_volume(0.02, -80.0, false), 0.0);
+
+        // Headless egui test: Ctrl+MouseWheel over playbar & volume knob scrubs/adjusts and consumes scroll
+        let ctx = egui::Context::default();
+        let mut playbar_rect = egui::Rect::NOTHING;
+        let mut knob_rect = egui::Rect::NOTHING;
+        let mut pos_secs = 40.0_f64;
+        let mut vol = 0.50_f32;
+
+        // Frame 0: warm up layout to capture control rects
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r1 = ui.scope(|ui| {
+                        let _ = render_playhead_scrubber(ui, 200.0, 22.0, &mut pos_secs, 200.0, None);
+                    });
+                    playbar_rect = r1.response.rect;
+                    let r2 = ui.scope(|ui| {
+                        let _ = render_volume_knob(ui, vol, false);
+                    });
+                    knob_rect = r2.response.rect;
+                });
+            },
+        );
+        assert!(playbar_rect.width() >= 200.0);
+        assert!(knob_rect.width() >= 28.0);
+
+        // Frame 1: Ctrl+Wheel forward over playbar (consistent ui.scope IDs across frames)
+        let mut playbar_committed = false;
+        let mut leftover_scroll = 999.0_f32;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))),
+                modifiers: egui::Modifiers::CTRL,
+                events: vec![
+                    egui::Event::PointerMoved(playbar_rect.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 1.0),
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                restore_ctrl_wheel_zoom_flag(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.scope(|ui| {
+                        let (_, committed, _) =
+                            render_playhead_scrubber(ui, 200.0, 22.0, &mut pos_secs, 200.0, None);
+                        playbar_committed = committed;
+                    });
+                    ui.scope(|ui| {
+                        let _ = render_volume_knob(ui, vol, false);
+                    });
+                    leftover_scroll = ui.ctx().input(|i| i.raw_scroll_delta.y);
+                });
+            },
+        );
+        assert!(playbar_committed);
+        assert!((pos_secs - 49.0).abs() < 0.01, "expected 49s, got {pos_secs}");
+        assert_eq!(leftover_scroll, 0.0);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+
+        // Frame 2: Ctrl+Wheel up over Master Volume knob
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))),
+                modifiers: egui::Modifiers::CTRL,
+                events: vec![
+                    egui::Event::PointerMoved(knob_rect.left_center() + egui::vec2(10.0, 0.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 1.0),
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                restore_ctrl_wheel_zoom_flag(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.scope(|ui| {
+                        let _ =
+                            render_playhead_scrubber(ui, 200.0, 22.0, &mut pos_secs, 200.0, None);
+                    });
+                    ui.scope(|ui| {
+                        let knob_out = render_volume_knob(ui, vol, false);
+                        if knob_out.volume_changed {
+                            vol = knob_out.volume;
+                        }
+                    });
+                    leftover_scroll = ui.ctx().input(|i| i.raw_scroll_delta.y);
+                });
+            },
+        );
+        assert!((vol - 0.55).abs() < 0.001, "expected 0.55, got {vol}");
+        assert_eq!(leftover_scroll, 0.0);
+        assert_eq!(ctx.zoom_factor(), 1.0);
     }
 }

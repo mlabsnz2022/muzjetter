@@ -846,7 +846,9 @@ pub fn render_sonic_map(
 
     // DJ Keyboard Shortcuts (active when no modal, context menu, or search box holds focus)
     if !ui.ctx().wants_keyboard_input() && !modal_open {
-        if ui.input(|i| i.key_pressed(egui::Key::P)) {
+        if ui.input(|i| {
+            !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::P)
+        }) {
             let targets: Vec<i64> = if let Some(playing_id) = audio.current_track_id() {
                 vec![playing_id]
             } else if let Some(fid) = state.focused_track_id {
@@ -2665,6 +2667,30 @@ fn render_sonic_context_menu(
                             "Moving {} track(s) to AI_GENERATED",
                             menu.target_ids.len()
                         ));
+                        close_menu = true;
+                    }
+
+                    let loops_lbl = if in_place {
+                        "Tag as LOOPS"
+                    } else {
+                        "Move to LOOPS"
+                    };
+                    if (in_place || config.output_dir.is_some())
+                        && ui.selectable_label(false, loops_lbl).clicked()
+                    {
+                        if let Some(playing_id) = audio.current_track_id() {
+                            if menu.target_ids.contains(&playing_id) {
+                                audio.stop();
+                            }
+                        }
+                        engine.send(EngineCommand::MoveTracksToLoops {
+                            track_ids: menu.target_ids.clone(),
+                        });
+                        state.show_toast(if in_place {
+                            format!("Tagged {} track(s) as LOOPS", menu.target_ids.len())
+                        } else {
+                            format!("Moving {} track(s) to LOOPS\\", menu.target_ids.len())
+                        });
                         close_menu = true;
                     }
 

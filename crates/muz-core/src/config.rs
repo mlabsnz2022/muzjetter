@@ -421,8 +421,10 @@ impl DuplicateGenreImportPolicy {
 /// Duplicate detection strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DedupeMode {
-    /// Match exact byte size first, then verify identical content with BLAKE3.
+    /// Check exact Size + BLAKE3 hash first, then match tag-invariant audio fingerprint.
     #[default]
+    ExactAndAudioFingerprint,
+    /// Match exact byte size first, then verify identical content with BLAKE3.
     SizeAndBlake3,
     /// Route any file with an identical byte size to DUPES.
     StrictSizeOnly,
@@ -529,7 +531,8 @@ pub fn default_library_visible_columns() -> Vec<LibraryColumn> {
 impl DedupeMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::SizeAndBlake3 => "Size + BLAKE3 Verified",
+            Self::ExactAndAudioFingerprint => "Exact + Audio Fingerprint",
+            Self::SizeAndBlake3 => "Size + BLAKE3 Only",
             Self::StrictSizeOnly => "Strict Size-Only",
         }
     }
@@ -548,6 +551,12 @@ pub struct AppConfig {
     pub stability_delay_secs: u64,
     pub dry_run: bool,
     pub dedupe_mode: DedupeMode,
+    #[serde(default = "default_true")]
+    pub dedupe_protect_mix_variants: bool,
+    #[serde(default = "default_true")]
+    pub dedupe_prefer_higher_quality: bool,
+    #[serde(default = "default_true")]
+    pub dedupe_require_name_match: bool,
     pub delete_to_recycle_bin: bool,
     pub hide_loops_in_library: bool,
     pub copy_instead_of_move: bool,
@@ -646,7 +655,10 @@ impl Default for AppConfig {
             auto_watch_catchup_scan: true,
             stability_delay_secs: 5,
             dry_run: false,
-            dedupe_mode: DedupeMode::SizeAndBlake3,
+            dedupe_mode: DedupeMode::ExactAndAudioFingerprint,
+            dedupe_protect_mix_variants: true,
+            dedupe_prefer_higher_quality: true,
+            dedupe_require_name_match: true,
             delete_to_recycle_bin: true,
             hide_loops_in_library: false,
             copy_instead_of_move: false,
