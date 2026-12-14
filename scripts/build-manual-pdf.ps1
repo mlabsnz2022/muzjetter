@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $htmlPath = Join-Path $repoRoot "docs\manual.html"
-$pdfPath = Join-Path $repoRoot "docs\MuzJetter-User-Manual.pdf"
+$pdfPath = Join-Path $repoRoot "docs\PREP-User-Manual.pdf"
 
 if (-not (Test-Path $htmlPath)) {
     throw "Manual HTML not found at $htmlPath"

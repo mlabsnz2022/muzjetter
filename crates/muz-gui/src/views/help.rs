@@ -13,9 +13,9 @@ use crate::theme::{
     text_muted, text_primary,
 };
 
-pub const ONLINE_MANUAL_URL: &str = "https://mlabsnz2022.github.io/muzjetter/manual.html";
+pub const ONLINE_MANUAL_URL: &str = "https://mlabsnz2022.github.io/prep/manual.html";
 pub const ONLINE_PDF_URL: &str =
-    "https://mlabsnz2022.github.io/muzjetter/MuzJetter-User-Manual.pdf";
+    "https://mlabsnz2022.github.io/prep/PREP-User-Manual.pdf";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TourAnchor {
@@ -100,7 +100,7 @@ pub const DOWNLOADS_TOUR_STEPS: &[TourStep] = &[
         anchor: TourAnchor::FolderPickers,
         target_tab: Some(ActiveTab::Dashboard),
         title: "2. Pick Watch & Output Folders",
-        body: "Set Watch Folder to your incoming downloads inbox, and Output Folder to your organized library destination. MuzJetter runs a 4-layer safety check to warn you before moving files out of an existing Rekordbox/Serato/Traktor folder.",
+        body: "Set Watch Folder to your incoming downloads inbox, and Output Folder to your organized library destination. PREP runs a 4-layer safety check to warn you before moving files out of an existing Rekordbox/Serato/Traktor folder.",
         tip: Some("Tip: Enable Copy Mode or Dry Run if you want to preview without touching source files."),
     },
     TourStep {
@@ -152,7 +152,7 @@ pub const DJ_TAG_ONLY_TOUR_STEPS: &[TourStep] = &[
         anchor: TourAnchor::FolderPickers,
         target_tab: Some(ActiveTab::Dashboard),
         title: "2. Select Your DJ Music Folder & Scan Library",
-        body: "Pick your existing DJ collection folder above, then click Scan Library. MuzJetter indexes MP3, WAV, FLAC, AIFF, and M4A tracks read-only by their true embedded audio tags while skipping _Serato_, PIONEER, and Engine Library system folders.",
+        body: "Pick your existing DJ collection folder above, then click Scan Library. PREP indexes MP3, WAV, FLAC, AIFF, and M4A tracks read-only by their true embedded audio tags while skipping _Serato_, PIONEER, and Engine Library system folders.",
         tip: Some("Tracks missing a Genre tag appear under Untagged so you can clean them up fast."),
     },
     TourStep {
@@ -214,21 +214,21 @@ pub const HELP_TOPICS: &[HelpTopic] = &[
         category: "DJ Libraries",
         title: "DJ Tag-Only Mode (Never Moves Files)",
         keywords: "dj tag-only rekordbox serato traktor engine virtualdj in-place lock",
-        body: "Designed for DJs with existing collections. Pick your library folder and click Scan Library. MuzJetter reads embedded tags (never overwriting genres from parent folder names), marks missing tags as Untagged, and blocks all file moves at the engine level. Editing Genre (G), Edit Tags (E), Re-genre Lab, and AI Comment [AI?] write directly into audio files while keeping file paths, artwork, Serato GEOB cues, and Traktor PRIV frames intact.",
+        body: "Designed for DJs with existing collections. Pick your library folder and click Scan Library. PREP reads embedded tags (never overwriting genres from parent folder names), marks missing tags as Untagged, and blocks all file moves at the engine level. Editing Genre (G), Edit Tags (E), Re-genre Lab, and AI Comment [AI?] write directly into audio files while keeping file paths, artwork, Serato GEOB cues, and Traktor PRIV frames intact.",
     },
     HelpTopic {
         id: "dj_reload_tags",
         category: "DJ Libraries",
         title: "Refreshing Updated Tags Inside Rekordbox, Serato & Traktor",
         keywords: "reload tags rescan id3 rekordbox serato traktor engine virtualdj refresh",
-        body: "DJ apps cache track metadata inside their own database. After MuzJetter writes tags in place:\n- Rekordbox: Select tracks -> Right-click -> Reload Tags.\n- Serato DJ: Open Files panel -> click Rescan ID3 Tags (or Rescan All).\n- Traktor: Select tracks -> Right-click -> Read ID3 Tag (or Check Consistency).\n- VirtualDJ: Right-click -> File Info -> Reload Tags.\n- Engine DJ: Right-click -> Re-import Track Info.",
+        body: "DJ apps cache track metadata inside their own database. After PREP writes tags in place:\n- Rekordbox: Select tracks -> Right-click -> Reload Tags.\n- Serato DJ: Open Files panel -> click Rescan ID3 Tags (or Rescan All).\n- Traktor: Select tracks -> Right-click -> Read ID3 Tag (or Check Consistency).\n- VirtualDJ: Right-click -> File Info -> Reload Tags.\n- Engine DJ: Right-click -> Re-import Track Info.",
     },
     HelpTopic {
         id: "formats",
         category: "Formats & Tags",
         title: "Supported Audio Formats (MP3, WAV, FLAC, AIFF, M4A)",
         keywords: "mp3 wav flac aiff aif m4a aac alac lossless riff id3v2 vorbis mp4",
-        body: "MuzJetter scans, plays, analyzes (ONNX Re-genre & AI Detector), and writes tags for MP3, WAV, FLAC, AIFF (.aiff/.aif), and M4A. On WAV files, MuzJetter automatically writes both ID3v2 (used by Rekordbox/Serato/Traktor) and RIFF INFO (used by Windows Explorer) so both stay synchronized.",
+        body: "PREP scans, plays, analyzes (ONNX Re-genre & AI Detector), and writes tags for MP3, WAV, FLAC, AIFF (.aiff/.aif), and M4A. On WAV files, PREP automatically writes both ID3v2 (used by Rekordbox/Serato/Traktor) and RIFF INFO (used by Windows Explorer) so both stay synchronized.",
     },
     HelpTopic {
         id: "edit_tags",
@@ -249,7 +249,7 @@ pub const HELP_TOPICS: &[HelpTopic] = &[
         category: "ZIP Processing",
         title: "Broken ZIP Salvage & ERRORED\\ Quarantine",
         keywords: "zip corrupt broken incomplete truncated errored beatport question mark sanitize",
-        body: "If a ZIP archive is damaged or incomplete, MuzJetter never stalls other downloads. Any readable audio entries are extracted, verified, and sorted normally while the broken or unreadable archive moves to <Output>\\ERRORED\\ for review. Track filenames containing characters like '?' (common in Beatport ZIPs) are automatically sanitized for Windows.",
+        body: "If a ZIP archive is damaged or incomplete, PREP never stalls other downloads. Any readable audio entries are extracted, verified, and sorted normally while the broken or unreadable archive moves to <Output>\\ERRORED\\ for review. Track filenames containing characters like '?' (common in Beatport ZIPs) are automatically sanitized for Windows.",
     },
     HelpTopic {
         id: "smart_zip_cleanup",
@@ -340,7 +340,7 @@ pub const HELP_TOPICS: &[HelpTopic] = &[
         category: "Settings",
         title: "Multi-Library Profiles (Organizer & DJ Tag-Only)",
         keywords: "profiles switch library database sqlite active library settings",
-        body: "Each folder/mode can have its own remembered profile and isolated SQLite database under %APPDATA%\\MuzJetter\\config\\libraries\\. Switch between your Downloads Organizer library and one or more DJ Tag-Only folders anytime via the top mode switcher or Active Library dropdown.",
+        body: "Each folder/mode can have its own remembered profile and isolated SQLite database under %APPDATA%\\PREP\\config\\libraries\\. Switch between your Downloads Organizer library and one or more DJ Tag-Only folders anytime via the top mode switcher or Active Library dropdown.",
     },
     HelpTopic {
         id: "shortcuts",
@@ -374,14 +374,14 @@ pub fn help_topics_matching(query: &str) -> Vec<&'static HelpTopic> {
 pub fn open_pdf_manual() {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let local = dir.join("MuzJetter-User-Manual.pdf");
+            let local = dir.join("PREP-User-Manual.pdf");
             if local.is_file() {
                 open_uri_or_path(&local.to_string_lossy());
                 return;
             }
         }
     }
-    let repo_doc = Path::new("docs").join("MuzJetter-User-Manual.pdf");
+    let repo_doc = Path::new("docs").join("PREP-User-Manual.pdf");
     if repo_doc.is_file() {
         open_uri_or_path(&repo_doc.to_string_lossy());
         return;
@@ -608,7 +608,7 @@ pub fn render_help_drawer(
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button(RichText::new("📖 Open PDF Manual").size(11.5).color(accent_orange()))
-                        .on_hover_text("Opens MuzJetter-User-Manual.pdf (local or online)")
+                        .on_hover_text("Opens PREP-User-Manual.pdf (local or online)")
                         .clicked()
                     {
                         open_pdf_manual();

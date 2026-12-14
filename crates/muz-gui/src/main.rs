@@ -26,7 +26,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!(
-                "MuzJetter v{} - Music Download Organizer",
+                "PREP v{} - DJ Library & Set Preparation",
                 env!("CARGO_PKG_VERSION")
             ))
             .with_inner_size([1180.0, 760.0])
@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let res = eframe::run_native(
-        "MuzJetter",
+        "PREP",
         native_options,
         Box::new(move |cc| Ok(Box::new(MuzJetterApp::new(cc, config, db)))),
     );

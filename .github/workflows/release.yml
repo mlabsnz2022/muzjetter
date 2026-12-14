@@ -35,47 +35,46 @@ jobs:
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v1.1.3"
+            "v2.0.0"
           }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\release\muzjetter.exe" "dist\muzjetter.exe" -Force
-          if (Test-Path "docs\MuzJetter-User-Manual.pdf") {
-            Copy-Item "docs\MuzJetter-User-Manual.pdf" "dist\MuzJetter-User-Manual.pdf" -Force
+          Copy-Item "target\release\prep.exe" "dist\prep.exe" -Force
+          if (Test-Path "docs\PREP-User-Manual.pdf") {
+            Copy-Item "docs\PREP-User-Manual.pdf" "dist\PREP-User-Manual.pdf" -Force
           }
 
-          $zipName = "MuzJetter-$tag-windows-x64.zip"
-          $zipInputs = @("dist\muzjetter.exe", "README.md", "LICENSE")
-          if (Test-Path "dist\MuzJetter-User-Manual.pdf") {
-            $zipInputs += "dist\MuzJetter-User-Manual.pdf"
+          $zipName = "PREP-$tag-windows-x64.zip"
+          $zipInputs = @("dist\prep.exe", "README.md", "LICENSE")
+          if (Test-Path "dist\PREP-User-Manual.pdf") {
+            $zipInputs += "dist\PREP-User-Manual.pdf"
           }
           Compress-Archive -Path $zipInputs -DestinationPath "dist\$zipName" -Force
 
-          $exeHash = (Get-FileHash "dist\muzjetter.exe" -Algorithm SHA256).Hash.ToLower()
+          $exeHash = (Get-FileHash "dist\prep.exe" -Algorithm SHA256).Hash.ToLower()
           $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLower()
           $sumLines = @(
-            "$exeHash  muzjetter.exe"
+            "$exeHash  prep.exe"
             "$zipHash  $zipName"
           )
-          if (Test-Path "dist\MuzJetter-User-Manual.pdf") {
-            $pdfHash = (Get-FileHash "dist\MuzJetter-User-Manual.pdf" -Algorithm SHA256).Hash.ToLower()
-            $sumLines += "$pdfHash  MuzJetter-User-Manual.pdf"
+          if (Test-Path "dist\PREP-User-Manual.pdf") {
+            $pdfHash = (Get-FileHash "dist\PREP-User-Manual.pdf" -Algorithm SHA256).Hash.ToLower()
+            $sumLines += "$pdfHash  PREP-User-Manual.pdf"
           }
           $sumLines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
 
           @"
-          Standalone native Windows x64 build (`muzjetter.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
+          Standalone native Windows x64 build (`prep.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
 
-          ### What's New in $tag
-          - **Parallel Multi-Core ONNX Analysis & Simultaneous Tasks**: Re-genre Lab and AI Detector now run multi-threaded workers via `std::thread::scope`, cached DSP/sinc-resampler kernels, cached ONNX models, batched EffNet inference, and WAL batch SQLite writes—and both can run simultaneously with independent per-task `Cancel` controls in the Tasks drawer.
-          - **Smaller, Faster Release Binary**: Release builds use ThinLTO, single codegen unit, and stripped symbols (~33 MB `muzjetter.exe`, ~24% smaller than v1.1.2).
-          - **Pro DJ Set Builder Overhaul**: Panel-aware `Tab` / `F6` focus routing (`Up`/`Down`/`Enter`/`Space`/`Delete`/`Alt+Up`/`Alt+Down`), drag-to-reorder tracks within a set, spring-loaded `Playlists` tab hover drops, persistent custom playlist colors (right-click swatches & RGB picker), `Copy to Playlist` / `Move to Playlist` / `Show on Sound Map` / `Edit Audio Tags`, Camelot compatibility cues (`Key` & `Smart Flow` sorting), crisp vector icons, full-width aligned rows, and generous widening bounds.
-          - **Sonic Map Playlist Overlay**: Highlights active Set Builder tracks with colored halo rings, `#1..#N` sequence badges, directional journey lines, and an optional playlist-only filter.
-          - **Full Metadata & Sort Parity Across Panels**: Re-genre Lab and AI Detector now support sorting and toggling all 13 Library metadata column categories (`BPM`, `Key`, `Duration`, `Format`, `Album`, `Comment`, `Folder`, `Source`, `Size`, `Date Added`, `Status`) via toolbar `Sort` / `Columns` menus or header right-click.
-          - **Vector UI Icons, High-Contrast Playhead & Settings Sidebar**: Replaced remaining Unicode button glyphs with vector icons, upgraded the bottom & inline playhead scrubbers, unified neutral context menus, and reorganized Settings with a left category sidebar rail.
+          ### What's New in $tag (PREP Rebrand & Workflow Upgrade)
+          - **Rebranded to PREP**: New app title, `prep.exe` binary, `%APPDATA%\PREP` profile storage (auto-migrating existing `MuzJetter` & `MuzJetter2` settings/libraries cleanly on first launch), and updated GitHub Releases updater (`mlabsnz2022/prep`).
+          - **Smart Duplicate Filtering & Review Possible**: Strict track/mix/title normalization plus deep `afp3` 110-dimensional audio fingerprinting separates verified exact/audio duplicates from heuristic matches under `Review Possible`.
+          - **Set Builder Power-Ups**: Click-to-select & multi-checkbox playlist export, whole-box playlist drag reordering, `Ctrl+1..0` instant send & `Alt+1..0` active playlist selection, `Ctrl+Z` / `Ctrl+Y` 50-step Undo/Redo (including playlist recovery after accidental `Clear`), and responsive wrap toolbars.
+          - **Precision Mouse & Volume Controls**: Master Volume rotary knob (top right) plus `Ctrl+Mouse Wheel` scrub/volume control and mouse Back/Forward navigation between Set Builder `Tracks` and `Playlists`.
+          - **Non-Jumping Inline Task Progress**: Background scan/ONNX/export progress bars render cleanly inside the top navigation bar without shifting views below.
 
-          *Includes everything from v1.1.2 & v1.1.1: direct track drag-and-drop, auto-persisting playlists, colored vector nav bar, 50-step Undo/Redo history, Re-genre All Tracks & Quick-Assign pills, Interactive Sonic Map, DJ Tag-Only in-place mode, PDF user manual, and SHA-256-verified in-app self-updater.*
+          *Includes everything from v1.1.3 & earlier: parallel multi-core ONNX Re-genre & AI Detection, Sonic SoundMap playlist overlay, DJ Tag-Only in-place mode, Smart ZIP cleanup, interactive PDF user manual, and SHA-256-verified self-updater.*
           "@ | Set-Content -Path "dist\RELEASE_NOTES.md" -Encoding utf8
 
       - name: Create or Update GitHub Release
@@ -84,29 +83,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
-          $zipPath = "dist/MuzJetter-$tag-windows-x64.zip"
+          $zipPath = "dist/PREP-$tag-windows-x64.zip"
           $exists = $false
           gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
 
           $assets = @(
-            "dist/muzjetter.exe",
+            "dist/prep.exe",
             "$zipPath",
             "dist/SHA256SUMS.txt"
           )
-          if (Test-Path "dist/MuzJetter-User-Manual.pdf") {
-            $assets += "dist/MuzJetter-User-Manual.pdf"
+          if (Test-Path "dist/PREP-User-Manual.pdf") {
+            $assets += "dist/PREP-User-Manual.pdf"
           }
 
           if ($exists) {
             gh release upload "$tag" $assets --clobber
             gh release edit "$tag" `
-              --title "MuzJetter $tag" `
+              --title "PREP $tag" `
               --notes-file "dist/RELEASE_NOTES.md"
           } else {
             gh release create "$tag" `
               $assets `
-              --title "MuzJetter $tag" `
+              --title "PREP $tag" `
               --notes-file "dist/RELEASE_NOTES.md" `
               --generate-notes
           }

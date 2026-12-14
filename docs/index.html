@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MuzJetter: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector</title>
-  <meta name="description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 deduplication, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
+  <title>PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector</title>
+  <meta name="description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://mlabsnz2022.github.io/muzjetter/" />
-  <meta property="og:site_name" content="MuzJetter" />
-  <meta property="og:title" content="MuzJetter: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
-  <meta property="og:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 deduplication, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
-  <meta property="og:image" content="https://mlabsnz2022.github.io/muzjetter/screenshot-dashboard.jpg" />
+  <meta property="og:url" content="https://mlabsnz2022.github.io/prep/" />
+  <meta property="og:site_name" content="PREP" />
+  <meta property="og:title" content="PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
+  <meta property="og:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
+  <meta property="og:image" content="https://mlabsnz2022.github.io/prep/screenshot-dashboard.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="MuzJetter: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
-  <meta name="twitter:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 deduplication, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
-  <meta name="twitter:image" content="https://mlabsnz2022.github.io/muzjetter/screenshot-dashboard.jpg" />
-  <link rel="icon" type="image/png" href="logo.png" />
+  <meta name="twitter:title" content="PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
+  <meta name="twitter:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
+  <meta name="twitter:image" content="https://mlabsnz2022.github.io/prep/screenshot-dashboard.jpg" />
+  <link rel="icon" type="image/png" href="prep-logo-white.png" />
   <style>
     :root {
       --bg-primary: #11141b;
@@ -511,8 +511,8 @@
   <div class="nav-wrap">
     <nav>
       <a class="nav-brand" href="#top" style="text-decoration:none;">
-        <img src="logo.png" alt="MuzJetter Logo" />
-        <span>MuzJetter</span>
+        <img src="prep-logo-white.png" alt="PREP Logo" />
+        <span>PREP</span>
       </a>
       <div class="nav-links">
         <a href="#dj-tag-only">DJ Tag-Only</a>
@@ -525,9 +525,9 @@
         <a href="manual.html">Manual</a>
       </div>
       <div class="nav-cta">
-        <a class="btn btn-ghost btn-sm" href="MuzJetter-User-Manual.pdf" download>📄 PDF Manual</a>
-        <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v1.1.3</span></a>
+        <a class="btn btn-ghost btn-sm" href="PREP-User-Manual.pdf" download>📄 PDF Manual</a>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/prep" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v2.0.0</span></a>
       </div>
     </nav>
   </div>
@@ -535,23 +535,23 @@
   <main id="top" class="container">
     <!-- Hero -->
     <section class="hero">
-      <img class="hero-logo" src="logo.png" alt="MuzJetter Logo" />
-      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v1.1.3</span></span>
+      <img class="hero-logo" src="prep-logo-white.png" alt="PREP Logo" />
+      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v2.0.0</span></span>
       <h1>From chaotic <span class="accent">Downloads folder</span> to crate-ready DJ library - automatically.</h1>
       <p class="hero-sub">
-        Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Organize chaotic <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> downloads into clean <code>MUSIC\</code> genre crates, explore tracks visually in the <strong>Sonic Map</strong> with live playlist journey overlays, refine genres with multi-core <strong>Re-genre Lab</strong> &amp; 50-step <strong>Undo/Redo</strong>, build colored DJ crates, or edit ID3/audio tags safely <strong>in place</strong> without moving a single file.
+        Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Organize chaotic <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> downloads into clean <code>MUSIC\</code> genre crates, explore tracks visually in the <strong>Sonic Map</strong> with live playlist journey overlays, refine genres with multi-core <strong>Re-genre Lab</strong> &amp; 50-step <strong>Undo/Redo</strong>, build color-coded DJ crates with <code>Ctrl+1..0</code> hotkeys, or edit ID3/audio tags safely <strong>in place</strong> without moving a single file.
       </p>
       <div class="hero-actions">
-        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.1.3/muzjetter.exe">
-          ⬇ Download Windows .exe (<span data-latest-tag>v1.1.3</span>)
+        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/prep.exe">
+          ⬇ Download Windows .exe (<span data-latest-tag>v2.0.0</span>)
         </a>
-        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.1.3/MuzJetter-v1.1.3-windows-x64.zip">
+        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/PREP-v2.0.0-windows-x64.zip">
           📦 Download ZIP Bundle
         </a>
         <a class="btn btn-ghost" href="manual.html">
           📖 Online Manual
         </a>
-        <a class="btn btn-ghost" href="MuzJetter-User-Manual.pdf" download>
+        <a class="btn btn-ghost" href="PREP-User-Manual.pdf" download>
           📄 PDF User Manual
         </a>
       </div>
@@ -569,7 +569,7 @@
     <section class="warning-banner" aria-label="Choose your workflow safely">
       <h3>⚠ Choose Your Mode: Downloads Organizer vs. DJ Tag-Only Mode</h3>
       <p>
-        MuzJetter is <strong>NOT</strong> a replacement for <strong>Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music</strong>. It works cleanly alongside them in two isolated modes:
+        PREP is <strong>NOT</strong> a replacement for <strong>Rekordbox, Serato, Traktor, Engine DJ, VirtualDJ, or Apple Music</strong>. It works cleanly alongside them in two isolated modes:
       </p>
       <p>
         • <strong>🎧 Already have an indexed DJ library?</strong> Switch to <strong>DJ Tag-Only Mode</strong>. It indexes your existing folder read-only and updates Genre, Artist, Title, Album, BPM, Key &amp; Comment tags <strong>IN PLACE</strong> without ever moving files or stripping Serato <code>GEOB</code> / Traktor <code>PRIV</code> cues.
@@ -591,7 +591,7 @@
           <span class="pill emerald">New • DJ Tag-Only Mode (Zero File Moves)</span>
           <h2>Fix genres &amp; tags right inside Rekordbox, Serato &amp; Traktor folders.</h2>
           <p>
-            Select your existing DJ collection folder and click <strong>Scan Library</strong>. MuzJetter reads true embedded tags across <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> without touching file locations.
+            Select your existing DJ collection folder and click <strong>Scan Library</strong>. PREP reads true embedded tags across <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> without touching file locations.
           </p>
           <ul class="feature-bullets">
             <li>• Skips <code>_Serato_</code>, <code>PIONEER</code>, and <code>Engine Library</code> system folders automatically</li>
@@ -600,7 +600,7 @@
           </ul>
         </div>
         <div class="feature-media">
-          <img src="screenshot-dj-tag-only.jpg" alt="MuzJetter DJ Tag-Only Mode with Files Never Moved shield and Untagged LIBRARY view" data-lightbox="true" />
+          <img src="screenshot-dj-tag-only.jpg" alt="PREP DJ Tag-Only Mode with Files Never Moved shield and Untagged LIBRARY view" data-lightbox="true" />
           <div class="media-caption">
             <span>Engine-locked zero-move mode for existing DJ libraries</span>
             <span>Click image to zoom</span>
@@ -620,7 +620,7 @@
         <div class="feature-media">
           <img
             src="screenshot-dashboard.jpg"
-            alt="MuzJetter Dashboard: Output Buckets, Genre Folders (MUSIC) &amp; Activity Log"
+            alt="PREP Dashboard: Output Buckets, Genre Folders (MUSIC) &amp; Activity Log"
             data-lightbox="true"
           />
           <div class="media-caption">
@@ -635,7 +635,7 @@
         <div class="feature-copy">
           <span class="pill amber">02 • Smart ZIPs &amp; Broken Archive Salvage</span>
           <h2>Producers &amp; DJs download more than just singles.</h2>
-          <p><strong>MuzJetter inspects ZIPs automatically:</strong></p>
+          <p><strong>PREP inspects ZIPs automatically:</strong></p>
           <ul class="feature-bullets">
             <li>• Full tracks -&gt; CRC32-verified &amp; sorted into <code>MUSIC\&lt;Genre&gt;\</code> (sanitizes Beatport <code>?</code> filenames)</li>
             <li>• Broken / incomplete ZIPs -&gt; salvages readable tracks &amp; moves the archive to <code>ERRORED\</code> without stalling</li>
@@ -644,7 +644,7 @@
           <p>Nothing gets deleted until you confirm in <strong>ZIP Cleanup</strong>.</p>
         </div>
         <div class="feature-media">
-          <img src="screenshot.jpg" alt="MuzJetter Verified ZIP Cleanup Queue" data-lightbox="true" />
+          <img src="screenshot.jpg" alt="PREP Verified ZIP Cleanup Queue" data-lightbox="true" />
           <div class="media-caption">
             <span>CRC32-verified extraction, partial salvage &amp; ZIP Cleanup queue</span>
             <span>Click to zoom</span>
@@ -667,7 +667,7 @@
         <div class="feature-media">
           <img
             src="screenshot-dupes-unknown.jpg"
-            alt="MuzJetter DUPES Tab: Duplicate Detection &amp; Bulk Actions"
+            alt="PREP DUPES Tab: Duplicate Detection &amp; Bulk Actions"
             data-lightbox="true"
           />
           <div class="media-caption">
@@ -687,7 +687,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-library.jpg" alt="MuzJetter Library Tab with Bulk Controls, Hide LOOPS &amp; Rescan DB" data-lightbox="true" />
+          <img src="screenshot-library.jpg" alt="PREP Library Tab with Bulk Controls, Hide LOOPS &amp; Rescan DB" data-lightbox="true" />
           <div class="media-caption">
             <span>Sortable LIBRARY table, glitch-free audio player, Key/BPM columns &amp; DB Rescan</span>
             <span>Click to zoom</span>
@@ -705,7 +705,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-genre-families.jpg" alt="MuzJetter Editable Genre Families and Similar Genre Folder Merge" data-lightbox="true" />
+          <img src="screenshot-genre-families.jpg" alt="PREP Editable Genre Families and Similar Genre Folder Merge" data-lightbox="true" />
           <div class="media-caption">
             <span>Custom family rules, punctuation-twin merging &amp; live merge progress</span>
             <span>Click to zoom</span>
@@ -723,7 +723,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-edit-tags.jpg" alt="MuzJetter Multi-Field Edit Audio Tags In-Place Modal" data-lightbox="true" />
+          <img src="screenshot-edit-tags.jpg" alt="PREP Multi-Field Edit Audio Tags In-Place Modal" data-lightbox="true" />
           <div class="media-caption">
             <span>Genre, Artist, Title, Album, BPM, Key &amp; Comment editor</span>
             <span>Click to zoom</span>
@@ -737,11 +737,11 @@
           <span class="pill emerald">07 • Pro DJ Set / Playlist Builder</span>
           <h2>Organize mix crates fast with drag-reorder, playlist colors &amp; Smart Flow.</h2>
           <p>
-            Drag tracks straight from Library, Sonic Map, Re-genre, or AI Detector into auto-saved SQLite playlists, drag rows to reorder or hold over the <code>Playlists</code> tab to move/copy between color-coded crates, sort by Camelot <strong>Key</strong> or harmonic/BPM <strong>Smart Flow</strong>, switch focus with <kbd>Tab</kbd>/<kbd>F6</kbd>, and export numbered folders + UTF-8 <code>.m3u8</code> playlists to <code>SETS\</code> or USB.
+            Drag tracks straight from Library, Sonic Map, Re-genre, or AI Detector into auto-saved SQLite playlists, drag rows or whole playlist boxes to reorder, press <kbd>Ctrl+1..0</kbd> to instant-send tracks or <kbd>Alt+1..0</kbd> to pick the active playlist, toggle multi-checkbox export, sort by Camelot <strong>Key</strong> or harmonic/BPM <strong>Smart Flow</strong>, switch focus with <kbd>Tab</kbd>/<kbd>F6</kbd>, scrub &amp; dial volume with <kbd>Ctrl</kbd>+Wheel, and export numbered folders + UTF-8 <code>.m3u8</code> playlists to <code>SETS\</code> or USB.
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-set-builder.jpg" alt="MuzJetter Pro DJ Set Builder Panel with Wrapped Titles, Vector Icons and Smart Flow" data-lightbox="true" />
+          <img src="screenshot-set-builder.jpg" alt="PREP Pro DJ Set Builder Panel with Wrapped Titles, Vector Icons and Smart Flow" data-lightbox="true" />
           <div class="media-caption">
             <span>Auto-saved sets, drag-reorder, custom swatches &amp; Smart Flow ordering</span>
             <span>Click to zoom</span>
@@ -764,7 +764,7 @@
           </ul>
         </div>
         <div class="feature-media">
-          <img src="screenshot-sonic-map.jpg" alt="MuzJetter Sonic Map Galaxy with Active Playlist Journey Overlay and Top 10 Neighbors" data-lightbox="true" />
+          <img src="screenshot-sonic-map.jpg" alt="PREP Sonic Map Galaxy with Active Playlist Journey Overlay and Top 10 Neighbors" data-lightbox="true" />
           <div class="media-caption">
             <span>Offline audio DNA visualization + live set trajectory</span>
             <span>Click to zoom</span>
@@ -782,7 +782,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-regene.jpg" alt="MuzJetter Re-genre Lab Local Discogs-EffNet400 Proposals" data-lightbox="true" />
+          <img src="screenshot-regene.jpg" alt="PREP Re-genre Lab Local Discogs-EffNet400 Proposals" data-lightbox="true" />
           <div class="media-caption">
             <span>Pure-Rust Discogs-EffNet400 inference with human-in-the-loop review</span>
             <span>Click to zoom</span>
@@ -800,7 +800,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-regene-power.jpg" alt="MuzJetter Re-genre Lab Quick-Assign Pills, All Library Tracks Filter and Metadata Columns" data-lightbox="true" />
+          <img src="screenshot-regene-power.jpg" alt="PREP Re-genre Lab Quick-Assign Pills, All Library Tracks Filter and Metadata Columns" data-lightbox="true" />
           <div class="media-caption">
             <span>Customizable Quick-Assign bar, All Library Tracks toggle &amp; live Apply progress</span>
             <span>Click to zoom</span>
@@ -814,11 +814,11 @@
           <span class="pill">11 • 50-Step Undo, Redo &amp; Action History (<kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd>)</span>
           <h2>Move fast with a full safety net across files, tags &amp; Recycle Bin.</h2>
           <p>
-            Every genre reclassification, folder merge, Quick-Assign pill click, multi-field tag edit, Re-genre decision/apply pass, AI Detector ignore/move, and Recycle Bin deletion is tracked in a 50-step History popover—jump backward or forward cleanly, including direct NTFS <code>$Recycle.Bin</code> restoration.
+            Every genre reclassification, folder merge, Quick-Assign pill click, multi-field tag edit, Re-genre decision/apply pass, AI Detector ignore/move, Recycle Bin deletion, and Set Builder playlist clear/edit/delete is tracked in a 50-step History popover—jump backward or forward cleanly, including direct NTFS <code>$Recycle.Bin</code> restoration.
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-undo-history.jpg" alt="MuzJetter 50-Step Undo, Redo and Jumpable Action History Popover" data-lightbox="true" />
+          <img src="screenshot-undo-history.jpg" alt="PREP 50-Step Undo, Redo and Jumpable Action History Popover" data-lightbox="true" />
           <div class="media-caption">
             <span>Reversible file moves, embedded tags, proposals &amp; Recycle Bin deletes</span>
             <span>Click to zoom</span>
@@ -836,7 +836,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-ai-detector.jpg" alt="MuzJetter AI-Generated Music Detector Scan Results" data-lightbox="true" />
+          <img src="screenshot-ai-detector.jpg" alt="PREP AI-Generated Music Detector Scan Results" data-lightbox="true" />
           <div class="media-caption">
             <span>ISMIR 2025 spectral deconvolution fakeprint ONNX detector + Set Builder</span>
             <span>Click to zoom</span>
@@ -854,7 +854,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-themes-icons.jpg" alt="MuzJetter Colored Vector Icon Bar, High-Contrast Playhead and 8 Color Themes" data-lightbox="true" />
+          <img src="screenshot-themes-icons.jpg" alt="PREP Colored Vector Icon Bar, High-Contrast Playhead and 8 Color Themes" data-lightbox="true" />
           <div class="media-caption">
             <span>8 themes, custom button accent, vector UI icons &amp; high-contrast playhead</span>
             <span>Click to zoom</span>
@@ -872,7 +872,7 @@
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-settings.jpg" alt="MuzJetter Left-Sidebar Searchable Settings and Multi-Library Profiles" data-lightbox="true" />
+          <img src="screenshot-settings.jpg" alt="PREP Left-Sidebar Searchable Settings and Multi-Library Profiles" data-lightbox="true" />
           <div class="media-caption">
             <span>Left category rail, live search &amp; isolated library profiles</span>
             <span>Click to zoom</span>
@@ -884,13 +884,13 @@
       <article class="feature-card">
         <div class="feature-copy">
           <span class="pill purple">15 • Live Onboarding Tours &amp; Context Help (F1)</span>
-          <h2>New to MuzJetter? Take a 60-second interactive tour inside the app.</h2>
+          <h2>New to PREP? Take a 60-second interactive tour inside the app.</h2>
           <p>
             Built-in <strong>Downloads Organizer</strong> &amp; <strong>DJ Tag-Only</strong> spotlight tours highlight real buttons live on screen. Press <kbd>F1</kbd> anytime for context-aware tips, instant topic search, and direct PDF manual access.
           </p>
         </div>
         <div class="feature-media">
-          <img src="screenshot-guided-tour.jpg" alt="MuzJetter Live Interactive Spotlight Tour and F1 Context Help Drawer" data-lightbox="true" />
+          <img src="screenshot-guided-tour.jpg" alt="PREP Live Interactive Spotlight Tour and F1 Context Help Drawer" data-lightbox="true" />
           <div class="media-caption">
             <span>Two tailored workflow tours + searchable in-app manual</span>
             <span>Click to zoom</span>
@@ -910,7 +910,7 @@
             No Python, no subscriptions, no cloud uploads. Your music stays on your machine.
           </p>
           <p>
-            <strong>Grab MuzJetter <span data-latest-tag>v1.1.3</span> free!</strong> Feedback &amp; feature ideas welcome!
+            <strong>Grab PREP <span data-latest-tag>v2.0.0</span> free!</strong> Feedback &amp; feature ideas welcome!
           </p>
           <p class="warn-note" style="font-size:0.86rem; color: var(--amber);">
             ⚠ Use <strong>DJ Tag-Only Mode</strong> to edit existing Rekordbox/Serato/Traktor libraries safely without moving files, or <strong>Sort Downloads</strong> for incoming downloads.
@@ -926,28 +926,28 @@
 
         <div class="release-card">
           <div class="release-header">
-            <span class="release-ver" id="release-title">MuzJetter v1.1.3</span>
+            <span class="release-ver" id="release-title">PREP v2.0.0</span>
             <span class="pill emerald" id="release-status">Latest Release</span>
           </div>
           <div class="release-meta" id="release-meta">
             Windows 10/11 (x64) • Standalone binary + PDF User Manual
           </div>
           <div class="release-links">
-            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.1.3/muzjetter.exe">
-              ⬇ Download muzjetter.exe
+            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/prep.exe">
+              ⬇ Download prep.exe
             </a>
-            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.1.3/MuzJetter-v1.1.3-windows-x64.zip">
+            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/PREP-v2.0.0-windows-x64.zip">
               📦 Download Windows ZIP Bundle
             </a>
-            <a class="btn btn-emerald" href="MuzJetter-User-Manual.pdf" download>
+            <a class="btn btn-emerald" href="PREP-User-Manual.pdf" download>
               📄 Download PDF User Manual
             </a>
           </div>
           <div class="release-sublinks">
             <a href="manual.html">Online User Manual</a>
-            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/muzjetter/releases/download/v1.1.3/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
-            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/muzjetter/releases/tag/v1.1.3" target="_blank" rel="noopener">Release Notes</a>
-            <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">All Versions</a>
+            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
+            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/prep/releases/tag/v2.0.0" target="_blank" rel="noopener">Release Notes</a>
+            <a href="https://github.com/mlabsnz2022/prep/releases" target="_blank" rel="noopener">All Versions</a>
           </div>
         </div>
       </div>
@@ -957,18 +957,18 @@
   <footer>
     <div class="footer-links">
       <a href="manual.html">Online User Manual</a>
-      <a href="MuzJetter-User-Manual.pdf" download>PDF Manual</a>
-      <a href="https://github.com/mlabsnz2022/muzjetter" target="_blank" rel="noopener">GitHub Repository</a>
-      <a href="https://github.com/mlabsnz2022/muzjetter/releases" target="_blank" rel="noopener">Releases</a>
-      <a href="https://github.com/mlabsnz2022/muzjetter/blob/main/LICENSE" target="_blank" rel="noopener">License (GPLv3)</a>
-      <a href="https://github.com/mlabsnz2022/muzjetter/issues" target="_blank" rel="noopener">Feedback &amp; Feature Ideas</a>
+      <a href="PREP-User-Manual.pdf" download>PDF Manual</a>
+      <a href="https://github.com/mlabsnz2022/prep" target="_blank" rel="noopener">GitHub Repository</a>
+      <a href="https://github.com/mlabsnz2022/prep/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/mlabsnz2022/prep/blob/main/LICENSE" target="_blank" rel="noopener">License (GPLv3)</a>
+      <a href="https://github.com/mlabsnz2022/prep/issues" target="_blank" rel="noopener">Feedback &amp; Feature Ideas</a>
     </div>
-    <div>🎧🔥 MuzJetter - Built in pure Rust for working DJs &amp; music producers.</div>
+    <div>🎧🔥 PREP - Built in pure Rust for working DJs &amp; music producers.</div>
   </footer>
 
   <!-- Lightbox Modal -->
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
-    <img id="lightbox-img" src="" alt="Expanded MuzJetter screenshot" />
+    <img id="lightbox-img" src="" alt="Expanded PREP screenshot" />
   </div>
 
   <script>
@@ -991,7 +991,7 @@
       });
 
       // 2. Auto-refresh download links to the latest GitHub Release
-      fetch("https://api.github.com/repos/mlabsnz2022/muzjetter/releases/latest")
+      fetch("https://api.github.com/repos/mlabsnz2022/prep/releases/latest")
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (rel) {
           if (!rel || !rel.tag_name) return;
@@ -999,8 +999,8 @@
           document.querySelectorAll("[data-latest-tag]").forEach(function (el) {
             el.textContent = tag;
           });
-          document.getElementById("release-title").textContent = "MuzJetter " + tag;
-          document.getElementById("dl-notes-link").href = rel.html_url || ("https://github.com/mlabsnz2022/muzjetter/releases/tag/" + tag);
+          document.getElementById("release-title").textContent = "PREP " + tag;
+          document.getElementById("dl-notes-link").href = rel.html_url || ("https://github.com/mlabsnz2022/prep/releases/tag/" + tag);
 
           const assets = Array.isArray(rel.assets) ? rel.assets : [];
           const exeAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith(".exe"); });
@@ -1030,7 +1030,7 @@
           }
         })
         .catch(function () {
-          // Static v1.1.3 links remain active offline or on API rate limit.
+          // Static v2.0.0 links remain active offline or on API rate limit.
         });
     })();
   </script>

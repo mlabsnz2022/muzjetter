@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const GITHUB_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/mlabsnz2022/muzjetter/releases/latest";
+    "https://api.github.com/repos/mlabsnz2022/prep/releases/latest";
 pub const GITHUB_RELEASES_PAGE_URL: &str =
-    "https://github.com/mlabsnz2022/muzjetter/releases/latest";
+    "https://github.com/mlabsnz2022/prep/releases/latest";
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MIN_VALID_EXE_BYTES: u64 = 512 * 1024;
@@ -115,9 +115,9 @@ pub fn compute_file_sha256(path: &Path) -> Result<String> {
     Ok(hex)
 }
 
-/// Checks whether the directory holding `muzjetter.exe` allows writing/renaming update files.
+/// Checks whether the directory holding `prep.exe` allows writing/renaming update files.
 pub fn can_self_update_in_dir(exe_dir: &Path) -> bool {
-    let probe = exe_dir.join(".muzjetter-update-probe.tmp");
+    let probe = exe_dir.join(".prep-update-probe.tmp");
     match File::create(&probe) {
         Ok(f) => {
             drop(f);
@@ -204,9 +204,9 @@ pub fn cleanup_old_update_artifacts() {
     }
 }
 
-/// Queries GitHub's latest release API and reports whether a newer version with `muzjetter.exe` is available.
+/// Queries GitHub's latest release API and reports whether a newer version with `prep.exe` is available.
 pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckOutcome> {
-    let user_agent = format!("MuzJetter/{current_version}");
+    let user_agent = format!("PREP/{current_version}");
     let resp = ureq::get(GITHUB_LATEST_RELEASE_API)
         .set("User-Agent", &user_agent)
         .set("Accept", "application/vnd.github+json")
@@ -263,7 +263,7 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckOutcome>
         let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else {
             continue;
         };
-        if name.eq_ignore_ascii_case("muzjetter.exe") {
+        if name.eq_ignore_ascii_case("prep.exe") {
             exe_download_url = Some(url.to_string());
             exe_size_bytes = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
         } else if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
@@ -272,7 +272,7 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckOutcome>
     }
 
     let exe_download_url = exe_download_url.ok_or_else(|| {
-        anyhow!("Latest release ({tag_name}) does not include a standalone muzjetter.exe asset")
+        anyhow!("Latest release ({tag_name}) does not include a standalone prep.exe asset")
     })?;
 
     Ok(UpdateCheckOutcome::UpdateAvailable(UpdateInfo {
@@ -287,7 +287,7 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateCheckOutcome>
     }))
 }
 
-/// Downloads the updated `muzjetter.exe`, verifies its SHA-256 against `SHA256SUMS.txt`,
+/// Downloads the updated `prep.exe`, verifies its SHA-256 against `SHA256SUMS.txt`,
 /// and atomically swaps it into place for restart.
 pub fn download_and_install_update<F>(
     info: &UpdateInfo,
@@ -316,7 +316,7 @@ where
         )
     })?;
 
-    let user_agent = format!("MuzJetter/{CURRENT_APP_VERSION}");
+    let user_agent = format!("PREP/{CURRENT_APP_VERSION}");
     let sums_text = ureq::get(sums_url)
         .set("User-Agent", &user_agent)
         .timeout(Duration::from_secs(15))
@@ -325,8 +325,8 @@ where
         .into_string()
         .context("Failed to read SHA256SUMS.txt response")?;
 
-    let expected_hash = parse_sha256_for_asset(&sums_text, "muzjetter.exe").ok_or_else(|| {
-        anyhow!("SHA256SUMS.txt does not contain a valid SHA-256 entry for muzjetter.exe")
+    let expected_hash = parse_sha256_for_asset(&sums_text, "prep.exe").ok_or_else(|| {
+        anyhow!("SHA256SUMS.txt does not contain a valid SHA-256 entry for prep.exe")
     })?;
 
     if cancel.load(Ordering::Relaxed) {
@@ -371,7 +371,7 @@ where
             }
             out.write_all(&buf[..n])?;
             downloaded += n as u64;
-            on_progress(downloaded, total_bytes, "Downloading MuzJetter update…");
+            on_progress(downloaded, total_bytes, "Downloading PREP update…");
         }
         out.sync_all()?;
         Ok(downloaded)
@@ -441,12 +441,12 @@ mod tests {
     #[test]
     fn sha256sums_parser_matches_asset_and_rejects_malformed_hashes() {
         let sums = "\
-            0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  MuzJetter-v1.0.7-windows-x64.zip\n\
-            AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899 *dist/muzjetter.exe\n\
+            0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  PREP-v2.0.0-windows-x64.zip\n\
+            AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899 *dist/prep.exe\n\
             deadbeef  corrupt.exe\n";
 
         assert_eq!(
-            parse_sha256_for_asset(sums, "muzjetter.exe").as_deref(),
+            parse_sha256_for_asset(sums, "prep.exe").as_deref(),
             Some("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
         );
         assert_eq!(
@@ -473,8 +473,8 @@ mod tests {
     #[test]
     fn swap_executable_atomic_replaces_target_and_validates_pe_header() {
         let tmp = tempfile::tempdir().unwrap();
-        let current_exe = tmp.path().join("muzjetter.exe");
-        let staged_new = tmp.path().join("muzjetter.exe.new");
+        let current_exe = tmp.path().join("prep.exe");
+        let staged_new = tmp.path().join("prep.exe.new");
 
         fs::write(&current_exe, b"MZ-old-binary").unwrap();
         fs::write(&staged_new, b"not-pe-header").unwrap();
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(fs::read(&current_exe).unwrap(), b"MZ-new-binary");
         assert!(!staged_new.exists());
         assert_eq!(
-            fs::read(tmp.path().join("muzjetter.exe.old")).unwrap(),
+            fs::read(tmp.path().join("prep.exe.old")).unwrap(),
             b"MZ-old-binary"
         );
     }

@@ -837,7 +837,7 @@ pub fn render_settings(
             changed |= ui
                 .checkbox(
                     &mut config.auto_watch_catchup_scan,
-                    "Run catch-up scan automatically when turning Auto-Watch ON or launching MuzJetter",
+                    "Run catch-up scan automatically when turning Auto-Watch ON or launching PREP",
                 )
                 .changed();
 
@@ -1278,7 +1278,7 @@ pub fn render_settings(
             ui.separator();
             ui.label(
                 RichText::new(
-                    "MuzJetter automatically verifies all track references in the database at startup, removes entries for files deleted outside the app, and indexes any audio files added directly to the output folder.",
+                    "PREP automatically verifies all track references in the database at startup, removes entries for files deleted outside the app, and indexes any audio files added directly to the output folder.",
                 )
                 .size(12.0)
                 .color(text_muted()),
@@ -1572,7 +1572,7 @@ pub fn render_settings(
                         "Check for updates automatically on startup",
                     )
                     .on_hover_text(
-                        "Quietly check GitHub Releases for newer MuzJetter versions at launch (never interrupts offline use)",
+                        "Quietly check GitHub Releases for newer PREP versions at launch (never interrupts offline use)",
                     )
                     .changed()
                 {
@@ -1675,7 +1675,7 @@ pub fn render_settings(
             ui.separator();
             ui.label(
                 RichText::new(
-                    "Press F1 anywhere in MuzJetter to toggle the Context-Aware Help drawer, replay either spotlight onboarding tour, or open the printable PDF User Manual.",
+                    "Press F1 anywhere in PREP to toggle the Context-Aware Help drawer, replay either spotlight onboarding tour, or open the printable PDF User Manual.",
                 )
                 .size(12.0)
                 .color(text_muted()),

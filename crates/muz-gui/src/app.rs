@@ -746,7 +746,7 @@ impl MuzJetterApp {
                         Ok(UpdateCheckOutcome::UpToDate { current_version }) => {
                             if manual {
                                 self.update_status_msg =
-                                    Some(format!("MuzJetter v{current_version} is up to date."));
+                                    Some(format!("PREP v{current_version} is up to date."));
                             }
                         }
                         Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
@@ -1354,7 +1354,7 @@ impl MuzJetterApp {
                             920.0,
                             |ui| {
                     ui.label(
-                        RichText::new("MuzJetter")
+                        RichText::new("PREP")
                             .size(18.0)
                             .strong()
                             .color(accent_cyan()),
@@ -1775,7 +1775,7 @@ impl MuzJetterApp {
                         .wrap_mode(egui::TextWrapMode::Extend);
                         if ui
                             .add(upd_btn)
-                            .on_hover_text("A new MuzJetter release is ready to install")
+                            .on_hover_text("A new PREP release is ready to install")
                             .clicked()
                         {
                             update_badge_clicked = true;
@@ -2437,7 +2437,7 @@ impl MuzJetterApp {
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(
-                        "MuzJetter uses two local ONNX neural models for audio genre classification and AI-generated track detection:",
+                        "PREP uses two local ONNX neural models for audio genre classification and AI-generated track detection:",
                     )
                     .size(13.0)
                     .color(text_primary()),
@@ -2511,7 +2511,7 @@ impl MuzJetterApp {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "When you click Download below, MuzJetter needs brief internet access to download these two ONNX files from Essentia / Hugging Face. If Windows Defender Firewall or a third-party firewall prompts you, please allow muzjetter.exe for this one-time download.",
+                                "When you click Download below, PREP needs brief internet access to download these two ONNX files from Essentia / Hugging Face. If Windows Defender Firewall or a third-party firewall prompts you, please allow prep.exe for this one-time download.",
                             )
                             .size(12.2)
                             .color(text_primary()),
@@ -2663,7 +2663,7 @@ impl MuzJetterApp {
             .get(&task_kind_key(TaskKind::DownloadingUpdate))
             .cloned();
 
-        egui::Window::new(format!("🚀 MuzJetter Update Available ({})", info.tag_name))
+        egui::Window::new(format!("🚀 PREP Update Available ({})", info.tag_name))
             .collapsible(false)
             .resizable(false)
             .fixed_size([560.0, 0.0])
@@ -2798,14 +2798,14 @@ impl MuzJetterApp {
             return;
         }
 
-        egui::Window::new("⚠ Important: Read Before Using MuzJetter")
+        egui::Window::new("⚠ Important: Read Before Using PREP")
             .collapsible(false)
             .resizable(false)
             .fixed_size([560.0, 0.0])
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("MuzJetter is NOT a replacement for Rekordbox, Serato, Traktor, Engine DJ, or Apple Music.")
+                    RichText::new("PREP is NOT a replacement for Rekordbox, Serato, Traktor, Engine DJ, or Apple Music.")
                         .strong()
                         .size(14.0)
                         .color(accent_amber()),
@@ -3213,7 +3213,7 @@ impl MuzJetterApp {
                         .unwrap_or_else(|| "saved database".to_string());
                     ui.label(
                         RichText::new(format!(
-                            "MuzJetter already has a remembered library profile \"{pname}\" ({count_str}) for this folder. How would you like to proceed?"
+                            "PREP already has a remembered library profile \"{pname}\" ({count_str}) for this folder. How would you like to proceed?"
                         ))
                         .size(12.5)
                         .color(text_primary()),

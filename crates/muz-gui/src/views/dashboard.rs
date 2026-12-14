@@ -155,7 +155,7 @@ pub fn render_dashboard(
     } else if !in_place && (config.watch_dir.is_none() || config.output_dir.is_none()) {
         full_width_card(ui, |ui| {
             ui.label(
-                RichText::new("Welcome to MuzJetter")
+                RichText::new("Welcome to PREP")
                     .size(16.0)
                     .strong()
                     .color(accent_cyan()),

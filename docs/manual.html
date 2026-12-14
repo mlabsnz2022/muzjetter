@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MuzJetter v1.1.2 User Manual - Complete DJ &amp; Producer Guide</title>
-  <link rel="icon" type="image/png" href="logo.png" />
+  <title>PREP v2.0.0 User Manual - Complete DJ &amp; Producer Guide</title>
+  <link rel="icon" type="image/png" href="prep-logo-white.png" />
   <style>
     :root {
       --bg-page: #11141b;
@@ -443,12 +443,12 @@
 <body>
   <div class="topbar no-print">
     <a class="topbar-brand" href="index.html" style="text-decoration:none;">
-      <img src="logo.png" alt="MuzJetter" />
-      <span>MuzJetter User Manual</span>
+      <img src="prep-logo-white.png" alt="PREP" />
+      <span>PREP User Manual</span>
     </a>
     <div class="topbar-actions">
       <a class="btn" href="index.html">← Back to Website</a>
-      <a class="btn btn-emerald" href="MuzJetter-User-Manual.pdf" download>⬇ Download PDF Manual</a>
+      <a class="btn btn-emerald" href="PREP-User-Manual.pdf" download>⬇ Download PDF Manual</a>
       <button class="btn btn-cyan" onclick="window.print()">🖨 Print / Save PDF</button>
     </div>
   </div>
@@ -473,9 +473,9 @@
       <!-- COVER PAGE -->
       <section id="cover" class="cover-page">
         <div>
-          <img class="cover-logo" src="logo.png" alt="MuzJetter Logo" />
-          <span class="cover-badge">Official Field Manual • Version 1.1.3 • Pure-Rust Windows Desktop</span>
-          <h1>MuzJetter Complete User Manual</h1>
+          <img class="cover-logo" src="prep-logo-white.png" alt="PREP Logo" />
+          <span class="cover-badge">Official Field Manual • Version 2.0.0 • Pure-Rust Windows Desktop</span>
+          <h1>PREP Complete User Manual</h1>
           <p class="cover-sub">
             Everything DJs and producers need to automatically organize chaotic music downloads, verify ZIP archives, eliminate duplicate promos, edit ID3/audio tags safely inside existing Rekordbox/Serato/Traktor libraries, fix mislabeled genres offline, and build numbered DJ sets.
           </p>
@@ -500,7 +500,7 @@
           <p style="margin:18px 0 0; font-size:0.86rem; color:#94a3b8;">
             <strong>Supported Audio Formats:</strong> MP3 • WAV • FLAC • AIFF (.aiff/.aif) • M4A &nbsp;|&nbsp;
             <strong>In-App Quick Help:</strong> Press <kbd>F1</kbd> anytime &nbsp;|&nbsp;
-            <strong>Web:</strong> https://mlabsnz2022.github.io/muzjetter/
+            <strong>Web:</strong> https://mlabsnz2022.github.io/prep/
           </p>
         </div>
       </section>
@@ -510,7 +510,7 @@
         <span class="chapter-tag">Chapter 1</span>
         <h2>Quick Start &amp; Choosing Your Workflow</h2>
         <p>
-          MuzJetter runs as a single standalone native Windows x64 executable (<code>muzjetter.exe</code>) built 100% in pure Rust. There is zero Python setup, zero external codec DLL hunting, and zero cloud uploading of your music.
+          PREP runs as a single standalone native Windows x64 executable (<code>prep.exe</code>) built 100% in pure Rust. There is zero Python setup, zero external codec DLL hunting, and zero cloud uploading of your music.
         </p>
 
         <h3>Three Modes in the Top Bar</h3>
@@ -591,13 +591,13 @@
 
         <h3>First-Run Interactive Guided Tours &amp; F1 Help</h3>
         <p>
-          On your first launch, MuzJetter lets you launch a <strong>60-second live Spotlight Tour</strong> tailored to whichever workflow you pick:
+          On your first launch, PREP lets you launch a <strong>60-second live Spotlight Tour</strong> tailored to whichever workflow you pick:
           <strong>Downloads Organizer Tour</strong> (7 steps) or <strong>DJ Tag-Only Tour</strong> (6 steps). Each step highlights the exact button or table on your live screen with plain-English guidance. You can also press <kbd>F1</kbd> or click <strong>❓ Help</strong> in the top bar anytime to open the Context-Aware Help Drawer.
         </p>
 
         <div class="callout amber">
           <strong class="title">4-Layer DJ Library Safety Guard</strong>
-          If you are in Downloads Organizer mode and select a Watch Folder containing Rekordbox, Serato (<code>_Serato_</code>), Traktor, Engine DJ, VirtualDJ, Mixxx, or Apple Music markers, MuzJetter halts before scanning and offers a 1-click rescue button: <strong>🎧 Open in DJ Tag-Only Mode (Recommended - Never Moves Files)</strong>.
+          If you are in Downloads Organizer mode and select a Watch Folder containing Rekordbox, Serato (<code>_Serato_</code>), Traktor, Engine DJ, VirtualDJ, Mixxx, or Apple Music markers, PREP halts before scanning and offers a 1-click rescue button: <strong>🎧 Open in DJ Tag-Only Mode (Recommended - Never Moves Files)</strong>.
         </div>
       </section>
 
@@ -613,7 +613,7 @@
         <ol>
           <li>Click <strong>🎧 DJ Tag-Only</strong> in the top mode bar (or launch it directly from the first-run modal or the DJ Library Safety Guard warning).</li>
           <li>Select your existing music folder in <strong>DJ Library Folder (In-Place)</strong>. Confirm the green <strong>🔒 Files Never Moved</strong> shield badge is visible.</li>
-          <li>Click <strong>↻ Scan Library</strong>. MuzJetter walks your folder read-only (automatically skipping system folders like <code>_Serato_</code>, <code>_Serato_Backup</code>, <code>PIONEER</code>, and <code>Engine Library</code>) and indexes every track by its <em>true embedded genre tag</em> rather than guessing from folder names.</li>
+          <li>Click <strong>↻ Scan Library</strong>. PREP walks your folder read-only (automatically skipping system folders like <code>_Serato_</code>, <code>_Serato_Backup</code>, <code>PIONEER</code>, and <code>Engine Library</code>) and indexes every track by its <em>true embedded genre tag</em> rather than guessing from folder names.</li>
           <li>Tracks without an embedded Genre tag are listed under <strong>Untagged</strong> in <code>LIBRARY</code> so you can fix them rapidly.</li>
           <li>Audition tracks with <kbd>Space</kbd> / <kbd>0</kbd>-<kbd>9</kbd>, press <kbd>G</kbd> to write a Genre tag or <kbd>E</kbd> to edit Genre, Artist, Title, Album, BPM, Key, and Comment, or run <strong>Re-genre Lab</strong> / <strong>AI Detector</strong> in place.</li>
         </ol>
@@ -625,7 +625,7 @@
 
         <h3>Refreshing Updated Tags Inside Your DJ Software</h3>
         <p>
-          DJ applications cache metadata inside their own database until told to re-read ID3/audio tags from disk. After saving tag edits in MuzJetter, run the quick refresh step for your software:
+          DJ applications cache metadata inside their own database until told to re-read ID3/audio tags from disk. After saving tag edits in PREP, run the quick refresh step for your software:
         </p>
         <table>
           <thead>
@@ -664,7 +664,7 @@
         <span class="chapter-tag">Chapter 3</span>
         <h2>Downloads Organizer &amp; Clean <code>MUSIC\</code> Folder Layout</h2>
         <p>
-          In <strong>🎵 Sort Downloads</strong> mode, MuzJetter watches an incoming downloads folder and sorts verified music into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code> while keeping non-music or exception buckets cleanly separated at the top level of your Output Folder.
+          In <strong>🎵 Sort Downloads</strong> mode, PREP watches an incoming downloads folder and sorts verified music into <code>&lt;Output&gt;\MUSIC\&lt;Genre&gt;\</code> while keeping non-music or exception buckets cleanly separated at the top level of your Output Folder.
         </p>
 
         <h3>Output Folder Structure</h3>
@@ -722,7 +722,7 @@
         </p>
 
         <figure class="screenshot">
-          <img src="screenshot-dashboard.jpg" alt="MuzJetter Dashboard showing Output Buckets, Genre Folders, KPIs, and Activity Log" />
+          <img src="screenshot-dashboard.jpg" alt="PREP Dashboard showing Output Buckets, Genre Folders, KPIs, and Activity Log" />
           <figcaption>Dashboard view showing Output Buckets, Genre Folders (MUSIC), Family grouping toggle, Clear Log, and Undo Last Batch.</figcaption>
         </figure>
 
@@ -732,7 +732,7 @@
         </figure>
 
         <figure class="screenshot">
-          <img src="screenshot-dupes-unknown.jpg" alt="MuzJetter DUPES and UNKNOWN track management" />
+          <img src="screenshot-dupes-unknown.jpg" alt="PREP DUPES and UNKNOWN track management" />
           <figcaption>DUPES and UNKNOWN triage inside LIBRARY with BLAKE3 verification and bulk genre assignment.</figcaption>
         </figure>
       </section>
@@ -742,7 +742,7 @@
         <span class="chapter-tag">Chapter 4</span>
         <h2>Smart ZIP Classification, Broken ZIP Salvage &amp; Cleanup</h2>
         <p>
-          Music producers and working DJs download singles, promo pool bundles, sample packs, and VST plugins in <code>.zip</code> archives. MuzJetter inspects every archive safely before acting:
+          Music producers and working DJs download singles, promo pool bundles, sample packs, and VST plugins in <code>.zip</code> archives. PREP inspects every archive safely before acting:
         </p>
         <ul>
           <li><strong>Zip-Slip &amp; Partial-Download Guard:</strong> Skips partial browser extensions (<code>.crdownload</code>, <code>.part</code>, <code>.tmp</code>, <code>.!ut</code>, <code>.!qB</code>), checks exclusive Windows file locks, waits for the configurable settle delay, and rejects unsafe path traversal entries.</li>
@@ -754,7 +754,7 @@
         </ul>
 
         <figure class="screenshot">
-          <img src="screenshot.jpg" alt="MuzJetter ZIP Cleanup confirmation queue" />
+          <img src="screenshot.jpg" alt="PREP ZIP Cleanup confirmation queue" />
           <figcaption>ZIP Cleanup queue listing CRC32-verified archives ready for safe Recycle Bin deletion or Keeping.</figcaption>
         </figure>
       </section>
@@ -776,7 +776,7 @@
 
         <h3>Inline Audio Player, Glitch-Free Scrubbing &amp; Resilient Device Recovery</h3>
         <p>
-          Click any track to play or pause immediately, or use DJ keyboard navigation (<kbd>W</kbd>/<kbd>S</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd> to Play/Pause, <kbd>Enter</kbd> to step and play, <kbd>Shift</kbd>+<kbd>0</kbd>-<kbd>9</kbd> for instant 0%-90% needle-drop). Custom <code>DeclickSource</code> micro-fades eliminate MP3 seek clicks. Enable <strong>Auto-play ↑↓/WS</strong>, <strong>Continuous Autoplay</strong>, <strong>Auto-play Next on Delete</strong>, and configurable <strong>Needle-drop %</strong> (5%-80%). If an outboard USB DAC disconnects or restarts mid-track, MuzJetter keeps advancing the track timeline on a silent virtual clock and seamlessly resumes audio on the same device as soon as it returns.
+          Click any track to play or pause immediately, or use DJ keyboard navigation (<kbd>W</kbd>/<kbd>S</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd> to Play/Pause, <kbd>Enter</kbd> to step and play, <kbd>Shift</kbd>+<kbd>0</kbd>-<kbd>9</kbd> for instant 0%-90% needle-drop, or <kbd>Ctrl</kbd>+Wheel over any playbar/volume knob). Custom <code>DeclickSource</code> micro-fades eliminate MP3 seek clicks. Enable <strong>Auto-play ↑↓/WS</strong>, <strong>Continuous Autoplay</strong>, <strong>Auto-play Next on Delete</strong>, and configurable <strong>Needle-drop %</strong> (5%-80%). If an outboard USB DAC disconnects or restarts mid-track, PREP keeps advancing the track timeline on a silent virtual clock and seamlessly resumes audio on the same device as soon as it returns.
         </p>
 
         <h3>Multi-Field Audio Tag Editor (<kbd>E</kbd>) &amp; Quick Genre (<kbd>G</kbd>)</h3>
@@ -787,7 +787,7 @@
         </ul>
 
         <figure class="screenshot">
-          <img src="screenshot-library.jpg" alt="MuzJetter LIBRARY view with genre pills, inline audio scrub bar, and bulk controls" />
+          <img src="screenshot-library.jpg" alt="PREP LIBRARY view with genre pills, inline audio scrub bar, and bulk controls" />
           <figcaption>LIBRARY workspace showing colored genre pills, inline transport scrubber, Rescan DB, and bulk actions.</figcaption>
         </figure>
 
@@ -801,8 +801,8 @@
           Click the Headphones toggle (or press <kbd>P</kbd>) to open the resizable Set Builder side panel on any workflow tab (now expandable up to 65% of window width with uniform full-width rows and wrapped long track titles). Every playlist auto-saves to SQLite immediately and remembers its custom color.
         </p>
         <ul>
-          <li><strong>Drag &amp; Drop Everywhere:</strong> Drag tracks from Library, Sonic Map, Re-genre Lab, or AI Detector straight into your active playlist, drag tracks up/down to reorder inside a set, or hold a dragged track over the <code>Playlists</code> tab (250ms spring-load) to drop it onto another color-coded playlist card or <code>+ Drop here to create a new playlist</code>.</li>
-          <li><strong>Panel-Aware Focus (<kbd>Tab</kbd> / <kbd>F6</kbd>):</strong> Click inside Set Builder or press <kbd>Tab</kbd>/<kbd>F6</kbd> so <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Enter</kbd>, <kbd>Space</kbd>, <kbd>Del</kbd>, and <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> navigate, audition, remove, and reorder inside your playlist without touching the Library selection.</li>
+          <li><strong>Drag &amp; Drop Everywhere:</strong> Drag tracks from Library, Sonic Map, Re-genre Lab, or AI Detector straight into your active playlist, drag tracks or whole playlist boxes up/down to reorder, or hold a dragged track over the <code>Playlists</code> tab (250ms spring-load) to drop it onto another color-coded playlist card or <code>+ Drop here to create a new playlist</code>.</li>
+          <li><strong>Panel-Aware Focus, Instant Send (<kbd>Ctrl+1..0</kbd>) &amp; Playlist Undo:</strong> Click inside Set Builder or press <kbd>Tab</kbd>/<kbd>F6</kbd> (or mouse Back/Forward buttons between Tracks &amp; Playlists), press <kbd>Alt+1..0</kbd> to highlight a target playlist for <kbd>P</kbd>, press <kbd>Ctrl+1..0</kbd> to instant-send tracks to playlists #1-10, toggle multi-checkbox export, and rely on 50-step Undo/Redo to recover accidental playlist clears or deletes.</li>
           <li><strong>Harmonic Crate Prep &amp; Colors:</strong> Sort playlists by <strong>BPM ↑</strong>, Camelot <strong>Key</strong>, or greedy <strong>Smart Flow</strong> (with live BPM-jump &amp; Key-clash cues), right-click tracks for <em>Copy to Playlist</em>, <em>Move to Playlist</em>, <em>Show on Sound Map</em>, or <em>Edit Audio Tags</em>, right-click playlist cards for preset swatches &amp; RGB color pickers, and export numbered tracks + <code>.m3u8</code> into <code>&lt;Output&gt;\SETS\</code> or USB.</li>
         </ul>
 
@@ -817,7 +817,7 @@
         <span class="chapter-tag">Chapter 6</span>
         <h2>Interactive Sonic Map: Audio DNA Galaxy &amp; Sound Axes</h2>
         <p>
-          Open the pastel-yellow <strong>Planet tab</strong> (<kbd>3</kbd>) and click <strong>Build Sonic Map</strong> to analyze your library offline in pure Rust. MuzJetter computes Elemental Audio DNA (Sub-Bass, Bass Body, Kick Punch, Energy, Air &amp; Shimmer, Organic vs. Electronic, Major/Minor brightness, onset BPM, and Camelot harmonic key) fused optionally with Discogs-EffNet400 subcultures.
+          Open the pastel-yellow <strong>Planet tab</strong> (<kbd>3</kbd>) and click <strong>Build Sonic Map</strong> to analyze your library offline in pure Rust. PREP computes Elemental Audio DNA (Sub-Bass, Bass Body, Kick Punch, Energy, Air &amp; Shimmer, Organic vs. Electronic, Major/Minor brightness, onset BPM, and Camelot harmonic key) fused optionally with Discogs-EffNet400 subcultures.
         </p>
         <ul>
           <li><strong>Two Interactive Lenses:</strong> Explore <strong>Sonic Galaxy</strong> (2D similarity clusters with floating genre territory labels) or <strong>Sound Axes</strong> (plot any two audio traits along X and Y).</li>
@@ -837,7 +837,7 @@
         <span class="chapter-tag">Chapter 7</span>
         <h2>Re-genre Lab: Offline ONNX Classifier, Quick-Assign &amp; All Library Tracks</h2>
         <p>
-          Promo pools frequently tag tracks generically as "Electronic" or "Dance". <strong>Re-genre Lab</strong> (purple cycling-arrows tab, <kbd>5</kbd>) listens to your actual audio locally in pure Rust using MTG Essentia's <strong>Discogs-EffNet400</strong> ONNX model (~18 MB one-time download into <code>%APPDATA%\MuzJetter\config\models\</code>).
+          Promo pools frequently tag tracks generically as "Electronic" or "Dance". <strong>Re-genre Lab</strong> (purple cycling-arrows tab, <kbd>5</kbd>) listens to your actual audio locally in pure Rust using MTG Essentia's <strong>Discogs-EffNet400</strong> ONNX model (~18 MB one-time download into <code>%APPDATA%\PREP\config\models\</code>).
         </p>
         <ol>
           <li>Click <strong>Download Discogs-EffNet Model (~18 MB)</strong> once. Zero audio ever leaves your PC.</li>
@@ -849,7 +849,7 @@
         </ol>
 
         <figure class="screenshot">
-          <img src="screenshot-regene.jpg" alt="MuzJetter Re-genre Lab showing confidence bars and Approve/Override workflow" />
+          <img src="screenshot-regene.jpg" alt="PREP Re-genre Lab showing confidence bars and Approve/Override workflow" />
           <figcaption>Re-genre Lab comparing existing file genres against local Discogs-EffNet400 audio predictions.</figcaption>
         </figure>
 
@@ -873,7 +873,7 @@
         </ul>
 
         <figure class="screenshot">
-          <img src="screenshot-ai-detector.jpg" alt="MuzJetter AI-Generated Music Detector verdict list and spectral evidence" />
+          <img src="screenshot-ai-detector.jpg" alt="PREP AI-Generated Music Detector verdict list and spectral evidence" />
           <figcaption>AI Detector displaying verdict probabilities, vocoder frequency peaks, Set Builder integration, and inline playback review.</figcaption>
         </figure>
       </section>
@@ -897,7 +897,7 @@
           <li><strong>Colored Vector Icon Tabs (<kbd>1</kbd>-<kbd>6</kbd>) &amp; Vector Button Icons:</strong> Crisp custom vector painters across main tabs, transport controls, folder actions, and Set Builder buttons eliminate square/tofu glyphs and keep all tooltips descriptive.</li>
           <li><strong>High-Contrast Playhead &amp; Left-Sidebar Settings:</strong> Transport &amp; inline scrubbers render with clear contrast, context menus stay clean and neutral, and Settings organizes categories into a left vertical sidebar rail with live search across every setting.</li>
           <li><strong>8 Themes + Custom Button Accent Color:</strong> Choose <code>Studio Midnight</code>, <code>Ableton Slate</code>, <code>Daytime Studio</code>, <code>Warm Paper</code>, <code>Catppuccin Mocha</code>, <code>Nord Booth</code>, <code>Tokyo Night</code>, or <code>Booth Night</code>, customize default button/border accent color (maintained at accessible WCAG contrast), resize global list text, and toggle Settings back to your previous tab by clicking the gear icon again.</li>
-          <li><strong>Compact Top Folder Pickers &amp; Multi-Library Profiles:</strong> Watch and Output folder pickers sit compactly beside their <code>Browse…</code> and Explorer controls with <strong>Active Library</strong> aligned beneath Output Folder, isolating Organizer and DJ Tag-Only SQLite databases under <code>%APPDATA%\MuzJetter\config\libraries\</code>.</li>
+          <li><strong>Compact Top Folder Pickers, Master Volume Knob &amp; Multi-Library Profiles:</strong> Watch and Output folder pickers sit compactly beside their <code>Browse…</code> and Explorer controls with <strong>Active Library</strong> aligned beneath Output Folder, a top-right Master Volume rotary knob (<kbd>Ctrl</kbd>+Wheel), inline top-bar background task progress, and isolated Organizer / DJ Tag-Only SQLite databases under <code>%APPDATA%\PREP\config\libraries\</code> (auto-migrating prior <code>MuzJetter</code> profiles cleanly on first launch).</li>
           <li><strong>Live Guided Tours &amp; Context Help (<kbd>F1</kbd>):</strong> Launch either interactive 60-second spotlight tour or search topics anytime in Context Help (<kbd>F1</kbd>).</li>
         </ul>
 
@@ -934,6 +934,8 @@
             <tr><td><kbd>1</kbd> .. <kbd>6</kbd></td><td>Switch main tabs: Dashboard (1), Library (2), Sonic Map (3), ZIP Cleanup (4), Re-genre Lab (5), AI Detector (6)</td></tr>
             <tr><td><kbd>Tab</kbd> / <kbd>F6</kbd></td><td>Toggle keyboard navigation focus between the active main list and the Set Builder panel</td></tr>
             <tr><td><kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd></td><td>Reorder the focused track up/down inside the Set Builder playlist</td></tr>
+            <tr><td><kbd>Alt</kbd>+<kbd>1..0</kbd> / <kbd>Ctrl</kbd>+<kbd>1..0</kbd></td><td>Select playlist #1..10 for <kbd>P</kbd> / Instant-send playing or selected track(s) to playlist #1..10</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+Wheel / Mouse Back &amp; Forward</td><td>Scrub hovered playbar or dial Master Volume knob / Switch Set Builder Tracks &lt;-&gt; Playlists</td></tr>
             <tr><td><kbd>F1</kbd></td><td>Toggle Context-Aware Help Drawer (with current-screen guide, topic search &amp; PDF manual)</td></tr>
             <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td>Undo / Redo recent file, tag, folder-merge, Re-genre, AI, or Recycle Bin actions (up to 50 steps)</td></tr>
             <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> or <kbd>W</kbd> / <kbd>S</kbd></td><td>Move row focus (+ <kbd>Shift</kbd> extends multi-row highlight)</td></tr>
@@ -958,7 +960,7 @@
           <li><strong>Why don't my edited genre/BPM/Key tags appear immediately inside Rekordbox or Serato?</strong><br />Rekordbox, Serato, and Traktor cache tags in their own databases. Select the tracks in Rekordbox and click <em>Reload Tags</em> (or in Serato click <em>Files -&gt; Rescan ID3 Tags</em>) to pull the updated metadata from disk.</li>
           <li><strong>Why didn't newly added loose MP3s move when I clicked Scan Now?</strong><br />Check that you are in <strong>🎵 Sort Downloads</strong> mode (not <em>Packs &amp; Apps</em>, which ignores loose audio, and not <em>DJ Tag-Only</em>, which never moves files), and ensure the Watch Folder doesn't match files already recorded in the persistent scan ledger (resettable per watch folder in Settings).</li>
           <li><strong>Where did a corrupt or partial ZIP file go?</strong><br />Any readable tracks inside were salvaged and sorted first; the broken archive was moved safely to <code>&lt;Output&gt;\ERRORED\</code> so the rest of your downloads queue keeps moving.</li>
-          <li><strong>Do I need Python or internet to use MuzJetter?</strong><br />No Python or runtime dependencies are needed. Internet is only used once if you choose to download the optional ONNX models for Re-genre Lab (~18 MB) or AI Detector (~15 KB); after that, everything runs 100% offline.</li>
+          <li><strong>Do I need Python or internet to use PREP?</strong><br />No Python or runtime dependencies are needed. Internet is only used once if you choose to download the optional ONNX models for Re-genre Lab (~18 MB) or AI Detector (~15 KB); after that, everything runs 100% offline.</li>
         </ul>
       </section>
     </main>

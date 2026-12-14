@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/logo.png" alt="MuzJetter Logo" width="480" />
+  <img src="docs/prep-logo-white.png" alt="PREP Logo" width="480" />
 </p>
 
-# MuzJetter
+# PREP (formerly MuzJetter)
 
 Native pure-Rust Windows desktop app for DJs and music producers: organize incoming **MP3, WAV, FLAC, AIFF, and M4A** downloads, edit ID3/audio tags safely **in place** inside existing Rekordbox / Serato / Traktor / Engine DJ / VirtualDJ libraries, fix genres locally via ONNX audio AI, detect AI-generated tracks, and export numbered DJ sets.
 
@@ -16,60 +16,60 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 
 ## Website, Download & User Manual
 
-- **Project Website:** https://mlabsnz2022.github.io/muzjetter/
-- **Online User Manual:** [docs/manual.html](docs/manual.html) ([Read Online](https://mlabsnz2022.github.io/muzjetter/manual.html))
-- **Downloadable PDF Manual:** [docs/MuzJetter-User-Manual.pdf](docs/MuzJetter-User-Manual.pdf) ([Direct PDF Download](https://mlabsnz2022.github.io/muzjetter/MuzJetter-User-Manual.pdf))
-- **Direct App Download:** Grab the standalone Windows x64 executable (`muzjetter.exe`) or ZIP bundle (which includes the PDF manual) from the [Releases page](https://github.com/mlabsnz2022/muzjetter/releases/latest). Single binary, zero Python or external runtime dependencies required.
+- **Project Website:** https://mlabsnz2022.github.io/prep/
+- **Online User Manual:** [docs/manual.html](docs/manual.html) ([Read Online](https://mlabsnz2022.github.io/prep/manual.html))
+- **Downloadable PDF Manual:** [docs/PREP-User-Manual.pdf](docs/PREP-User-Manual.pdf) ([Direct PDF Download](https://mlabsnz2022.github.io/prep/PREP-User-Manual.pdf))
+- **Direct App Download:** Grab the standalone Windows x64 executable (`prep.exe`) or ZIP bundle (which includes the PDF manual) from the [Releases page](https://github.com/mlabsnz2022/prep/releases/latest). Single binary, zero Python or external runtime dependencies required.
 
 ## Screenshots
 
 ### DJ Tag-Only Mode (`Files Never Moved` & `Untagged` Triage)
-![MuzJetter DJ Tag-Only Mode](docs/screenshot-dj-tag-only.jpg)
+![PREP DJ Tag-Only Mode](docs/screenshot-dj-tag-only.jpg)
 
 ### Dashboard (`MUSIC\` Genres, Separated Output Buckets & Activity Log)
-![MuzJetter Dashboard](docs/screenshot-dashboard.jpg)
+![PREP Dashboard](docs/screenshot-dashboard.jpg)
 
 ### Editable Genre Families & Duplicate Folder Merge
-![MuzJetter Genre Families](docs/screenshot-genre-families.jpg)
+![PREP Genre Families](docs/screenshot-genre-families.jpg)
 
 ### ZIP Cleanup & CRC32 Verification Queue
-![MuzJetter ZIP Cleanup](docs/screenshot.jpg)
+![PREP ZIP Cleanup](docs/screenshot.jpg)
 
 ### DUPES & UNKNOWN Triage (`LIBRARY`)
-![MuzJetter Dupes and Unknown](docs/screenshot-dupes-unknown.jpg)
+![PREP Dupes and Unknown](docs/screenshot-dupes-unknown.jpg)
 
 ### Library View (`LIBRARY`, Inline Player, Genre Pills & DB Rescan)
-![MuzJetter Library](docs/screenshot-library.jpg)
+![PREP Library](docs/screenshot-library.jpg)
 
 ### Multi-Field In-Place Tag Editor (`E`)
-![MuzJetter Edit Audio Tags Modal](docs/screenshot-edit-tags.jpg)
+![PREP Edit Audio Tags Modal](docs/screenshot-edit-tags.jpg)
 
 ### Pro DJ Set / Playlist Builder (`Tab`/`F6` Focus, Colors & Smart Flow)
-![MuzJetter Set Builder](docs/screenshot-set-builder.jpg)
+![PREP Set Builder](docs/screenshot-set-builder.jpg)
 
 ### Interactive Sonic Map (Galaxy, Sound Axes & Playlist `#1..#N` Overlay)
-![MuzJetter Sonic Map](docs/screenshot-sonic-map.jpg)
+![PREP Sonic Map](docs/screenshot-sonic-map.jpg)
 
 ### Phase 2: Re-genre Lab (Local ONNX AI Genre Analysis)
-![MuzJetter Re-genre Lab](docs/screenshot-regene.jpg)
+![PREP Re-genre Lab](docs/screenshot-regene.jpg)
 
 ### Re-genre Quick-Assign Pills, `All Library Tracks` & Metadata Columns/Sort
-![MuzJetter Re-genre Power Tools](docs/screenshot-regene-power.jpg)
+![PREP Re-genre Power Tools](docs/screenshot-regene-power.jpg)
 
 ### 50-Step Undo / Redo & Jumpable Action History (`Ctrl+Z` / `Ctrl+Y`)
-![MuzJetter Undo Redo History](docs/screenshot-undo-history.jpg)
+![PREP Undo Redo History](docs/screenshot-undo-history.jpg)
 
 ### AI-Generated Music Detector (Local ONNX Fakeprint Analysis)
-![MuzJetter AI Detector](docs/screenshot-ai-detector.jpg)
+![PREP AI Detector](docs/screenshot-ai-detector.jpg)
 
 ### Colored Vector Icon Tabs, High-Contrast Playhead & 8 Color Themes
-![MuzJetter Themes and Vector Icons](docs/screenshot-themes-icons.jpg)
+![PREP Themes and Vector Icons](docs/screenshot-themes-icons.jpg)
 
 ### Left-Sidebar Searchable Settings & Multi-Library Profiles
-![MuzJetter Settings](docs/screenshot-settings.jpg)
+![PREP Settings](docs/screenshot-settings.jpg)
 
 ### Live Interactive Spotlight Tours & Context Help (`F1`)
-![MuzJetter Guided Tour and Help](docs/screenshot-guided-tour.jpg)
+![PREP Guided Tour and Help](docs/screenshot-guided-tour.jpg)
 
 ## Key Features
 
@@ -83,7 +83,7 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
   - Pure-Rust **Elemental Audio DNA** (Sub-Bass, Bass Body, Kick Punch, Energy, Air & Shimmer, Organic vs. Electronic, Major/Minor brightness, onset BPM, Camelot Key) fused optionally with Discogs-EffNet400 subcultures.
   - Switch between **Sonic Galaxy** and **Sound Axes** lenses, color by `Sonic Energy`, `Genre`, `BPM Heatmap`, or `Key Match`, enable **Hover Audition**, inspect **Top 10 Sonic Neighbors**, narrow by **BPM Lock** / **Harmonic Key Match**, overlay your **Active Playlist `#1..#N` Journey**, **Shift+Drag Lasso** to Set Builder, or use full DJ right-click actions.
 - **50-Step Undo, Redo & Action History (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`):**
-  - Top-bar Undo, Redo, and jumpable `History` popover across both Organizer and DJ Tag-Only modes.
+  - Top-bar Undo, Redo, and jumpable `History` popover across Organizer, DJ Tag-Only, and **Set Builder Playlists** (including instant playlist recovery after an accidental `Clear` or deletion).
   - Reverses and re-applies genre reclassifications, duplicate folder merges, Quick-Assign moves, multi-field tag edits, Re-genre decisions & applies, AI Detector ignores/quarantine moves, and Windows Recycle Bin soft deletes (with direct NTFS `$Recycle.Bin` fallback).
 - **Multi-Field In-Place Tag Editor (`E`) & Quick Genre Tagging (`G`):**
   - Edit **Genre, Artist, Title, Album, BPM, Key (`InitialKey`), and Comment** on single tracks or in smart Bulk Edit mode (tick only the fields you want to overwrite/clear).
@@ -94,13 +94,13 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 - **Smart ZIP Verification & Broken ZIP Salvage (`ERRORED\`):**
   - Inspects archives for Music Tracks, Sample Packs (`SAMPLEPACKS\`), Apps/VSTs (`APPS\`), or Ambiguous archives.
   - CRC32-verifies extracted tracks, sanitizes Windows-invalid characters such as `?` (common in Beatport downloads), salvages all readable tracks from damaged/partial ZIPs without stalling other files, and quarantines problematic archives into `<Output>\ERRORED\`.
-- **Duplicate Protection & Persistent Scan Ledger:**
-  - Routes identical tracks to `<Output>\DUPES\` using **Size + BLAKE3** (or optional **Strict Size-Only**).
+- **Smart Duplicate Filtering & Persistent Scan Ledger:**
+  - Routes identical tracks to `<Output>\DUPES\` using **Size + BLAKE3** or deep **110-D `afp3` Audio Fingerprinting** with strict track/mix/title guards (isolating heuristic matches into `Review Possible`).
   - Tracks processed source files & ZIP entries per watch folder in SQLite, holds active browser downloads (`.crdownload`, `.part`, Windows file locks) until settled, and includes Copy Mode, Dry Run, Undo Last Batch, and **Clear Log**.
 - **Crate Prep `LIBRARY`, Resilient Audio Player & Pro DJ Set Builder:**
   - Sortable, right-click customizable columns (`Genre`, `BPM`, `Key`, `Duration`, `Format`, `Album`, `Comment`, `Folder`, `Source`, `Size`, `Date Added`, `Status`, `Actions`), multi-select colored genre pills (`Solo` / `Exclude` / `Pin`), and prominent `F3` search across tags, comments, keys, and folder paths.
-  - Glitch-free `DeclickSource` scrubbing with a **high-contrast playhead scrubber**, seamless silent virtual-clock recovery when an outboard DAC/audio device disconnects temporarily, **panel-aware keyboard focus** (`Tab` / `F6` switches `Up`/`Down`/`Enter`/`Space`/`Delete` cleanly between main views and Set Builder), configurable needle-drop, continuous autoplay, and **Auto-play Next on Delete**.
-  - **Pro DJ Set Builder** (drag tracks straight from Library, Sonic Map, Re-genre Lab, or AI Detector, drag-to-reorder inside sets, spring-loaded `Playlists` hover drops, custom playlist colors via swatches/RGB picker, `Copy`/`Move` between playlists, `Show on Sound Map`, Camelot `Key` & `Smart Flow` sorting, instant `Enter` rename, and numbered `.m3u8` export into `<Output>\SETS\` or USB).
+  - Glitch-free `DeclickSource` scrubbing with a **high-contrast playhead scrubber**, **Master Volume rotary knob** (`Ctrl+Wheel` to adjust or scrub playbars, mouse Back/Forward to switch Set Builder `Tracks`/`Playlists`), seamless silent virtual-clock recovery when an outboard DAC disconnects temporarily, **panel-aware keyboard focus** (`Tab` / `F6`), configurable needle-drop, continuous autoplay, and **Auto-play Next on Delete**.
+  - **Pro DJ Set Builder** (drag tracks straight from Library, Sonic Map, Re-genre Lab, or AI Detector, drag-to-reorder tracks or whole playlist boxes, click-to-select box for `P` / multi-checkbox export, `Ctrl+1..0` instant send & `Alt+1..0` playlist select, spring-loaded `Playlists` hover drops, custom playlist colors via swatches/RGB picker, `Copy`/`Move` between playlists, `Show on Sound Map`, Camelot `Key` & `Smart Flow` sorting, instant `Enter` rename, and numbered `.m3u8` export into `<Output>\SETS\` or USB).
 - **Parallel Offline ONNX Re-genre Lab & AI-Generated Music Detector (Full Column Parity):**
   - **Multi-Core Simultaneous Analysis (~33 MB ThinLTO Binary):** Re-genre Lab and AI Detector run multi-threaded workers with cached DSP/sinc kernels, cached ONNX models, batched EffNet inference, and WAL SQLite writes—and both can execute simultaneously with independent per-task `Cancel` buttons.
   - **Re-genre Lab (Key `5`):** Discogs-EffNet400 (~18 MB download) with live streaming proposals, **`All Library Tracks` toggle + Genre filter dropdown**, customizable **Quick-Assign Genre Pill Bar**, right-click **`Use Last Approved`**, full **13-category Metadata Columns & Sorting** (`Sort` / `Columns` menus), `Y`/`K`/`O`/`G` auto-advance, and live **Apply Approved Changes** progress bar.
@@ -111,12 +111,12 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 ## Workspace Layout
 
 ```text
-MuzJetter/
+PREP/
 ├── Cargo.toml
 ├── crates/
-│   ├── muz-core/   # Headless engine: scanning, metadata/tag IO, genre rules, dedupe, ZIP salvage/verification, ONNX Re-genre & AI Detection, SQLite catalog, watcher
+│   ├── muz-core/   # Headless engine: scanning, metadata/tag IO, genre rules, dedupe/afp3, ZIP salvage/verification, ONNX Re-genre & AI Detection, SQLite catalog, watcher
 │   └── muz-gui/    # Pure-Rust native Windows GUI (eframe/egui) + Live Spotlight Tours & Context Help
-├── docs/           # GitHub Pages site, manual.html, MuzJetter-User-Manual.pdf, and screenshots
+├── docs/           # GitHub Pages site, manual.html, PREP-User-Manual.pdf, and screenshots
 └── scripts/        # build-manual-pdf.ps1 (HTML -> PDF manual generator)
 ```
 
@@ -132,7 +132,7 @@ cargo test --workspace
 cargo build --release
 
 # Launch GUI
-.\target\release\muzjetter.exe
+.\target\release\prep.exe
 
 # Optional: rebuild PDF manual from docs/manual.html (requires Chrome or Edge)
 powershell -ExecutionPolicy Bypass -File scripts\build-manual-pdf.ps1
@@ -140,11 +140,11 @@ powershell -ExecutionPolicy Bypass -File scripts\build-manual-pdf.ps1
 
 ## License
 
-MuzJetter is free and open-source software licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE) for the full license text.
+PREP is free and open-source software licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE) for the full license text.
 
 ### Optional Third-Party ONNX Models
 
-Neither ONNX model is bundled in this repository or in `muzjetter.exe`. Both are optional features downloaded on demand at runtime from their upstream sources:
+Neither ONNX model is bundled in this repository or in `prep.exe`. Both are optional features downloaded on demand at runtime from their upstream sources:
 
 - **Re-genre Lab (`discogs-effnet-bsdynamic-1.onnx` & taxonomy JSON):** Pretrained [Essentia Discogs-EffNet](https://essentia.upf.edu/models.html) weights published by MTG-UPF under **CC BY-NC-SA 4.0** (non-commercial model weights).
 - **AI-Generated Music Detector (`ai_music_detector.onnx`):** Published by [lofcz/ai-music-detector](https://github.com/lofcz/ai-music-detector) under the **MIT License**.

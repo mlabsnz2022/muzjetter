@@ -538,7 +538,7 @@ impl DedupeMode {
     }
 }
 
-/// Persistent user configuration stored in `%APPDATA%\MuzJetter\config\config.toml`.
+/// Persistent user configuration stored in `%APPDATA%\PREP\config\config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -774,15 +774,22 @@ pub fn default_genre_aliases() -> BTreeMap<String, String> {
 }
 
 impl AppConfig {
-    /// Returns the base data directory for MuzJetter (`%APPDATA%\MuzJetter\config` on Windows),
-    /// migrating existing state from legacy `MuzJetter2` once if the new directory is empty.
+    /// Returns the base data directory for PREP (`%APPDATA%\PREP\config` on Windows),
+    /// migrating existing state from legacy `MuzJetter` or `MuzJetter2` once if empty.
     pub fn data_dir() -> PathBuf {
         static MIGRATE_ONCE: Once = Once::new();
-        if let Some(proj) = ProjectDirs::from("", "", "MuzJetter") {
+        if let Some(proj) = ProjectDirs::from("", "", "PREP") {
             let new_dir = proj.config_dir().to_path_buf();
             MIGRATE_ONCE.call_once(|| {
-                if let Some(legacy_proj) = ProjectDirs::from("", "", "MuzJetter2") {
-                    let _ = migrate_dir_if_empty(legacy_proj.config_dir(), &new_dir);
+                let mut migrated = false;
+                if let Some(prev_proj) = ProjectDirs::from("", "", "MuzJetter") {
+                    migrated =
+                        migrate_dir_if_empty(prev_proj.config_dir(), &new_dir).unwrap_or(false);
+                }
+                if !migrated {
+                    if let Some(legacy_proj) = ProjectDirs::from("", "", "MuzJetter2") {
+                        let _ = migrate_dir_if_empty(legacy_proj.config_dir(), &new_dir);
+                    }
                 }
             });
             new_dir
@@ -1228,7 +1235,7 @@ impl AppConfig {
         Ok(cfg)
     }
 
-    /// Saves config to `%APPDATA%\MuzJetter\config\config.toml`.
+    /// Saves config to `%APPDATA%\PREP\config\config.toml`.
     pub fn save(&self) -> Result<()> {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
@@ -1355,6 +1362,26 @@ mod tests {
             "dry_run = false\n"
         );
         assert!(!new_dir.join("catalog.db").exists());
+    }
+
+    #[test]
+    fn migrate_dir_prefers_muzjetter_over_muzjetter2_into_prep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = tmp.path().join("MuzJetter").join("config");
+        let older = tmp.path().join("MuzJetter2").join("config");
+        let prep_dir = tmp.path().join("PREP").join("config");
+
+        fs::create_dir_all(&prev).unwrap();
+        fs::create_dir_all(&older).unwrap();
+        fs::write(prev.join("catalog.db"), b"latest-muzjetter-db").unwrap();
+        fs::write(older.join("catalog.db"), b"old-muzjetter2-db").unwrap();
+
+        assert!(migrate_dir_if_empty(&prev, &prep_dir).unwrap());
+        assert!(!migrate_dir_if_empty(&older, &prep_dir).unwrap());
+        assert_eq!(
+            fs::read(prep_dir.join("catalog.db")).unwrap(),
+            b"latest-muzjetter-db"
+        );
     }
 
     #[test]
