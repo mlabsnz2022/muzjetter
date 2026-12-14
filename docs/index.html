@@ -15,7 +15,7 @@
   <meta name="twitter:title" content="PREP: DJ Music Download Organizer, Genre Fixer &amp; AI Track Detector" />
   <meta name="twitter:description" content="Free, pure-Rust Windows desktop app for working DJs &amp; producers: auto-watch downloads, CRC32-verified ZIP extraction, BLAKE3 &amp; audio-fingerprint deduplication, Set Builder, local ONNX Re-genre Lab &amp; AI-Generated Music Detector." />
   <meta name="twitter:image" content="https://mlabsnz2022.github.io/prep/screenshot-dashboard.jpg" />
-  <link rel="icon" type="image/png" href="prep-logo-white.png" />
+  <link rel="icon" type="image/png" href="prep-app-icon.png" />
   <style>
     :root {
       --bg-primary: #11141b;
@@ -527,7 +527,7 @@
       <div class="nav-cta">
         <a class="btn btn-ghost btn-sm" href="PREP-User-Manual.pdf" download>📄 PDF Manual</a>
         <a class="btn btn-ghost btn-sm" href="https://github.com/mlabsnz2022/prep" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v2.0.0</span></a>
+        <a class="btn btn-primary btn-sm" href="#download">⬇ Download <span data-latest-tag>v2.0.1</span></a>
       </div>
     </nav>
   </div>
@@ -536,17 +536,20 @@
     <!-- Hero -->
     <section class="hero">
       <img class="hero-logo" src="prep-logo-white.png" alt="PREP Logo" />
-      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v2.0.0</span></span>
+      <span class="pill emerald">Pure-Rust Windows Desktop App • Latest: <span data-latest-tag>v2.0.1</span></span>
       <h1>From chaotic <span class="accent">Downloads folder</span> to crate-ready DJ library - automatically.</h1>
       <p class="hero-sub">
         Single standalone Windows <code>.exe</code> built in pure Rust for working DJs &amp; producers. Organize chaotic <strong>MP3, WAV, FLAC, AIFF &amp; M4A</strong> downloads into clean <code>MUSIC\</code> genre crates, explore tracks visually in the <strong>Sonic Map</strong> with live playlist journey overlays, refine genres with multi-core <strong>Re-genre Lab</strong> &amp; 50-step <strong>Undo/Redo</strong>, build color-coded DJ crates with <code>Ctrl+1..0</code> hotkeys, or edit ID3/audio tags safely <strong>in place</strong> without moving a single file.
       </p>
       <div class="hero-actions">
-        <a class="btn btn-primary" id="hero-exe-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/prep.exe">
-          ⬇ Download Windows .exe (<span data-latest-tag>v2.0.0</span>)
+        <a class="btn btn-primary" id="hero-setup-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64-setup.exe">
+          ⬇ Download Installer (<span data-latest-tag>v2.0.1</span>)
         </a>
-        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/PREP-v2.0.0-windows-x64.zip">
-          📦 Download ZIP Bundle
+        <a class="btn btn-ghost" id="hero-exe-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/prep.exe">
+          ⚡ Standalone .exe
+        </a>
+        <a class="btn btn-emerald" id="hero-zip-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64.zip">
+          📦 Portable ZIP
         </a>
         <a class="btn btn-ghost" href="manual.html">
           📖 Online Manual
@@ -910,7 +913,7 @@
             No Python, no subscriptions, no cloud uploads. Your music stays on your machine.
           </p>
           <p>
-            <strong>Grab PREP <span data-latest-tag>v2.0.0</span> free!</strong> Feedback &amp; feature ideas welcome!
+            <strong>Grab PREP <span data-latest-tag>v2.0.1</span> free!</strong> Feedback &amp; feature ideas welcome!
           </p>
           <p class="warn-note" style="font-size:0.86rem; color: var(--amber);">
             ⚠ Use <strong>DJ Tag-Only Mode</strong> to edit existing Rekordbox/Serato/Traktor libraries safely without moving files, or <strong>Sort Downloads</strong> for incoming downloads.
@@ -926,18 +929,21 @@
 
         <div class="release-card">
           <div class="release-header">
-            <span class="release-ver" id="release-title">PREP v2.0.0</span>
+            <span class="release-ver" id="release-title">PREP v2.0.1</span>
             <span class="pill emerald" id="release-status">Latest Release</span>
           </div>
           <div class="release-meta" id="release-meta">
-            Windows 10/11 (x64) • Standalone binary + PDF User Manual
+            Windows 10/11 (x64) • Choose Windows Installer or Standalone Portable Binary
           </div>
           <div class="release-links">
-            <a class="btn btn-primary" id="dl-exe-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/prep.exe">
-              ⬇ Download prep.exe
+            <a class="btn btn-primary" id="dl-setup-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64-setup.exe">
+              ⬇ Download Windows Installer (setup.exe)
             </a>
-            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/PREP-v2.0.0-windows-x64.zip">
-              📦 Download Windows ZIP Bundle
+            <a class="btn btn-ghost" id="dl-exe-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/prep.exe">
+              ⚡ Download Standalone prep.exe
+            </a>
+            <a class="btn btn-ghost" id="dl-zip-btn" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/PREP-v2.0.1-windows-x64.zip">
+              📦 Download Portable ZIP Bundle
             </a>
             <a class="btn btn-emerald" href="PREP-User-Manual.pdf" download>
               📄 Download PDF User Manual
@@ -945,8 +951,8 @@
           </div>
           <div class="release-sublinks">
             <a href="manual.html">Online User Manual</a>
-            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.0/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
-            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/prep/releases/tag/v2.0.0" target="_blank" rel="noopener">Release Notes</a>
+            <a id="dl-sha-link" href="https://github.com/mlabsnz2022/prep/releases/download/v2.0.1/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256 Checksums</a>
+            <a id="dl-notes-link" href="https://github.com/mlabsnz2022/prep/releases/tag/v2.0.1" target="_blank" rel="noopener">Release Notes</a>
             <a href="https://github.com/mlabsnz2022/prep/releases" target="_blank" rel="noopener">All Versions</a>
           </div>
         </div>
@@ -1003,16 +1009,28 @@
           document.getElementById("dl-notes-link").href = rel.html_url || ("https://github.com/mlabsnz2022/prep/releases/tag/" + tag);
 
           const assets = Array.isArray(rel.assets) ? rel.assets : [];
-          const exeAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith(".exe"); });
+          const setupAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith("-setup.exe"); });
+          const exeAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith(".exe") && !a.name.toLowerCase().endsWith("-setup.exe"); });
           const zipAsset = assets.find(function (a) { return a.name && a.name.toLowerCase().endsWith(".zip"); });
           const shaAsset = assets.find(function (a) { return a.name && a.name.toUpperCase().includes("SHA256"); });
 
+          if (setupAsset) {
+            document.getElementById("hero-setup-link").href = setupAsset.browser_download_url;
+            const mb = (setupAsset.size / (1024 * 1024)).toFixed(1);
+            const btn = document.getElementById("dl-setup-btn");
+            btn.href = setupAsset.browser_download_url;
+            btn.textContent = "⬇ Download Windows Installer (" + mb + " MB)";
+          } else if (exeAsset) {
+            // Fallback for older releases built before the setup installer asset existed.
+            document.getElementById("hero-setup-link").href = exeAsset.browser_download_url;
+            document.getElementById("dl-setup-btn").style.display = "none";
+          }
           if (exeAsset) {
             document.getElementById("hero-exe-link").href = exeAsset.browser_download_url;
             const mb = (exeAsset.size / (1024 * 1024)).toFixed(1);
             const btn = document.getElementById("dl-exe-btn");
             btn.href = exeAsset.browser_download_url;
-            btn.textContent = "⬇ Download " + exeAsset.name + " (" + mb + " MB)";
+            btn.textContent = "⚡ Download Standalone " + exeAsset.name + " (" + mb + " MB)";
           }
           if (zipAsset) {
             document.getElementById("hero-zip-link").href = zipAsset.browser_download_url;
@@ -1026,11 +1044,11 @@
           }
           if (rel.published_at) {
             const dt = new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-            document.getElementById("release-meta").textContent = "Windows 10/11 (x64) • Published " + dt + " • Standalone .exe & ZIP";
+            document.getElementById("release-meta").textContent = "Windows 10/11 (x64) • Published " + dt + " • Installer, Standalone .exe & ZIP";
           }
         })
         .catch(function () {
-          // Static v2.0.0 links remain active offline or on API rate limit.
+          // Static v2.0.1 links remain active offline or on API rate limit.
         });
     })();
   </script>

@@ -304,7 +304,7 @@ where
 
     if !can_self_update_in_dir(exe_dir) {
         return Err(anyhow!(
-            "Cannot write to {} (folder may be read-only or protected). Download the update manually from GitHub Releases.",
+            "Cannot write to {} (folder may require administrator permissions, e.g. Program Files). Download the latest installer or standalone prep.exe from GitHub Releases.",
             exe_dir.display()
         ));
     }

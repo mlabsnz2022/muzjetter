@@ -29,20 +29,50 @@ jobs:
       - name: Build release executable
         run: cargo build --release
 
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
       - name: Package release assets
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
             $env:GITHUB_REF_NAME
           } else {
-            "v2.0.0"
+            "v2.0.1"
           }
+          $appVer = $tag.TrimStart('v', 'V') -replace '[^0-9.].*$', ''
+          if ([string]::IsNullOrWhiteSpace($appVer)) { $appVer = "2.0.1" }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target\release\prep.exe" "dist\prep.exe" -Force
           if (Test-Path "docs\PREP-User-Manual.pdf") {
             Copy-Item "docs\PREP-User-Manual.pdf" "dist\PREP-User-Manual.pdf" -Force
+          }
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup 6 ISCC.exe not found"
+          }
+
+          $setupName = "PREP-$tag-windows-x64-setup.exe"
+          & $iscc `
+            "/DAppVersion=$appVer" `
+            "/DReleaseTag=$tag" `
+            "/DRepoRoot=$PWD" `
+            "/DSourceExe=$PWD\dist\prep.exe" `
+            "/DOutputDirPath=$PWD\dist" `
+            "scripts\prep-setup.iss"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\$setupName")) {
+            throw "Failed to build Windows installer dist\$setupName"
           }
 
           $zipName = "PREP-$tag-windows-x64.zip"
@@ -53,9 +83,11 @@ jobs:
           Compress-Archive -Path $zipInputs -DestinationPath "dist\$zipName" -Force
 
           $exeHash = (Get-FileHash "dist\prep.exe" -Algorithm SHA256).Hash.ToLower()
+          $setupHash = (Get-FileHash "dist\$setupName" -Algorithm SHA256).Hash.ToLower()
           $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLower()
           $sumLines = @(
             "$exeHash  prep.exe"
+            "$setupHash  $setupName"
             "$zipHash  $zipName"
           )
           if (Test-Path "dist\PREP-User-Manual.pdf") {
@@ -65,10 +97,13 @@ jobs:
           $sumLines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
 
           @"
-          Standalone native Windows x64 build (`prep.exe`) with zero Python or external DLL dependencies, bundled with the PDF User Manual.
+          Choose your preferred Windows x64 download (zero Python or external DLL dependencies):
+          - **Windows Installer (`$setupName`)** — Guided setup with Start Menu shortcuts, optional Desktop icon, PDF manual, and standard Apps & Features uninstaller.
+          - **Standalone Binary (`prep.exe`)** — Single portable executable; run from anywhere with zero installation.
+          - **Portable ZIP (`$zipName`)** — Standalone `prep.exe` bundled with `PREP-User-Manual.pdf`, `README.md`, and `LICENSE`.
 
           ### What's New in $tag (PREP Rebrand & Workflow Upgrade)
-          - **Rebranded to PREP**: New app title, `prep.exe` binary, `%APPDATA%\PREP` profile storage (auto-migrating existing `MuzJetter` & `MuzJetter2` settings/libraries cleanly on first launch), and updated GitHub Releases updater (`mlabsnz2022/prep`).
+          - **Rebranded to PREP**: New app icon & title, `prep.exe` binary, Windows Installer option, `%APPDATA%\PREP` profile storage (auto-migrating existing `MuzJetter` & `MuzJetter2` settings/libraries cleanly on first launch), and updated GitHub Releases updater (`mlabsnz2022/prep`).
           - **Smart Duplicate Filtering & Review Possible**: Strict track/mix/title normalization plus deep `afp3` 110-dimensional audio fingerprinting separates verified exact/audio duplicates from heuristic matches under `Review Possible`.
           - **Set Builder Power-Ups**: Click-to-select & multi-checkbox playlist export, whole-box playlist drag reordering, `Ctrl+1..0` instant send & `Alt+1..0` active playlist selection, `Ctrl+Z` / `Ctrl+Y` 50-step Undo/Redo (including playlist recovery after accidental `Clear`), and responsive wrap toolbars.
           - **Precision Mouse & Volume Controls**: Master Volume rotary knob (top right) plus `Ctrl+Mouse Wheel` scrub/volume control and mouse Back/Forward navigation between Set Builder `Tracks` and `Playlists`.
@@ -84,11 +119,13 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $zipPath = "dist/PREP-$tag-windows-x64.zip"
+          $setupPath = "dist/PREP-$tag-windows-x64-setup.exe"
           $exists = $false
           gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
 
           $assets = @(
+            "$setupPath",
             "dist/prep.exe",
             "$zipPath",
             "dist/SHA256SUMS.txt"

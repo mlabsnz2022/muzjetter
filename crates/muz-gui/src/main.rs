@@ -23,14 +23,21 @@ fn main() -> eframe::Result<()> {
     config.ensure_default_library_profile();
     let db = CatalogDb::open(&config.active_db_path()).expect("Failed to open SQLite catalog");
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!(
+            "PREP v{} - DJ Library & Set Preparation",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([920.0, 600.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/prep-icon-256.png"))
+    {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!(
-                "PREP v{} - DJ Library & Set Preparation",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([920.0, 600.0]),
+        viewport,
         ..Default::default()
     };
 

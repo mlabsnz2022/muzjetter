@@ -19,7 +19,7 @@ Native pure-Rust Windows desktop app for DJs and music producers: organize incom
 - **Project Website:** https://mlabsnz2022.github.io/prep/
 - **Online User Manual:** [docs/manual.html](docs/manual.html) ([Read Online](https://mlabsnz2022.github.io/prep/manual.html))
 - **Downloadable PDF Manual:** [docs/PREP-User-Manual.pdf](docs/PREP-User-Manual.pdf) ([Direct PDF Download](https://mlabsnz2022.github.io/prep/PREP-User-Manual.pdf))
-- **Direct App Download:** Grab the standalone Windows x64 executable (`prep.exe`) or ZIP bundle (which includes the PDF manual) from the [Releases page](https://github.com/mlabsnz2022/prep/releases/latest). Single binary, zero Python or external runtime dependencies required.
+- **Direct App Download:** Choose the **Windows Installer** (`PREP-v*-windows-x64-setup.exe` with Start Menu/Desktop shortcuts & uninstaller), the **Standalone Executable** (`prep.exe` portable single binary), or the **Portable ZIP** bundle (includes the PDF manual) from the [Releases page](https://github.com/mlabsnz2022/prep/releases/latest). Zero Python or external runtime dependencies required.
 
 ## Screenshots
 
